@@ -17,8 +17,10 @@
 # wbq buildwait <label> <command...>  queue a heavy build and wait for it (for briefs); its exit status
 # wbq session <name> <brief>          queue a session: a window <name>, claude reading <brief>
 # wbq enqueue <issue>                 queue a session that takes the issue from where it stands to ready,
-#                                     from the brief ~/.config/wbq/enqueue.md; -n shows the brief, queues nothing
-# wbq watch [-n]                      once: start a review requested from the bot, close the window of a finished
+#                                     from the brief ~/.config/wbq/enqueue.md; -n shows the brief, queues nothing.
+#                                     The bot is assigned to the issue and comments [enqueued], then [started]
+# wbq watch [-n]                      once: start an issue assigned to the bot or a review requested from it,
+#                                     say [started] on an issue whose session got a slot, close the window of a finished
 #                                     session, mark a stuck one stalled, list a merged piece's leftovers (it removes
 #                                     nothing); -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
 #
@@ -78,6 +80,9 @@ show() {
   return 0
 }
 
+# The bot speaks on the issue as itself.
+bot() { GH_TOKEN=$(gh auth token --user "$BOT") gh "$@"; }
+
 # The watcher. Each act is one line in $W/watch.log; with -n it is only printed.
 log() { if [ "$dry" = 1 ]; then echo "would: $*"; else echo "$(date -Is) $*" >> "$W/watch.log"; fi; }
 epoch() { date -d "$1" +%s 2>/dev/null || echo 0; }
@@ -99,6 +104,23 @@ finished() { # $1 issue, $2 session start (epoch): its last step is on GitHub, o
 watch() {
   gh pr list -R "$R" --state all --limit 200 --json number,headRefName,headRefOid,state,mergedAt \
     -q '.[]|[.number, .headRefName, .headRefOid, .state, (.mergedAt // "")]|@tsv' > "$W/prs.tsv" || return 1
+  # An issue assigned to the bot starts a piece, once for each assignment; a blocked one waits.
+  gh issue list -R "$R" --assignee "$BOT" --state open --limit 100 --json number -q '.[].number' |
+  while read -r n; do
+    at=$(gh api "repos/$R/issues/$n/events?per_page=100" \
+      -q "[.[]|select(.event==\"assigned\" and .assignee.login==\"$BOT\")|.created_at]|last // \"\"")
+    [ -n "$at" ] && [ "$(cat "$W/assigned-$n" 2>/dev/null)" != "$at" ] || continue
+    if active "issue-$n"; then [ "$dry" = 1 ] || echo "$at" > "$W/assigned-$n"; continue; fi
+    open=$(gh api "repos/$R/issues/$n/dependencies/blocked_by" -q '[.[]|select(.state=="open")|"#\(.number)"]|join(", ")' 2>/dev/null)
+    if [ -n "$open" ]; then
+      [ "$(cat "$W/blocked-$n" 2>/dev/null)" = "$open" ] || log "#$n: assigned to $BOT, blocked by $open; waits"
+      [ "$dry" = 1 ] || echo "$open" > "$W/blocked-$n"
+      continue
+    fi
+    log "#$n: assigned to $BOT; queued issue-$n"
+    [ "$dry" = 1 ] && continue
+    "$0" enqueue "$n" > /dev/null && { echo "$at" > "$W/assigned-$n"; rm -f "$W/blocked-$n"; }
+  done
   # A review requested from the bot starts a round, once.
   gh pr list -R "$R" --search "review-requested:$BOT is:open" --json number,headRefName -q '.[]|"\(.number) \(.headRefName)"' |
   while read -r pr br; do
@@ -114,6 +136,10 @@ watch() {
     [ "$state" = running ] || continue
     name=$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p'); n=${name#issue-}
     st=$(epoch "$(q $S -i "$id" | sed -n 's/^Start time: //p')")
+    if [ "$n" != "$name" ] && [ ! -e "$W/started-$id" ]; then
+      log "$name: started as s$id; said [started] on #$n"
+      [ "$dry" = 1 ] || { bot issue comment "$n" -R "$R" --body "[started] issue-$n has a slot on $(hostname -s), session s$id. Watch it with \`wbq attach issue-$n\`." > /dev/null && : > "$W/started-$id"; }
+    fi
     if [ "$n" != "$name" ] && finished "$n" "$st"; then
       log "$name: finished ($why); closed its window"
       [ "$dry" = 1 ] || { tmux kill-window -t "watchbill:$name" 2>/dev/null; rm -f "$W/$name.hash" "$W/$name.stalled"; }
@@ -159,7 +185,12 @@ case "${1:-show}" in
          n=${1:?wbq enqueue [-n] <issue>}; case $n in *[!0-9]*) echo "wbq enqueue: an issue's number" >&2; exit 2 ;; esac
          t=$HOME/.config/wbq/enqueue.md; f=/var/tmp/wb-$n-brief.md
          [ $dry = 1 ] && { sed "s/{n}/$n/g" "$t"; exit 0; }
-         sed "s/{n}/$n/g" "$t" > "$f" && exec "$0" session "issue-$n" "$f" ;;
+         ahead=$(q $S -l | tail -n +2 | awk '$2 == "running" || $2 == "queued"' | wc -l)
+         sed "s/{n}/$n/g" "$t" > "$f" && id=$("$0" session "issue-$n" "$f") || exit 1
+         echo "$id"
+         gh issue view "$n" -R "$R" --json assignees -q '.assignees[].login' | grep -qx "$BOT" ||
+           gh issue edit "$n" -R "$R" --add-assignee "$BOT" > /dev/null
+         bot issue comment "$n" -R "$R" --body "[enqueued] issue-$n is queued on $(hostname -s) as session s$id, with $ahead session(s) ahead of it." > /dev/null ;;
   out) shift; follow=0; [ "${1:-}" = -f ] && { follow=1; shift; }
        j=${1:?wbq out [-f] b<id>|s<id>}; id=${j#?}
        case $j in

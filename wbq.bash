@@ -8,6 +8,7 @@ _wbq_jobs() {
   _wbq_list builds | awk '$2 != "finished" { print "b" $1 }'
   _wbq_list sessions | awk '$2 != "finished" { print "s" $1 }'
 }
+_wbq_waiting() { for s in builds sessions; do _wbq_list "$s" | awk '$2 == "queued"' | sed -n 's/.*\[\([^]]*\)\].*/\1/p'; done; }
 _wbq_labels() {
   for s in builds sessions; do
     _wbq_list "$s" | sed -n 's/.*\[\([^]]*\)\].*/\1/p'
@@ -17,9 +18,11 @@ _wbq() {
   local cur=${COMP_WORDS[COMP_CWORD]} first=${COMP_WORDS[1]:-}
   local filters="builds sessions running queued done -v -f"
   if [ "$COMP_CWORD" -eq 1 ]; then
-    COMPREPLY=($(compgen -W "show out attach clear enqueue watch build --version buildwait session help $filters" -- "$cur")); return
+    COMPREPLY=($(compgen -W "show out attach clear move enqueue watch build --version buildwait session help $filters" -- "$cur")); return
   fi
   case $first in
+    move) if [ "$COMP_CWORD" -eq 3 ]; then COMPREPLY=($(compgen -W "before" -- "$cur"))
+          else COMPREPLY=($(compgen -W "$(_wbq_waiting)" -- "$cur")); fi ;;
     attach) COMPREPLY=($(compgen -W "-r $(_wbq_windows)" -- "$cur")) ;;
     out) COMPREPLY=($(compgen -W "-f $(_wbq_jobs)" -- "$cur")) ;;
     session) [ "$COMP_CWORD" -eq 3 ] && COMPREPLY=($(compgen -f -- "$cur")) ;;

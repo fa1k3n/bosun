@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/wbq-dark.svg">
+  <img src="docs/wbq-light.svg" alt="" width="64" height="64">
+</picture>
+
 # wbq
 
 The queues of a build server where agent sessions build a repository: two queues of

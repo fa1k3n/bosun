@@ -2,6 +2,8 @@ You run fa1k3n/watchbill issue #{n} as one piece, on this server, for the owner.
 
 **Read first:** `CLAUDE.md`; `docs/working.md`, all of it; `docs/map.md`; `gh issue view {n} -R fa1k3n/watchbill --comments`. A later `[session]` comment or the owner's decision in a comment overrides the body.
 
+**First, check it is still wanted:** the issue is open and fa1k3n-bot is among its assignees (`gh issue view {n} -R fa1k3n/watchbill --json state,assignees`). If not, write the report saying so and stop: someone took it back.
+
 **Find where it stands** before anything else, and say so in one line in the window:
 - an open pull request for it: `gh pr list -R fa1k3n/watchbill --search "{n} in:body" --state open`, with its reviews by fa1k3n-bot and their threads: each review is a look (two at most), an unresolved thread is a finding still open, a reply in it is its answer, Request changes is blocked, an Approve at the head is ready (`gh api repos/fa1k3n/watchbill/pulls/<pr>/reviews`, and the threads by the GraphQL query in docs/working.md);
 - its branch at `origin` (`issue-{n}-…`), and what its commits hold;

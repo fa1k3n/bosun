@@ -17,7 +17,7 @@ _wbq() {
   local cur=${COMP_WORDS[COMP_CWORD]} first=${COMP_WORDS[1]:-}
   local filters="builds sessions running queued done -v -f"
   if [ "$COMP_CWORD" -eq 1 ]; then
-    COMPREPLY=($(compgen -W "show out attach clear enqueue watch build buildwait session help $filters" -- "$cur")); return
+    COMPREPLY=($(compgen -W "show out attach clear enqueue watch build --version buildwait session help $filters" -- "$cur")); return
   fi
   case $first in
     attach) COMPREPLY=($(compgen -W "-r $(_wbq_windows)" -- "$cur")) ;;

@@ -47,7 +47,7 @@ list() { # $1 socket, $2 queue word, $3 verbose
       finished) e=$(printf '%s\n' "$rest" | awk '{print $2}'); t=$(printf '%s\n' "$rest" | awk '{split($3,a,"/"); print int(a[1])}');
                 [ "$e" = 0 ] && st="done" || st="failed($e)" ;;
       running)  t=$(q "$1" -i "$id" 2>/dev/null | sed -n 's/^Time running: \([0-9]*\).*/\1/p'); st=running
-                [ -e "$W/$label.stalled" ] && st=stalled ;;
+                [ -e "$W/$label-s$id.stalled" ] && st=stalled ;;
       *)        t=""; st=$state ;;
     esac
     if [ -n "$t" ]; then t=$(printf '%dh%02dm' $((t/3600)) $((t%3600/60))); fi
@@ -146,15 +146,15 @@ watch() {
     fi
     if [ "$n" != "$name" ] && finished "$n" "$st"; then
       log "$name: finished ($why); closed its window"
-      [ "$dry" = 1 ] || { tmux kill-window -t "watchbill:$name" 2>/dev/null; rm -f "$W/$name.hash" "$W/$name.stalled"; }
+      [ "$dry" = 1 ] || { tmux kill-window -t "watchbill:$name" 2>/dev/null; rm -f "$W/$name-s$id.hash" "$W/$name-s$id.stalled"; }
       continue
     fi
     h=$(tmux capture-pane -p -t "watchbill:$name" 2>/dev/null | sha256sum | cut -c1-16)
-    if [ "$(cat "$W/$name.hash" 2>/dev/null)" != "$h" ]; then
-      [ "$dry" = 1 ] || { echo "$h" > "$W/$name.hash"; rm -f "$W/$name.stalled"; }
-    elif [ ! -e "$W/$name.stalled" ] && [ -n "$(find "$W/$name.hash" -mmin +"$STALL")" ]; then
+    if [ "$(cat "$W/$name-s$id.hash" 2>/dev/null)" != "$h" ]; then
+      [ "$dry" = 1 ] || { echo "$h" > "$W/$name-s$id.hash"; rm -f "$W/$name-s$id.stalled"; }
+    elif [ ! -e "$W/$name-s$id.stalled" ] && [ -n "$(find "$W/$name-s$id.hash" -mmin +"$STALL")" ]; then
       log "$name: stalled, its window unchanged for $STALL minutes; left running"
-      [ "$dry" = 1 ] || : > "$W/$name.stalled"
+      [ "$dry" = 1 ] || : > "$W/$name-s$id.stalled"
     fi
   done
   # The leftovers of a piece merged since the watcher began are listed once, for a person to remove.
@@ -184,7 +184,16 @@ case "${1:-show}" in
   build) shift; l=$1; shift; q $B -L "${WBQ_SESSION:+$WBQ_SESSION/}$l" "$@" ;;
   buildwait) shift; l=$1; shift; id=$(q $B -L "${WBQ_SESSION:+$WBQ_SESSION/}$l" "$@"); q $B -w "$id" ;;
   session) n=$2; brief=$3
-    q $S -L "$n" sh -c "tmux new-window -d -e WBQ_SESSION=$n -t watchbill -n $n -c $CHECKOUT; tmux send-keys -t watchbill:$n \"claude --model opus\" Enter; sleep 15; tmux send-keys -t watchbill:$n -l \"Read $brief and run it.\"; tmux send-keys -t watchbill:$n Enter; while tmux list-windows -t watchbill -F \"#{window_name}\" | grep -qx $n; do sleep 30; done" ;;
+    q $S -L "$n" "$0" run-session "$n" "$brief" ;;
+  run-session) # the job of a session, run by tsp: its window is held by id, never by name
+    n=$2; brief=$3
+    if tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$n"; then
+      echo "wbq: a window $n is already open; close it first" >&2; exit 1
+    fi
+    w=$(tmux new-window -d -P -F '#{window_id}' -e "WBQ_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
+    tmux send-keys -t "$w" "claude --model opus" Enter; sleep 15
+    tmux send-keys -t "$w" -l "Read $brief and run it."; tmux send-keys -t "$w" Enter
+    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep 30; done ;;
   enqueue) shift; dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
          n=${1:?wbq enqueue [-n] <issue>}; case $n in *[!0-9]*) echo "wbq enqueue: an issue's number" >&2; exit 2 ;; esac
          t=$HOME/.config/wbq/enqueue.md; f=/var/tmp/wb-$n-brief.md

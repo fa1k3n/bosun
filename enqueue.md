@@ -3,7 +3,7 @@ You run fa1k3n/watchbill issue #{n} as one piece, on this server, for the owner.
 **Read first:** `CLAUDE.md`; `docs/working.md`, all of it; `docs/map.md`; `gh issue view {n} -R fa1k3n/watchbill --comments`. A later `[session]` comment or the owner's decision in a comment overrides the body.
 
 **Find where it stands** before anything else, and say so in one line in the window:
-- an open pull request for it: `gh pr list -R fa1k3n/watchbill --search "{n} in:body" --state open`, with its comments (`[review]`, `[answer]`, `[blocked]`);
+- an open pull request for it: `gh pr list -R fa1k3n/watchbill --search "{n} in:body" --state open`, with its reviews by fa1k3n-bot and their threads: each review is a look (two at most), an unresolved thread is a finding still open, a reply in it is its answer, Request changes is blocked, an Approve at the head is ready (`gh api repos/fa1k3n/watchbill/pulls/<pr>/reviews`, and the threads by the GraphQL query in docs/working.md);
 - its branch at `origin` (`issue-{n}-…`), and what its commits hold;
 - its rows: `git grep -n "Issue: #{n}" origin/main -- requirements/`; where it has none, take the next free numbers in the area after the ranges in the milestone's description, and write them into its line "Joined after the fitting out".
 Then go on from there. If the piece waits for something only the owner can give (a decision the issue leaves to the owner, an issue it is blocked by that is still open), write one comment on the issue whose first line starts `[session] waits for the owner:` and says what, and stop.
@@ -13,9 +13,9 @@ Then go on from there. If the piece waits for something only the owner can give 
 **The phases left**, each a fresh subagent (Agent tool, model opus), briefed from "The builder's brief" / "The reviewer's brief" with the files and functions to start from:
 1. The tests, red, in one commit.
 2. The code. A draft PR whose body starts `Closes #{n}.` and ends with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. CI must be green.
-3. The review: one `[review]` comment.
-4. The answer: one `[answer]` comment.
-5. The second look.
+3. The review: one GitHub review by fa1k3n-bot with the state Comment, each finding a line comment whose first line is `f<n> **must**` or `f<n> **note**`, a finding with no line in the review's text (docs/working.md, "The reviewer's brief").
+4. The answer: a reply in each finding's thread, from your own account, and one comment for the findings in the review's text.
+5. The second look: it resolves the threads it accepts and posts its own review, Comment if nothing blocks, Request changes if something does.
 **The machine (the NUC):**
 - **Heavy builds go through the build queue:** `wbq buildwait <label> sh -c '<command>'`. At most two run at once.
 - **Caps:** `systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=0`, `-j 4`. Containers use `--memory=4g --memory-swap=4g --network=none`.
@@ -31,8 +31,8 @@ Then go on from there. If the piece waits for something only the owner can give 
 - the branch holds the latest `main` (merge `origin/main` in; the full suites again at that head, both containers, one after the other);
 - `gh pr view <n> --json mergeable` says MERGEABLE (wait out UNKNOWN);
 - every check is green (any red check means not ready: keep it a draft and say what it waits for);
-- `gh pr ready <n> && GH_TOKEN=$(gh auth token --user fa1k3n-bot) gh pr review <n> -R fa1k3n/watchbill --approve --body-file /var/tmp/wb-{n}-ready.md`. The text's first line is `[ready] PR #<pr> (#{n}) holds at <sha>.`, then what was run, and what is left. No separate comment.
+- `gh pr ready <n> && GH_TOKEN=$(gh auth token --user fa1k3n-bot) gh pr review <n> -R fa1k3n/watchbill --approve --body-file /var/tmp/wb-{n}-ready.md`. The approval's text starts `PR #<pr> (#{n}) holds at <sha>.`, then what was run, and what is left. No separate comment.
 
-Where the second look still finds something that blocks: the PR stays a draft, one `[blocked]` comment, and you stop.
+Where the second look still finds something that blocks: its review is Request changes, saying what blocks, what was answered, and what it recommends; the PR stays a draft, and you stop. Only the owner allows a third look.
 
 Never merge. When done, write a short report to `/var/tmp/wb-{n}-report.md`. `wbq watch` closes the window within a few minutes, once the last step is on GitHub or the report is written.

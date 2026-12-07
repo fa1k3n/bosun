@@ -39,6 +39,9 @@ wbq watch -n               what the watcher would do now
   GitHub after it started: the bot's approval at the pull request's head, its review that requests changes, a comment on
   the issue starting `[session] waits for the owner`, the pull request merged or closed; or its report
   `/var/tmp/wb-<n>-report.md` written.
+- **A queued issue that is closed, or no longer assigned to the bot,** leaves the queue before it starts, and
+  the bot comments `[dequeued]` with why. A running one is left running, with one line in the log: unassign the
+  bot before you take an issue over by hand.
 - **A stuck session**, its window unchanged for `WBQ_STALL` minutes (30), shows as `stalled`. It is never stopped.
 - **A merged piece** (merged after the watcher first ran) has its leftovers under `/var/tmp` listed once in
   the log, for a person to remove: `wb-<n>`, `wb-<n>-…`, `wb-<n><letter>`, `wb-<n><letter>-…`. A checkout

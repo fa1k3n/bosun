@@ -19,7 +19,9 @@
 # wbq enqueue <issue>                 queue a session that takes the issue from where it stands to ready,
 #                                     from the brief ~/.config/wbq/enqueue.md; -n shows the brief, queues nothing.
 #                                     The bot is assigned to the issue and comments [enqueued], then [started]
+# wbq --version                       the revision of wbq that is installed
 # wbq watch [-n]                      once: start an issue assigned to the bot or a review requested from it,
+#                                     take a queued issue out of the queue when it is closed or the bot unassigned,
 #                                     say [started] on an issue whose session got a slot, close the window of a finished
 #                                     session, mark a stuck one stalled, list a merged piece's leftovers (it removes
 #                                     nothing); -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
@@ -27,6 +29,7 @@
 # Settings, from the environment: WBQ_REPO (owner/name on GitHub), WBQ_BOT (the agents' account),
 # WBQ_CHECKOUT (where a session starts), WBQ_STALL (minutes unchanged before stalled, 30)
 set -u
+VERSION=dev  # install.sh writes the revision here
 B=/var/tmp/wbq/builds.sock; S=/var/tmp/wbq/sessions.sock; export TMPDIR=/var/tmp/wbq
 W=/var/tmp/wbq/watch; mkdir -p "$W"
 R=${WBQ_REPO:-fa1k3n/watchbill}; BOT=${WBQ_BOT:-fa1k3n-bot}
@@ -124,6 +127,26 @@ watch() {
     log "#$n: assigned to $BOT; queued issue-$n"
     [ "$dry" = 1 ] && continue
     "$0" enqueue "$n" > /dev/null && { echo "$at" > "$W/assigned-$n"; rm -f "$W/blocked-$n"; }
+  done
+  # A queued issue that is closed, or no longer assigned to the bot, leaves the queue before it starts.
+  # A running one is left running: wbq never stops a session; it says so once in the log.
+  jobs "$S" | while read -r id state rest; do
+    name=$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p'); n=${name#issue-}
+    [ "$n" != "$name" ] || continue
+    case $state in queued|running) ;; *) continue ;; esac
+    info=$(gh issue view "$n" -R "$R" --json state,assignees -q '"\(.state) \([.assignees[].login]|join(","))"') || continue
+    case $info in
+      OPEN*",$BOT,"*|OPEN*" $BOT,"*|OPEN*",$BOT"|"OPEN $BOT") continue ;;
+      OPEN*) gone="$BOT is no longer assigned" ;;
+      *) gone="the issue is closed" ;;
+    esac
+    if [ "$state" = queued ]; then
+      log "$name: taken out of the queue (s$id): $gone"
+      [ "$dry" = 1 ] || { q $S -r "$id" && bot issue comment "$n" -R "$R" --body "[dequeued] issue-$n was taken out of the queue on $(hostname -s), session s$id: $gone." > /dev/null; }
+    elif [ ! -e "$W/$name-s$id.unwanted" ]; then
+      log "$name: $gone, but it is running (s$id); left running"
+      [ "$dry" = 1 ] || : > "$W/$name-s$id.unwanted"
+    fi
   done
   # A review requested from the bot starts a round, once.
   gh pr list -R "$R" --search "review-requested:$BOT is:open" --json number,headRefName -q '.[]|"\(.number) \(.headRefName)"' |
@@ -224,6 +247,7 @@ case "${1:-show}" in
   show) [ $# -gt 0 ] && shift; show "$@" ;;
   -f) shift; while :; do out=$(show "$@"); clear; date '+%H:%M:%S'; printf '%s\n' "$out"; sleep 5; done ;;
   -v|builds|sessions|running|queued|done) show "$@" ;;
+  --version|version) echo "wbq $VERSION" ;;
   -h|--help|help) sed -n '2,/^set -u/{/^#/s/^# \{0,1\}//p}' "$0" ;;
   *) show "$@" ;;
 esac

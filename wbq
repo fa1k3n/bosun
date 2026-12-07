@@ -100,7 +100,8 @@ finished() { # $1 issue, $2 session start (epoch): its last step is on GitHub, o
   pr=$(printf '%s\n' "$line" | cut -f1); head=$(printf '%s\n' "$line" | cut -f3); state=$(printf '%s\n' "$line" | cut -f4)
   [ "$state" = OPEN ] || { why="PR #$pr $state"; return 0; }
   after "repos/$R/pulls/$pr/reviews?per_page=100" "[.[]|select(.user.login==\"$BOT\" and .state==\"APPROVED\" and .commit_id==\"$head\")|.submitted_at][]" "$st" && { why="PR #$pr approved at ${head%"${head#???????}"}"; return 0; }
-  after "repos/$R/issues/$pr/comments?per_page=100" '[.[]|select(.body|startswith("[blocked]"))|.created_at][]' "$st" && { why="PR #$pr [blocked]"; return 0; }
+  after "repos/$R/pulls/$pr/reviews?per_page=100" "[.[]|select(.user.login==\"$BOT\" and .state==\"CHANGES_REQUESTED\")|.submitted_at][]" "$st" && { why="PR #$pr changes requested"; return 0; }
+  after "repos/$R/issues/$pr/comments?per_page=100" '[.[]|select(.body|startswith("[blocked]"))|.created_at][]' "$st" && { why="PR #$pr [blocked]"; return 0; }  # the old marker, while sessions briefed before #6 run
   after "repos/$R/issues/$n/comments?per_page=100" '[.[]|select(.body|startswith("[session] waits for the owner"))|.created_at][]' "$st" && { why="#$n waits for the owner"; return 0; }
   return 1
 }

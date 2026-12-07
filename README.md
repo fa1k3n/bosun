@@ -36,7 +36,7 @@ wbq watch -n               what the watcher would do now
 - **A review requested from the bot** on an open pull request whose branch is
   `issue-<n>-…` queues `wbq enqueue <n>`, once, and clears the request.
 - **A finished session** has its window closed, which frees its slot. Finished means its last step is on
-  GitHub after it started: the bot's approval at the pull request's head, a `[blocked]` comment, a comment on
+  GitHub after it started: the bot's approval at the pull request's head, its review that requests changes, a comment on
   the issue starting `[session] waits for the owner`, the pull request merged or closed; or its report
   `/var/tmp/wb-<n>-report.md` written.
 - **A stuck session**, its window unchanged for `WBQ_STALL` minutes (30), shows as `stalled`. It is never stopped.

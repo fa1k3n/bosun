@@ -39,8 +39,8 @@ wbq watch -n               what the watcher would do now
   the log, for a person to remove: `wb-<n>`, `wb-<n>-…`, `wb-<n><letter>`, `wb-<n><letter>-…`. A checkout
   with work on no remote is listed as kept. wbq deletes nothing.
 
-On the issue, the bot says where the piece is: **`[enqueued]`** when it is queued (with the host and how many
-sessions are ahead of it), and **`[started]`** when it has a slot (with `wbq attach issue-<n>` to watch it).
+On the issue, the bot says where the piece is: **`[enqueued]`** when it is queued (with the host and the session's id;
+its place in the queue is `wbq`'s to show, as it changes), and **`[started]`** when it has a slot (with `wbq attach issue-<n>` to watch it).
 `wbq enqueue <n>` by hand assigns the bot and says `[enqueued]` too, so every issue in the queue carries the bot.
 
 Each act is a line in `/var/tmp/wbq/watch/watch.log`.

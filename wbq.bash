@@ -1,13 +1,16 @@
 # bash completion for wbq (the queues of the build server)
 # shellcheck disable=SC2207 # completion words never hold spaces
 _wbq_windows() { tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null; }
+# Only a line that starts with a job's id and its state is a job: a command of several lines spans several.
+_wbq_list() { TS_SOCKET=/var/tmp/wbq/$1.sock tsp -l 2>/dev/null |
+  awk 'NR > 1 && $1 ~ /^[0-9]+$/ && $2 ~ /^(queued|running|finished|skipped|allocating)$/'; }
 _wbq_jobs() {
-  TS_SOCKET=/var/tmp/wbq/builds.sock tsp -l 2>/dev/null | awk 'NR > 1 && $2 != "finished" { print "b" $1 }'
-  TS_SOCKET=/var/tmp/wbq/sessions.sock tsp -l 2>/dev/null | awk 'NR > 1 && $2 != "finished" { print "s" $1 }'
+  _wbq_list builds | awk '$2 != "finished" { print "b" $1 }'
+  _wbq_list sessions | awk '$2 != "finished" { print "s" $1 }'
 }
 _wbq_labels() {
   for s in builds sessions; do
-    TS_SOCKET=/var/tmp/wbq/$s.sock tsp -l 2>/dev/null | sed -n '2,$s/.*\[\([^]]*\)\].*/\1/p'
+    _wbq_list "$s" | sed -n 's/.*\[\([^]]*\)\].*/\1/p'
   done
 }
 _wbq() {

@@ -1,0 +1,48 @@
+# wbq
+
+The queues of a build server where agent sessions build a repository: two queues of
+[task-spooler](https://viric.name/soft/ts/), and a watcher of GitHub.
+
+- **builds** (2 slots): the heavy builds, cargo, containers, packaging.
+- **sessions** (2 slots): Claude sessions, each in a window of the tmux session `watchbill`.
+
+It is a tool for building Watchbill, kept apart from it. `wb` never needs it, and it holds no rule of
+Watchbill's process: the briefs say how a piece is run, and in time `wb start` decides what may start.
+
+## Use
+
+```
+wbq                        what runs and waits, one line a job; wbq help for the rest
+wbq -f                     the same, kept up to date
+wbq enqueue 681            a session that takes issue 681 from where it stands to ready
+wbq attach issue-681       go into its window (Ctrl-b d to leave)
+wbq out -f b12             follow a build's output
+wbq watch -n               what the watcher would do now
+```
+
+## The watcher
+
+`wbq watch`, run by `wbq-watch.timer` every 2 minutes, reads GitHub and the queue:
+
+- **A review requested from the bot** (`WBQ_BOT`, fa1k3n-bot) on an open pull request whose branch is
+  `issue-<n>-…` queues `wbq enqueue <n>`, once, and clears the request.
+- **A finished session** has its window closed, which frees its slot. Finished means its last step is on
+  GitHub after it started: the bot's approval at the pull request's head, a `[blocked]` comment, a comment on
+  the issue starting `[session] waits for the owner`, the pull request merged or closed; or its report
+  `/var/tmp/wb-<n>-report.md` written.
+- **A stuck session**, its window unchanged for `WBQ_STALL` minutes (30), shows as `stalled`. It is never stopped.
+- **A merged piece** (merged after the watcher first ran) has its folders under `/var/tmp` removed:
+  `wb-<n>`, `wb-<n>-…`, `wb-<n><letter>`, `wb-<n><letter>-…`. A checkout with work on no remote is kept.
+
+Each act is a line in `/var/tmp/wbq/watch/watch.log`.
+
+## Install
+
+Needs `tsp` (task-spooler), `tmux`, `gh` logged in as the owner and as the bot, and `claude`.
+
+```
+./install.sh
+wbq watch -n
+systemctl --user enable --now wbq-watch.timer
+loginctl enable-linger "$USER"     # so the timer runs with no one logged in
+```

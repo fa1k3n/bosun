@@ -1,0 +1,185 @@
+#!/bin/sh
+# wbq: the queues of the build server. Two task-spooler queues:
+#   builds   (2 slots): cargo, the containers, rpm.sh
+#   sessions (2 slots): Claude sessions, each in a tmux window of the session "watchbill"
+#
+# wbq [show] [builds|sessions] [running|queued|done] [<word>]
+#                                     one line a job: queue, id, state, label, time; filters combine
+# wbq -v ...                          the same, with each job's command
+# wbq -f ...                          the same, kept up to date every 5 seconds (Ctrl-c to stop)
+# wbq out [-f] <b|s><id>              the last lines of a job's output (b3 = build 3, s7 = session 7);
+#                                     a build's own log where it writes one; -f follows it, as tail -f
+#                                     (for a session, -f watches its window read-only)
+# wbq attach [-r] <name>              go into a session's tmux window (Ctrl-b d to leave it); -r only watches
+# wbq clear                           forget the finished jobs of both queues
+# wbq build <label> <command...>      queue a heavy build; prints its id. A build queued from inside a
+#                                     session is labelled <session>/<label>, so `wbq <session>` shows both
+# wbq buildwait <label> <command...>  queue a heavy build and wait for it (for briefs); its exit status
+# wbq session <name> <brief>          queue a session: a window <name>, claude reading <brief>
+# wbq enqueue <issue>                 queue a session that takes the issue from where it stands to ready,
+#                                     from the brief ~/.config/wbq/enqueue.md; -n shows the brief, queues nothing
+# wbq watch [-n]                      once: start a review requested from the bot, close the window of a finished
+#                                     session, mark a stuck one stalled, clean up a merged piece; -n only says what
+#                                     it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
+#
+# Settings, from the environment: WBQ_REPO (owner/name on GitHub), WBQ_BOT (the agents' account),
+# WBQ_CHECKOUT (where a session starts), WBQ_STALL (minutes unchanged before stalled, 30)
+set -u
+B=/var/tmp/wbq/builds.sock; S=/var/tmp/wbq/sessions.sock; export TMPDIR=/var/tmp/wbq
+W=/var/tmp/wbq/watch; mkdir -p "$W"
+R=${WBQ_REPO:-fa1k3n/watchbill}; BOT=${WBQ_BOT:-fa1k3n-bot}
+CHECKOUT=${WBQ_CHECKOUT:-$HOME/Documents/github/watchbill}; STALL=${WBQ_STALL:-30}
+q() { TS_SOCKET=$1; export TS_SOCKET; shift; tsp "$@"; }
+init() { [ -S $B ] || q $B -S 2; [ -S $S ] || q $S -S 2; }
+init
+
+# One line a job: queue, id, state, exit, label, time running or waited; the command with -v.
+list() { # $1 socket, $2 queue word, $3 verbose
+  q "$1" -l | tail -n +2 | while read -r id state rest; do
+    label=$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p')
+    cmd=$(printf '%s\n' "$rest" | sed 's/^[^[]*\[[^]]*\]//')
+    case $state in
+      finished) e=$(printf '%s\n' "$rest" | awk '{print $2}'); t=$(printf '%s\n' "$rest" | awk '{split($3,a,"/"); print int(a[1])}');
+                [ "$e" = 0 ] && st="done" || st="failed($e)" ;;
+      running)  t=$(q "$1" -i "$id" 2>/dev/null | sed -n 's/^Time running: \([0-9]*\).*/\1/p'); st=running
+                [ -e "$W/$label.stalled" ] && st=stalled ;;
+      *)        t=""; st=$state ;;
+    esac
+    if [ -n "$t" ]; then t=$(printf '%dh%02dm' $((t/3600)) $((t%3600/60))); fi
+    printf '%-8s %-4s %-10s %-24s %s\n' "$2" "$id" "$st" "$label" "$t"
+    [ "$3" = 1 ] && printf '         %s\n' "$cmd"
+  done
+}
+
+show() {
+  verbose=0; queues="builds sessions"; states=""; word=""
+  for a in "$@"; do
+    case $a in
+      -v) verbose=1 ;;
+      builds|sessions) queues=$a ;;
+      running|queued) states=$a ;;
+      done) states="done failed" ;;
+      *) word=$a ;;
+    esac
+  done
+  printf '%-8s %-4s %-10s %-24s %s\n' QUEUE ID STATE LABEL TIME
+  for qu in $queues; do
+    [ "$qu" = builds ] && sock=$B || sock=$S
+    list "$sock" "$qu" "$verbose"
+  done | awk -v s="$states" -v w="$word" -v v=$verbose '
+    { if ($0 ~ /^         /) { if (keep) print; next }
+      keep = 1
+      if (s != "") { keep = 0; n = split(s, x, " "); for (i = 1; i <= n; i++) if (index($3, x[i]) == 1) keep = 1 }
+      else if ($3 == "done" || $3 ~ /^failed/) keep = 0   # by default, finished jobs only when asked
+      if (w != "" && index($0, w) == 0) keep = 0
+      if (keep) print }'
+  [ "$queues" != builds ] && [ -z "$states" ] && [ -z "$word" ] && {
+    echo; echo "windows:"; tmux list-windows -t watchbill -F "  #{window_name}" 2>/dev/null; }
+  return 0
+}
+
+# The watcher. Each act is one line in $W/watch.log; with -n it is only printed.
+log() { if [ "$dry" = 1 ]; then echo "would: $*"; else echo "$(date -Is) $*" >> "$W/watch.log"; fi; }
+epoch() { date -d "$1" +%s 2>/dev/null || echo 0; }
+active() { q $S -l | tail -n +2 | awk -v n="[$1]" '($2 == "running" || $2 == "queued") && index($0, n)' | grep -q .; }
+pr_of() { awk -v n="$1" -F '\t' 'index($2, "issue-" n "-") == 1 { print; exit }' "$W/prs.tsv"; }
+after() { # $1 jq list of times, from gh api; true when the last is after $2 (epoch)
+  t=$(gh api "$1" -q "$2" 2>/dev/null | tail -n 1); [ -n "$t" ] && [ "$(epoch "$t")" -gt "$3" ]; }
+finished() { # $1 issue, $2 session start (epoch): its last step is on GitHub, or its report is written
+  n=$1; st=$2
+  r=/var/tmp/wb-$n-report.md; [ -f "$r" ] && [ "$(stat -c %Y "$r")" -gt "$st" ] && { why="report"; return 0; }
+  line=$(pr_of "$n"); [ -n "$line" ] || return 1
+  pr=$(printf '%s\n' "$line" | cut -f1); head=$(printf '%s\n' "$line" | cut -f3); state=$(printf '%s\n' "$line" | cut -f4)
+  [ "$state" = OPEN ] || { why="PR #$pr $state"; return 0; }
+  after "repos/$R/pulls/$pr/reviews?per_page=100" "[.[]|select(.user.login==\"$BOT\" and .state==\"APPROVED\" and .commit_id==\"$head\")|.submitted_at][]" "$st" && { why="PR #$pr approved at ${head%"${head#???????}"}"; return 0; }
+  after "repos/$R/issues/$pr/comments?per_page=100" '[.[]|select(.body|startswith("[blocked]"))|.created_at][]' "$st" && { why="PR #$pr [blocked]"; return 0; }
+  after "repos/$R/issues/$n/comments?per_page=100" '[.[]|select(.body|startswith("[session] waits for the owner"))|.created_at][]' "$st" && { why="#$n waits for the owner"; return 0; }
+  return 1
+}
+watch() {
+  gh pr list -R "$R" --state all --limit 200 --json number,headRefName,headRefOid,state,mergedAt \
+    -q '.[]|[.number, .headRefName, .headRefOid, .state, (.mergedAt // "")]|@tsv' > "$W/prs.tsv" || return 1
+  # A review requested from the bot starts a round, once.
+  gh pr list -R "$R" --search "review-requested:$BOT is:open" --json number,headRefName -q '.[]|"\(.number) \(.headRefName)"' |
+  while read -r pr br; do
+    n=$(printf '%s\n' "$br" | sed -n 's/^issue-\([0-9]*\)-.*/\1/p')
+    [ -n "$n" ] || { log "PR #$pr: review requested, but its branch $br names no issue"; continue; }
+    active "issue-$n" && continue
+    log "PR #$pr: review requested from $BOT; queued issue-$n"
+    [ "$dry" = 1 ] && continue
+    "$0" enqueue "$n" > /dev/null && gh api -X DELETE "repos/$R/pulls/$pr/requested_reviewers" -f "reviewers[]=$BOT" > /dev/null
+  done
+  # A finished session frees its slot; a stuck one is marked stalled.
+  q $S -l | tail -n +2 | while read -r id state rest; do
+    [ "$state" = running ] || continue
+    name=$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p'); n=${name#issue-}
+    st=$(epoch "$(q $S -i "$id" | sed -n 's/^Start time: //p')")
+    if [ "$n" != "$name" ] && finished "$n" "$st"; then
+      log "$name: finished ($why); closed its window"
+      [ "$dry" = 1 ] || { tmux kill-window -t "watchbill:$name" 2>/dev/null; rm -f "$W/$name.hash" "$W/$name.stalled"; }
+      continue
+    fi
+    h=$(tmux capture-pane -p -t "watchbill:$name" 2>/dev/null | sha256sum | cut -c1-16)
+    if [ "$(cat "$W/$name.hash" 2>/dev/null)" != "$h" ]; then
+      [ "$dry" = 1 ] || { echo "$h" > "$W/$name.hash"; rm -f "$W/$name.stalled"; }
+    elif [ ! -e "$W/$name.stalled" ] && [ -n "$(find "$W/$name.hash" -mmin +"$STALL")" ]; then
+      log "$name: stalled, its window unchanged for $STALL minutes; left running"
+      [ "$dry" = 1 ] || : > "$W/$name.stalled"
+    fi
+  done
+  # A piece merged since the watcher began is cleaned up, keeping work that is on no remote.
+  [ -f "$W/since" ] || { [ "$dry" = 1 ] || date -Is > "$W/since"; return 0; }
+  since=$(epoch "$(cat "$W/since")")
+  while IFS="$(printf '\t')" read -r pr br head state merged; do
+    [ "$state" = MERGED ] && [ "$(epoch "$merged")" -gt "$since" ] || continue
+    n=$(printf '%s\n' "$br" | sed -n 's/^issue-\([0-9]*\)-.*/\1/p'); [ -n "$n" ] || continue
+    grep -qx "$n" "$W/cleaned" 2>/dev/null && continue
+    active "issue-$n" && continue
+    for f in /var/tmp/wb-"$n" /var/tmp/wb-"$n"-* /var/tmp/wb-"$n"[a-z] /var/tmp/wb-"$n"[a-z]-*; do
+      [ -e "$f" ] || continue
+      # Work on no remote: uncommitted changes (a build's Cargo.lock aside), or commits on no remote other than the merged head's
+      # (a merged branch is deleted, so its commits are on no remote any more).
+      if [ -e "$f/.git" ] && { git -C "$f" status --porcelain 2>/dev/null | grep -qvx '?? Cargo.lock' ||
+           [ -n "$(git -C "$f" log --oneline --branches --not --remotes "^$head" 2>/dev/null | head -n 1)" ]; }; then
+        log "#$n: kept $f, it holds work on no remote"; continue
+      fi
+      log "#$n: PR #$pr merged; removed $f"
+      [ "$dry" = 1 ] || rm -rf -- "$f"
+    done
+    [ "$dry" = 1 ] || echo "$n" >> "$W/cleaned"
+  done < "$W/prs.tsv"
+}
+
+case "${1:-show}" in
+  build) shift; l=$1; shift; q $B -L "${WBQ_SESSION:+$WBQ_SESSION/}$l" "$@" ;;
+  buildwait) shift; l=$1; shift; id=$(q $B -L "${WBQ_SESSION:+$WBQ_SESSION/}$l" "$@"); q $B -w "$id" ;;
+  session) n=$2; brief=$3
+    q $S -L "$n" sh -c "tmux new-window -d -e WBQ_SESSION=$n -t watchbill -n $n -c $CHECKOUT; tmux send-keys -t watchbill:$n \"claude --model opus\" Enter; sleep 15; tmux send-keys -t watchbill:$n -l \"Read $brief and run it.\"; tmux send-keys -t watchbill:$n Enter; while tmux list-windows -t watchbill -F \"#{window_name}\" | grep -qx $n; do sleep 30; done" ;;
+  enqueue) shift; dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
+         n=${1:?wbq enqueue [-n] <issue>}; case $n in *[!0-9]*) echo "wbq enqueue: an issue's number" >&2; exit 2 ;; esac
+         t=$HOME/.config/wbq/enqueue.md; f=/var/tmp/wb-$n-brief.md
+         [ $dry = 1 ] && { sed "s/{n}/$n/g" "$t"; exit 0; }
+         sed "s/{n}/$n/g" "$t" > "$f" && exec "$0" session "issue-$n" "$f" ;;
+  out) shift; follow=0; [ "${1:-}" = -f ] && { follow=1; shift; }
+       j=${1:?wbq out [-f] b<id>|s<id>}; id=${j#?}
+       case $j in
+         b*) cmd=$(q $B -i "$id" 2>/dev/null | sed -n 's/^Command: //p')
+             f=$(printf '%s\n' "$cmd" | sed -n 's/.*> *\(\/[^ ;&]*\).*/\1/p' | tail -n 1)
+             [ -n "$f" ] && [ -f "$f" ] || f=$(q $B -o "$id")
+             if [ $follow = 1 ]; then exec tail -n 30 -F "$f"; else tail -n 30 "$f"; fi ;;
+         s*) n=$(q $S -l | awk -v i="$id" '$1 == i' | sed -n 's/.*\[\([^]]*\)\].*/\1/p')
+             [ -n "$n" ] || { echo "wbq out: no session $j" >&2; exit 1; }
+             if [ $follow = 1 ]; then exec tmux attach -r -t "watchbill:$n"
+             else tmux capture-pane -p -t "watchbill:$n" | grep -v '^[[:space:]]*$' | tail -n 30; fi ;;
+         *) echo "wbq out: b<id> or s<id>" >&2; exit 2 ;;
+       esac ;;
+  attach) shift; ro=""; [ "${1:-}" = -r ] && { ro=-r; shift; }
+          exec tmux attach $ro -t "watchbill:${1:?wbq attach [-r] <name>}" ;;
+  clear) q $B -C; q $S -C ;;
+  watch) shift; dry=0; [ "${1:-}" = -n ] && dry=1; watch ;;
+  show) [ $# -gt 0 ] && shift; show "$@" ;;
+  -f) shift; while :; do out=$(show "$@"); clear; date '+%H:%M:%S'; printf '%s\n' "$out"; sleep 5; done ;;
+  -v|builds|sessions|running|queued|done) show "$@" ;;
+  -h|--help|help) sed -n '2,/^set -u/{/^#/s/^# \{0,1\}//p}' "$0" ;;
+  *) show "$@" ;;
+esac

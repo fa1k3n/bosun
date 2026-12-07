@@ -1,0 +1,9 @@
+[Unit]
+Description=wbq: watch GitHub and the sessions every 2 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target

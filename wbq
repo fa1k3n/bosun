@@ -22,6 +22,8 @@
 # wbq enqueue <issue>                 queue a session that takes the issue from where it stands to ready,
 #                                     from the brief ~/.config/wbq/enqueue.md; -n shows the brief, queues nothing.
 #                                     The bot is assigned to the issue and comments [enqueued], then [started]
+# wbq ahead                           a forecast of the sessions queue: each piece's slot, start and end, from the
+#                                     median length of past sessions of its label; blocked pieces follow their blockers
 # wbq --version                       the revision of wbq that is installed
 # wbq watch [-n]                      once: start an issue assigned to the bot or a review requested from it,
 #                                     take a queued issue out of the queue when it is closed or the bot unassigned,
@@ -30,13 +32,15 @@
 #                                     nothing); -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
 #
 # Settings, from the environment: WBQ_REPO (owner/name on GitHub), WBQ_BOT (the agents' account),
-# WBQ_CHECKOUT (where a session starts), WBQ_STALL (minutes unchanged before stalled, 30)
+# WBQ_CHECKOUT (where a session starts), WBQ_STALL (minutes unchanged before stalled, 30),
+# WBQ_SIZES (the labels wbq ahead sizes a piece by, in order: feature enhancement defect)
 set -u
 VERSION=dev  # install.sh writes the revision here
 B=/var/tmp/wbq/builds.sock; S=/var/tmp/wbq/sessions.sock; export TMPDIR=/var/tmp/wbq
 W=/var/tmp/wbq/watch; mkdir -p "$W"
 R=${WBQ_REPO:-fa1k3n/watchbill}; BOT=${WBQ_BOT:-fa1k3n-bot}
 CHECKOUT=${WBQ_CHECKOUT:-$HOME/Documents/github/watchbill}; STALL=${WBQ_STALL:-30}
+SIZES=${WBQ_SIZES:-feature enhancement defect}
 q() { TS_SOCKET=$1; export TS_SOCKET; shift; tsp "$@"; }
 # The jobs of a queue, one line each: tsp prints a command of several lines over several lines,
 # so only a line that starts with a job's id and its state is a job.
@@ -116,6 +120,89 @@ move() { # $1 name, $2 the other name, or empty for the front, $3 before or afte
   done
   [ "$sock" = "$B" ] && qu=builds || qu=sessions
   show "$qu" queued
+}
+
+# A forecast of the sessions queue: medians per label from the watcher's log. It changes nothing.
+# A session runs from its "started as" line to its "finished" line; one under 5 minutes did no work and
+# is left out. A piece is sized by the first of $SIZES among its issue's labels, else "other"; a label
+# with under 3 sessions takes the median of all, and with no history at all 2 hours. The times are
+# printed with gawk's strftime, Fedora's awk.
+ahead() {
+  {
+    echo "N $(date +%s) $(q $S -S)"
+    gh issue list -R "$R" --state all --limit 1000 --json number,state,assignees,labels \
+      -q ".[]|\"L \(.number) \(.state) \(any(.assignees[]; .login == \"$BOT\")) \([.labels[].name]|join(\" \"))\""
+    grep -E '^[^ ]+ [^ ]+: (started as s[0-9]+|finished)' "$W/watch.log" 2>/dev/null |
+    while read -r ts name kind _; do echo "H $(epoch "$ts") ${name%:} $kind"; done
+    jobs "$S" | while read -r id state rest; do
+      case $state in running|queued) ;; *) continue ;; esac
+      label=$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p'); t=0
+      [ "$state" = running ] && t=$(q $S -i "$id" 2>/dev/null | sed -n 's/^Time running: \([0-9]*\).*/\1/p')
+      echo "J $state $label ${t:-0}"
+    done
+    for f in "$W"/blocked-*; do
+      [ -e "$f" ] || continue; n=${f##*-}
+      active "issue-$n" || echo "B issue-$n $(tr -d '#,' < "$f")"
+    done
+  } | awk -v sizes="$SIZES" '
+    function med(g,   n, i, j, t, a) {
+      n = cnt[g]; if (n < 3) { g = "all"; n = cnt[g] }
+      if (n == 0) return 7200
+      for (i = 1; i <= n; i++) a[i] = d[g, i]
+      for (i = 2; i <= n; i++) { t = a[i]; for (j = i - 1; j > 0 && a[j] > t; j--) a[j + 1] = a[j]; a[j + 1] = t }
+      return n % 2 ? a[(n + 1) / 2] : int((a[n / 2] + a[n / 2 + 1]) / 2)
+    }
+    function hm(s) { return sprintf("%dh%02dm", s / 3600, s % 3600 / 60) }
+    function at(t) { return strftime(strftime("%F", t) == today ? "%H:%M" : "%a %H:%M", t) }
+    function grp(name,   n) { n = name; sub(/^issue-/, "", n); return (n in size) ? size[n] : "other" }
+    function slot(   i, k) { k = 1; for (i = 2; i <= slots; i++) if (free[i] < free[k]) k = i; return k }
+    function row(k, name, from, to) { printf "%-5s %-24s %-12s %-16s %s\n", k, name, grp(name), from, to }
+    $1 == "N" { now = $2; slots = $3 + 0 ? $3 : 2; today = strftime("%F", now) }
+    $1 == "L" { size[$2] = "other"; for (i = split(sizes, s, " "); i > 0; i--) for (j = 5; j <= NF; j++) if ($j == s[i]) size[$2] = s[i]
+                held_ok[$2] = ($3 == "OPEN" && $4 == "true") }
+    $1 == "H" { if ($4 ~ /^started/) st[$3] = $2
+                else if ($3 in st) { t = $2 - st[$3]; delete st[$3]
+                  if (t >= 300) { hist[++nh] = $3; len[nh] = t } } }
+    $1 == "J" { jn++; js[jn] = $2; jl[jn] = $3; jt[jn] = $4 }
+    $1 == "B" { hn++; hl[hn] = $2; hb[hn] = ""; for (i = 3; i <= NF; i++) hb[hn] = hb[hn] " issue-" $i }
+    END {
+      for (i = 1; i <= nh; i++) { g = grp(hist[i]); d[g, ++cnt[g]] = len[i]; d["all", ++cnt["all"]] = len[i] }
+      for (i = 1; i <= slots; i++) free[i] = now
+      printf "%-5s %-24s %-12s %-16s %s\n", "SLOT", "JOB", "LABEL", "STARTS", "ENDS"
+      k = 0
+      for (i = 1; i <= jn; i++) if (js[i] == "running") {
+        k++; left = med(grp(jl[i])) - jt[i]
+        end[jl[i]] = free[k] = left > 0 ? now + left : now
+        row(k, jl[i], "running " hm(jt[i]), left > 0 ? "~" at(free[k]) : "over its median")
+      }
+      for (i = 1; i <= jn; i++) if (js[i] == "queued") {
+        k = slot(); from = free[k]; end[jl[i]] = free[k] = from + med(grp(jl[i]))
+        row(k, jl[i], "~" at(from), "~" at(free[k]))
+      }
+      do {   # a blocked piece follows its blockers, the earliest ready first
+        best = 0
+        for (i = 1; i <= hn; i++) {
+          n = hl[i]; sub(/^issue-/, "", n)
+          if (done[i] || !held_ok[n]) continue
+          ready = now; ok = 1
+          for (j = split(hb[i], b, " "); j > 0; j--) if (b[j] in end) { if (end[b[j]] > ready) ready = end[b[j]] } else ok = 0
+          if (ok && (!best || ready < bready)) { best = i; bready = ready }
+        }
+        if (best) {
+          done[best] = 1; k = slot(); from = free[k] > bready ? free[k] : bready
+          end[hl[best]] = free[k] = from + med(grp(hl[best]))
+          row(k, hl[best], "~" at(from), "~" at(free[k]))
+        }
+      } while (best)
+      for (i = 1; i <= hn; i++) {
+        n = hl[i]; sub(/^issue-/, "", n)
+        if (!done[i] && held_ok[n]) { w = hb[i]; gsub(/issue-/, "#", w); row("held", hl[i], "waits for" w, "") }
+      }
+      line = ""; ns = split(sizes " other", s, " ")
+      for (i = 1; i <= ns; i++) if (cnt[s[i]]) line = line sprintf("%s %s (%d), ", s[i], hm(med(s[i])), cnt[s[i]])
+      printf "\nmedians: %sall %s (%d sessions)\n", line, cnt["all"] ? hm(med("all")) : "2h00m, none yet", cnt["all"]
+      print "The time a person takes to answer or merge is not in it."
+    }'
 }
 
 # The bot speaks on the issue as itself.
@@ -279,6 +366,7 @@ case "${1:-show}" in
         case $# in 1) move "$1" "" before ;;
           3) case $2 in before|after) move "$1" "$3" "$2" ;; *) echo "$usage" >&2; exit 2 ;; esac ;;
           *) echo "$usage" >&2; exit 2 ;; esac ;;
+  ahead) ahead ;;
   watch) shift; dry=0; [ "${1:-}" = -n ] && dry=1; watch ;;
   show) [ $# -gt 0 ] && shift; show "$@" ;;
   -f) shift; while :; do out=$(show "$@"); clear; date '+%H:%M:%S'; printf '%s\n' "$out"; sleep 5; done ;;

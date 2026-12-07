@@ -31,7 +31,9 @@ wbq watch -n               what the watcher would do now
 
 `wbq watch`, run by `wbq-watch.timer` every 2 minutes, reads GitHub and the queue:
 
-- **A review requested from the bot** (`WBQ_BOT`, fa1k3n-bot) on an open pull request whose branch is
+- **An issue assigned to the bot** (`WBQ_BOT`, fa1k3n-bot) is queued with `wbq enqueue <n>`, once for each
+  assignment; the assignment stays. An issue blocked by an open issue waits, and is queued when the blocker closes.
+- **A review requested from the bot** on an open pull request whose branch is
   `issue-<n>-…` queues `wbq enqueue <n>`, once, and clears the request.
 - **A finished session** has its window closed, which frees its slot. Finished means its last step is on
   GitHub after it started: the bot's approval at the pull request's head, a `[blocked]` comment, a comment on
@@ -41,6 +43,10 @@ wbq watch -n               what the watcher would do now
 - **A merged piece** (merged after the watcher first ran) has its leftovers under `/var/tmp` listed once in
   the log, for a person to remove: `wb-<n>`, `wb-<n>-…`, `wb-<n><letter>`, `wb-<n><letter>-…`. A checkout
   with work on no remote is listed as kept. wbq deletes nothing.
+
+On the issue, the bot says where the piece is: **`[enqueued]`** when it is queued (with the host and the session's id;
+its place in the queue is `wbq`'s to show, as it changes), and **`[started]`** when it has a slot (with `wbq attach issue-<n>` to watch it).
+`wbq enqueue <n>` by hand assigns the bot and says `[enqueued]` too, so every issue in the queue carries the bot.
 
 Each act is a line in `/var/tmp/wbq/watch/watch.log`.
 

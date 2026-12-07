@@ -19,8 +19,8 @@
 # wbq enqueue <issue>                 queue a session that takes the issue from where it stands to ready,
 #                                     from the brief ~/.config/wbq/enqueue.md; -n shows the brief, queues nothing
 # wbq watch [-n]                      once: start a review requested from the bot, close the window of a finished
-#                                     session, mark a stuck one stalled, clean up a merged piece; -n only says what
-#                                     it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
+#                                     session, mark a stuck one stalled, list a merged piece's leftovers (it removes
+#                                     nothing); -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
 #
 # Settings, from the environment: WBQ_REPO (owner/name on GitHub), WBQ_BOT (the agents' account),
 # WBQ_CHECKOUT (where a session starts), WBQ_STALL (minutes unchanged before stalled, 30)
@@ -127,7 +127,8 @@ watch() {
       [ "$dry" = 1 ] || : > "$W/$name.stalled"
     fi
   done
-  # A piece merged since the watcher began is cleaned up, keeping work that is on no remote.
+  # The leftovers of a piece merged since the watcher began are listed once, for a person to remove.
+  # wbq deletes nothing.
   [ -f "$W/since" ] || { [ "$dry" = 1 ] || date -Is > "$W/since"; return 0; }
   since=$(epoch "$(cat "$W/since")")
   while IFS="$(printf '\t')" read -r pr br head state merged; do
@@ -143,8 +144,7 @@ watch() {
            [ -n "$(git -C "$f" log --oneline --branches --not --remotes "^$head" 2>/dev/null | head -n 1)" ]; }; then
         log "#$n: kept $f, it holds work on no remote"; continue
       fi
-      log "#$n: PR #$pr merged; removed $f"
-      [ "$dry" = 1 ] || rm -rf -- "$f"
+      log "#$n: PR #$pr merged; $f is left over, to remove by hand"
     done
     [ "$dry" = 1 ] || echo "$n" >> "$W/cleaned"
   done < "$W/prs.tsv"

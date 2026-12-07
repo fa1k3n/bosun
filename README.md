@@ -6,6 +6,8 @@ The queues of a build server where agent sessions build a repository: two queues
 - **builds** (2 slots): the heavy builds, cargo, containers, packaging.
 - **sessions** (2 slots): Claude sessions, each in a window of the tmux session `watchbill`.
 
+**One host. wbq is a bridge until `wb` starts the roles; it never places work or holds a rule.**
+
 It is a tool for building Watchbill, kept apart from it. `wb` never needs it, and it holds no rule of
 Watchbill's process: the briefs say how a piece is run, and in time `wb start` decides what may start.
 
@@ -31,8 +33,9 @@ wbq watch -n               what the watcher would do now
   the issue starting `[session] waits for the owner`, the pull request merged or closed; or its report
   `/var/tmp/wb-<n>-report.md` written.
 - **A stuck session**, its window unchanged for `WBQ_STALL` minutes (30), shows as `stalled`. It is never stopped.
-- **A merged piece** (merged after the watcher first ran) has its folders under `/var/tmp` removed:
-  `wb-<n>`, `wb-<n>-…`, `wb-<n><letter>`, `wb-<n><letter>-…`. A checkout with work on no remote is kept.
+- **A merged piece** (merged after the watcher first ran) has its leftovers under `/var/tmp` listed once in
+  the log, for a person to remove: `wb-<n>`, `wb-<n>-…`, `wb-<n><letter>`, `wb-<n><letter>-…`. A checkout
+  with work on no remote is listed as kept. wbq deletes nothing.
 
 Each act is a line in `/var/tmp/wbq/watch/watch.log`.
 

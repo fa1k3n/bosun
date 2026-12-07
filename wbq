@@ -189,6 +189,7 @@ case "${1:-show}" in
          n=${1:?wbq enqueue [-n] <issue>}; case $n in *[!0-9]*) echo "wbq enqueue: an issue's number" >&2; exit 2 ;; esac
          t=$HOME/.config/wbq/enqueue.md; f=/var/tmp/wb-$n-brief.md
          [ $dry = 1 ] && { sed "s/{n}/$n/g" "$t"; exit 0; }
+         active "issue-$n" && { echo "wbq enqueue: issue-$n is already queued or running" >&2; exit 1; }
          sed "s/{n}/$n/g" "$t" > "$f" && id=$("$0" session "issue-$n" "$f") || exit 1
          echo "$id"
          gh issue view "$n" -R "$R" --json assignees -q '.assignees[].login' | grep -qx "$BOT" ||

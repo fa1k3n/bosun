@@ -25,7 +25,7 @@ wbq enqueue 681            a session that takes issue 681 from where it stands t
 wbq attach issue-681       go into its window (Ctrl-b d to leave)
 wbq out -f b12             follow a build's output
 wbq watch -n               what the watcher would do now
-wbq move issue-415          a waiting job to the front (or: before issue-520)
+wbq move issue-415          a waiting job to the front (or: before issue-520, after issue-520)
 ```
 
 ## The watcher

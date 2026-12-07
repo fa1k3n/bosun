@@ -21,7 +21,7 @@ _wbq() {
     COMPREPLY=($(compgen -W "show out attach clear move enqueue watch build --version buildwait session help $filters" -- "$cur")); return
   fi
   case $first in
-    move) if [ "$COMP_CWORD" -eq 3 ]; then COMPREPLY=($(compgen -W "before" -- "$cur"))
+    move) if [ "$COMP_CWORD" -eq 3 ]; then COMPREPLY=($(compgen -W "before after" -- "$cur"))
           else COMPREPLY=($(compgen -W "$(_wbq_waiting)" -- "$cur")); fi ;;
     attach) COMPREPLY=($(compgen -W "-r $(_wbq_windows)" -- "$cur")) ;;
     out) COMPREPLY=($(compgen -W "-f $(_wbq_jobs)" -- "$cur")) ;;

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="wbq">
+  <title>wbq</title>
+  <rect x="6" y="8" width="22" height="22" rx="6" fill="#0f766e"/>
+  <rect x="36" y="8" width="22" height="22" rx="6" fill="#0f766e"/>
+  <circle cx="13" cy="47" r="6" fill="#0f1b2d"/>
+  <circle cx="32" cy="47" r="6" fill="#0f1b2d"/>
+  <circle cx="51" cy="47" r="6" fill="none" stroke="#0f1b2d" stroke-width="3"/>
+</svg>

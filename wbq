@@ -133,7 +133,11 @@ finished() { # $1 issue, $2 session start (epoch): its last step is on GitHub, o
   r=/var/tmp/wb-$n-report.md; [ -f "$r" ] && [ "$(stat -c %Y "$r")" -gt "$st" ] && { why="report"; return 0; }
   line=$(pr_of "$n"); [ -n "$line" ] || return 1
   pr=$(printf '%s\n' "$line" | cut -f1); head=$(printf '%s\n' "$line" | cut -f3); state=$(printf '%s\n' "$line" | cut -f4)
-  [ "$state" = OPEN ] || { why="PR #$pr $state"; return 0; }
+  # A pull request merged or closed before the session began is an earlier piece's (#371 had one from 2026-11-29).
+  if [ "$state" != OPEN ]; then
+    [ "$(epoch "$(printf '%s\n' "$line" | cut -f6)")" -gt "$st" ] && { why="PR #$pr $state"; return 0; }
+    return 1
+  fi
   after "repos/$R/pulls/$pr/reviews?per_page=100" "[.[]|select(.user.login==\"$BOT\" and .state==\"APPROVED\" and .commit_id==\"$head\")|.submitted_at][]" "$st" && { why="PR #$pr approved at ${head%"${head#???????}"}"; return 0; }
   after "repos/$R/pulls/$pr/reviews?per_page=100" "[.[]|select(.user.login==\"$BOT\" and .state==\"CHANGES_REQUESTED\")|.submitted_at][]" "$st" && { why="PR #$pr changes requested"; return 0; }
   after "repos/$R/issues/$pr/comments?per_page=100" '[.[]|select(.body|startswith("[blocked]"))|.created_at][]' "$st" && { why="PR #$pr [blocked]"; return 0; }  # the old marker, while sessions briefed before #6 run
@@ -141,8 +145,8 @@ finished() { # $1 issue, $2 session start (epoch): its last step is on GitHub, o
   return 1
 }
 watch() {
-  gh pr list -R "$R" --state all --limit 200 --json number,headRefName,headRefOid,state,mergedAt \
-    -q '.[]|[.number, .headRefName, .headRefOid, .state, (.mergedAt // "")]|@tsv' > "$W/prs.tsv" || return 1
+  gh pr list -R "$R" --state all --limit 200 --json number,headRefName,headRefOid,state,mergedAt,closedAt \
+    -q '.[]|[.number, .headRefName, .headRefOid, .state, (.mergedAt // ""), (.closedAt // "")]|@tsv' > "$W/prs.tsv" || return 1
   # An issue assigned to the bot starts a piece, once for each assignment; a blocked one waits.
   gh issue list -R "$R" --assignee "$BOT" --state open --limit 100 --json number -q '.[].number' |
   while read -r n; do
@@ -216,7 +220,7 @@ watch() {
   # wbq deletes nothing.
   [ -f "$W/since" ] || { [ "$dry" = 1 ] || date -Is > "$W/since"; return 0; }
   since=$(epoch "$(cat "$W/since")")
-  while IFS="$(printf '\t')" read -r pr br head state merged; do
+  while IFS="$(printf '\t')" read -r pr br head state merged _; do
     [ "$state" = MERGED ] && [ "$(epoch "$merged")" -gt "$since" ] || continue
     n=$(printf '%s\n' "$br" | sed -n 's/^issue-\([0-9]*\)-.*/\1/p'); [ -n "$n" ] || continue
     grep -qx "$n" "$W/cleaned" 2>/dev/null && continue

@@ -5,11 +5,13 @@
 
 # wbq
 
-The queues of a build server where agent sessions build a repository: two queues of
+The queues of a build server where agent sessions build a repository: three queues of
 [task-spooler](https://viric.name/soft/ts/), and a watcher of GitHub.
 
 - **builds** (2 slots): the heavy builds, cargo, containers, packaging.
 - **sessions** (2 slots): Claude sessions, each in a window of the tmux session `watchbill`.
+- **plans** (1 slot): planner rounds of `wb` (`wb start planner`), each in a window `plan-<issue>`, so a
+  planner never takes a slot from a piece being built.
 
 **One host. wbq is a bridge until `wb` starts the roles; it never places work or holds a rule.**
 
@@ -27,9 +29,17 @@ wbq out -f b12             follow a build's output
 wbq watch -n               what the watcher would do now
 wbq move issue-415         a waiting job to the front (or: before issue-520, after issue-520)
 wbq ahead                  when each piece is likely to start and end
+wbq plan -n 712            what wbq plan 712 would do: the job, the plan, the planner round
+wbq plan 712               queue a planner round for issue 712 (window plan-712)
 ```
 
-`wbq ahead` is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`WBQ_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log. A label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers. The time a person takes to answer or merge is not in it.
+`wbq plan <issue> [<plan>]` works in the checkout (`WBQ_CHECKOUT`). Where the issue has no job, it runs
+`wb add --from github <issue>`; where the job is in no plan, `wb plan <job> -b <plan>`. The plan's name is by default
+`<issue>-<words>`, the first three words of over 3 letters of the issue's title; a name that starts with `issue-` is
+refused, as the branch would read `issue-issue-…`. It then queues `wb start planner <plan>` in `plans`, and refuses
+an issue that has a planner queued or running already. It never accepts a plan: `wb accept` is the owner's.
+
+`wbq ahead` is a forecast, and changes nothing. The plans queue is listed after it, with no forecast. A piece takes the median length of past sessions of its label (`WBQ_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log. A label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers. The time a person takes to answer or merge is not in it.
 
 ## The watcher
 
@@ -46,6 +56,10 @@ wbq ahead                  when each piece is likely to start and end
 - **A queued issue that is closed, or no longer assigned to the bot,** leaves the queue before it starts, and
   the bot comments `[dequeued]` with why. A running one is left running, with one line in the log: unassign the
   bot before you take an issue over by hand.
+- **A planner round that has ended**, its `[end]` on the plan's ref (`refs/watchbill/plans/<plan>`, fetched from
+  origin) after the round began, has its window closed, and the bot comments once on the issue
+  `[planned] <plan> round <n>: <k> questions open`, or `ready to accept (wb accept <plan>)`, or, for a round that did
+  not complete, `ended <how> (wb status <plan>)`.
 - **A stuck session**, its window unchanged for `WBQ_STALL` minutes (30), shows as `stalled`. It is never stopped.
 - **A merged piece** (merged after the watcher first ran) has its leftovers under `/var/tmp` listed once in
   the log, for a person to remove: `wb-<n>`, `wb-<n>-…`, `wb-<n><letter>`, `wb-<n><letter>-…`. A checkout
@@ -59,7 +73,7 @@ Each act is a line in `/var/tmp/wbq/watch/watch.log`.
 
 ## Install
 
-Needs `tsp` (task-spooler), `tmux`, `gh` logged in as the owner and as the bot, and `claude`.
+Needs `tsp` (task-spooler), `tmux`, `gh` logged in as the owner and as the bot, `claude`, `jq`, and `wb` for `wbq plan`.
 
 ```
 ./install.sh

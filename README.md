@@ -28,7 +28,6 @@ wbq attach issue-681       go into its window (Ctrl-b d to leave)
 wbq out -f b12             follow a build's output
 wbq watch -n               what the watcher would do now
 wbq move issue-415         a waiting job to the front (or: before issue-520, after issue-520)
-wbq ahead                  when each piece is likely to start and end
 wbq plan -n 712            what wbq plan 712 would do: the job, the plan, the planner round
 wbq plan 712               queue a planner round for issue 712 (window plan-712)
 ```
@@ -39,7 +38,7 @@ wbq plan 712               queue a planner round for issue 712 (window plan-712)
 refused, as the branch would read `issue-issue-…`. It then queues `wb start planner <plan>` in `plans`, and refuses
 an issue that has a planner queued or running already. It never accepts a plan: `wb accept` is the owner's.
 
-`wbq ahead` is a forecast, and changes nothing. The plans queue is listed after it, with no forecast. A piece takes the median length of past sessions of its label (`WBQ_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log. A label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers. The time a person takes to answer or merge is not in it.
+The ETA of a session is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`WBQ_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log; a label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers, on a line `held`. The labels are those the watcher last read, so `wbq` asks no network. Builds and planner rounds have no ETA. The time a person takes to answer or merge is not in it; `wbq -v` gives the medians.
 
 ## The watcher
 

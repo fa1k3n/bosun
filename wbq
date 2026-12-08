@@ -1,17 +1,18 @@
 #!/bin/sh
-# wbq: the queues of the build server. Two task-spooler queues:
+# wbq: the queues of the build server. Three task-spooler queues:
 #   builds   (2 slots): cargo, the containers, rpm.sh
 #   sessions (2 slots): Claude sessions, each in a tmux window of the session "watchbill"
+#   plans    (1 slot):  planner rounds of wb (wb start planner), each in a window plan-<issue>
 #
-# wbq [show] [builds|sessions] [running|queued|done] [<word>]
+# wbq [show] [builds|sessions|plans] [running|queued|done] [<word>]
 #                                     one line a job: queue, id, state, label, time; filters combine
 # wbq -v ...                          the same, with each job's command
 # wbq -f ...                          the same, kept up to date every 5 seconds (Ctrl-c to stop)
-# wbq out [-f] <b|s><id>              the last lines of a job's output (b3 = build 3, s7 = session 7);
+# wbq out [-f] <b|s|p><id>            the last lines of a job's output (b3 = build 3, s7 = session 7, p2 = plan 2);
 #                                     a build's own log where it writes one; -f follows it, as tail -f
-#                                     (for a session, -f watches its window read-only)
+#                                     (for a session or a plan, -f watches its window read-only)
 # wbq attach [-r] <name>              go into a session's tmux window (Ctrl-b d to leave it); -r only watches
-# wbq clear                           forget the finished jobs of both queues
+# wbq clear                           forget the finished jobs of the three queues
 # wbq move <name> [before|after <name>]
 #                                     a waiting job to the front of its queue, or just before or after another;
 #                                     the jobs between keep their order
@@ -22,21 +23,28 @@
 # wbq enqueue <issue>                 queue a session that takes the issue from where it stands to ready,
 #                                     from the brief ~/.config/wbq/enqueue.md; -n shows the brief, queues nothing.
 #                                     The bot is assigned to the issue and comments [enqueued], then [started]
+# wbq plan [-n] <issue> [<plan>]      queue a planner round: in the checkout, the job by wb add --from github <issue> and
+#                                     the plan by wb plan <job> -b <plan> where they are not there, then wb start planner
+#                                     <plan> in a window plan-<issue>. The plan's name is by default <issue>-<words>, the
+#                                     first three words of over 3 letters of the issue's title. -n says what it would do.
+#                                     The watcher closes the window after the round's [end] and comments [planned]
 # wbq ahead                           a forecast of the sessions queue: each piece's slot, start and end, from the
-#                                     median length of past sessions of its label; blocked pieces follow their blockers
+#                                     median length of past sessions of its label; blocked pieces follow their blockers.
+#                                     The plans queue is listed after it, with no forecast
 # wbq --version                       the revision of wbq that is installed
 # wbq watch [-n]                      once: start an issue assigned to the bot or a review requested from it,
 #                                     take a queued issue out of the queue when it is closed or the bot unassigned,
 #                                     say [started] on an issue whose session got a slot, close the window of a finished
-#                                     session, mark a stuck one stalled, list a merged piece's leftovers (it removes
-#                                     nothing); -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
+#                                     session, mark a stuck one stalled, close a planner's window after its round's [end]
+#                                     and comment [planned], list a merged piece's leftovers (it removes nothing; it never
+#                                     runs wb accept); -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
 #
 # Settings, from the environment: WBQ_REPO (owner/name on GitHub), WBQ_BOT (the agents' account),
 # WBQ_CHECKOUT (where a session starts), WBQ_STALL (minutes unchanged before stalled, 30),
 # WBQ_SIZES (the labels wbq ahead sizes a piece by, in order: feature enhancement defect)
 set -u
 VERSION=dev  # install.sh writes the revision here
-B=/var/tmp/wbq/builds.sock; S=/var/tmp/wbq/sessions.sock; export TMPDIR=/var/tmp/wbq
+B=/var/tmp/wbq/builds.sock; S=/var/tmp/wbq/sessions.sock; P=/var/tmp/wbq/plans.sock; export TMPDIR=/var/tmp/wbq
 W=/var/tmp/wbq/watch; mkdir -p "$W"
 R=${WBQ_REPO:-fa1k3n/watchbill}; BOT=${WBQ_BOT:-fa1k3n-bot}
 CHECKOUT=${WBQ_CHECKOUT:-$HOME/Documents/github/watchbill}; STALL=${WBQ_STALL:-30}
@@ -45,7 +53,9 @@ q() { TS_SOCKET=$1; export TS_SOCKET; shift; tsp "$@"; }
 # The jobs of a queue, one line each: tsp prints a command of several lines over several lines,
 # so only a line that starts with a job's id and its state is a job.
 jobs() { q "$1" -l | awk 'NR > 1 && $1 ~ /^[0-9]+$/ && $2 ~ /^(queued|running|finished|skipped|allocating)$/'; }
-init() { [ -S $B ] || q $B -S 2; [ -S $S ] || q $S -S 2; }
+init() { [ -S $B ] || q $B -S 2; [ -S $S ] || q $S -S 2; [ -S $P ] || q $P -S 1; }
+sock_of() { case $1 in builds) echo "$B" ;; sessions) echo "$S" ;; plans) echo "$P" ;; esac; }
+word_of() { case $1 in "$B") echo builds ;; "$S") echo sessions ;; "$P") echo plans ;; esac; }
 init
 
 # One line a job: queue, id, state, exit, label, time running or waited; the command with -v.
@@ -67,11 +77,11 @@ list() { # $1 socket, $2 queue word, $3 verbose
 }
 
 show() {
-  verbose=0; queues="builds sessions"; states=""; word=""
+  verbose=0; queues="builds sessions plans"; states=""; word=""
   for a in "$@"; do
     case $a in
       -v) verbose=1 ;;
-      builds|sessions) queues=$a ;;
+      builds|sessions|plans) queues=$a ;;
       running|queued) states=$a ;;
       done) states="done failed" ;;
       *) word=$a ;;
@@ -79,8 +89,7 @@ show() {
   done
   printf '%-8s %-4s %-10s %-24s %s\n' QUEUE ID STATE LABEL TIME
   for qu in $queues; do
-    [ "$qu" = builds ] && sock=$B || sock=$S
-    list "$sock" "$qu" "$verbose"
+    list "$(sock_of "$qu")" "$qu" "$verbose"
   done | awk -v s="$states" -v w="$word" -v v=$verbose '
     { if ($0 ~ /^         /) { if (keep) print; next }
       keep = 1
@@ -98,7 +107,7 @@ waiting() { jobs "$1" | awk '$2 == "queued"' | while read -r id _ rest; do
   printf '%s %s\n' "$id" "$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p')"; done; }
 # Move a waiting job up or down one place at a time with tsp's swap, so the jobs between keep their order.
 move() { # $1 name, $2 the other name, or empty for the front, $3 before or after
-  for sock in "$B" "$S"; do waiting "$sock" | awk -v n="$1" '$2 == n' | grep -q . && break; sock=""; done
+  for sock in "$B" "$S" "$P"; do waiting "$sock" | awk -v n="$1" '$2 == n' | grep -q . && break; sock=""; done
   [ -n "$sock" ] || { echo "wbq move: no waiting job $1" >&2; return 1; }
   [ "${2:-}" != "$1" ] || { echo "wbq move: a job cannot go $3 itself" >&2; return 1; }
   if [ -n "${2:-}" ] && ! waiting "$sock" | awk -v n="$2" '$2 == n' | grep -q .; then
@@ -118,8 +127,7 @@ move() { # $1 name, $2 the other name, or empty for the front, $3 before or afte
     b=$(printf '%s\n' "$order" | sed -n "${other}p" | cut -d' ' -f1)
     q "$sock" -U "$b-$a" || return 1
   done
-  [ "$sock" = "$B" ] && qu=builds || qu=sessions
-  show "$qu" queued
+  show "$(word_of "$sock")" queued
 }
 
 # A forecast of the sessions queue: medians per label from the watcher's log. It changes nothing.
@@ -203,6 +211,49 @@ ahead() {
       printf "\nmedians: %sall %s (%d sessions)\n", line, cnt["all"] ? hm(med("all")) : "2h00m, none yet", cnt["all"]
       print "The time a person takes to answer or merge is not in it."
     }'
+  # A planner round runs from minutes to wb's limit of hours, so the plans queue is listed, not forecast.
+  pl=$(list "$P" plans 0 | awk '$3 == "running" || $3 == "queued"')
+  [ -n "$pl" ] || return 0
+  printf '\nplans (1 slot, no forecast):\n%-8s %-4s %-10s %-24s %s\n%s\n' QUEUE ID STATE LABEL TIME "$pl"
+}
+
+# wbq plan: the job and the plan of an issue where they are not there, then a planner round in the plans queue.
+# A job of an issue is the newest job ref, not taken out, whose job.yml says source: 'github <n>'.
+job_of() {
+  git -C "$CHECKOUT" for-each-ref --sort=-committerdate --format='%(refname)' refs/watchbill/jobs/ |
+  while read -r r; do
+    git -C "$CHECKOUT" cat-file -e "$r:removed" 2>/dev/null && continue
+    git -C "$CHECKOUT" show "$r:job.yml" 2>/dev/null | grep -qx "source: 'github $1'" && { echo "${r##*/}"; break; }
+  done
+}
+# The plan that holds a job: a job is in one plan at a time, and wb plan list leaves out a plan removed.
+plan_of() { (cd "$CHECKOUT" && wb plan list 2>/dev/null) | while read -r p; do
+  git -C "$CHECKOUT" show "refs/watchbill/plans/$p:plan.yml" 2>/dev/null | grep -q "hash: '$1'" && { echo "$p"; break; }; done; }
+# <issue>-<words>: the first three words of over 3 letters of the title, lowercase, a-z and 0-9 only.
+plan_name() { t=$(gh issue view "$1" -R "$R" --json title -q .title) || return 1
+  printf '%s\n' "$t" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' ' ' |
+  awk -v n="$1" '{ for (i = 1; i <= NF && k < 3; i++) if (length($i) > 3) { w = w "-" $i; k++ } } END { print n w }'; }
+plan() {
+  dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
+  n=${1:-}; p=${2:-}; usage='wbq plan [-n] <issue> [<plan>]'
+  case $n in ''|*[!0-9]*) echo "$usage" >&2; return 2 ;; esac
+  # The branch pattern issue-{plan} would double the prefix (fa1k3n/watchbill#703).
+  case $p in issue-*) echo "wbq plan: a plan's name starts with the issue's number, not issue- (issue-$p would be its branch)" >&2; return 2 ;; esac
+  active "plan-$n" "$P" && { echo "wbq plan: plan-$n is already queued or running" >&2; return 1; }
+  job=$(job_of "$n"); [ -n "$job" ] && [ -z "$p" ] && p=$(plan_of "$job")
+  [ -n "$p" ] || p=$(plan_name "$n") || return 1
+  if [ -n "$job" ]; then echo "job ${job%"${job#????????????}"} holds github $n"
+  else echo "wb add --from github $n"; fi
+  if (cd "$CHECKOUT" && wb plan list 2>/dev/null) | grep -qx "$p"; then echo "plan $p is there"; mk=0
+  else echo "wb plan ${job:-<the new job>} -b $p"; mk=1; fi
+  echo "queue in plans: window plan-$n, wb start planner $p, in $CHECKOUT"
+  [ $dry = 1 ] && return 0
+  if [ -z "$job" ]; then
+    (cd "$CHECKOUT" && wb add --from github "$n") || return 1
+    job=$(job_of "$n"); [ -n "$job" ] || { echo "wbq plan: wb add made no job of github $n" >&2; return 1; }
+  fi
+  if [ $mk = 1 ]; then (cd "$CHECKOUT" && wb plan "$job" -b "$p") || return 1; fi
+  q $P -L "plan-$n" "$0" run-plan "plan-$n" "$p"
 }
 
 # The bot speaks on the issue as itself.
@@ -211,7 +262,7 @@ bot() { GH_TOKEN=$(gh auth token --user "$BOT") gh "$@"; }
 # The watcher. Each act is one line in $W/watch.log; with -n it is only printed.
 log() { if [ "$dry" = 1 ]; then echo "would: $*"; else echo "$(date -Is) $*" >> "$W/watch.log"; fi; }
 epoch() { date -d "$1" +%s 2>/dev/null || echo 0; }
-active() { jobs "$S" | awk -v n="[$1]" '($2 == "running" || $2 == "queued") && index($0, n)' | grep -q .; }
+active() { jobs "${2:-$S}" | awk -v n="[$1]" '($2 == "running" || $2 == "queued") && index($0, n)' | grep -q .; }
 pr_of() { awk -v n="$1" -F '\t' 'index($2, "issue-" n "-") == 1 { print; exit }' "$W/prs.tsv"; }
 after() { # $1 jq list of times, from gh api; true when the last is after $2 (epoch)
   t=$(gh api "$1" -q "$2" 2>/dev/null | tail -n 1); [ -n "$t" ] && [ "$(epoch "$t")" -gt "$3" ]; }
@@ -303,6 +354,33 @@ watch() {
       [ "$dry" = 1 ] || : > "$W/$name-s$id.stalled"
     fi
   done
+  # A planner round is over when its [end] is on the plan's ref after the job began: its window is closed, and the bot
+  # says once on the issue what the round left (the first [end] after the job began is its round). The window's session may stay open after the take-back (watchbill#706).
+  # wbq never accepts a plan.
+  if [ -n "$(jobs "$P" | awk '$2 == "running"')" ] && [ "$dry" = 0 ]; then
+    git -C "$CHECKOUT" fetch -q origin 'refs/watchbill/plans/*:refs/watchbill/plans/*' 2>/dev/null
+  fi
+  jobs "$P" | while read -r id state rest; do
+    [ "$state" = running ] || continue
+    name=$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p'); n=${name#plan-}; p=$(printf '%s\n' "$rest" | awk '{ print $NF }')
+    [ -e "$W/$name-p$id.planned" ] && continue
+    git -C "$CHECKOUT" for-each-ref "refs/watchbill/plans/$p" | grep -q . || continue
+    st=$(epoch "$(q $P -i "$id" | sed -n 's/^Start time: //p')")
+    end=$(git -C "$CHECKOUT" log --reverse --format='%ct %s' "refs/watchbill/plans/$p" | awk -v st="$st" '$1 > st && $2 == "[end]" { print; exit }')
+    [ -n "$end" ] || continue
+    stamp=$(printf '%s\n' "$end" | awk '{ print $3 }'); how=$(printf '%s\n' "$end" | sed -n 's/.* end: \([a-z_]*\).*/\1/p')
+    rd=$(git -C "$CHECKOUT" log -1 --format=%s "$stamp" 2>/dev/null | sed -n 's/^\[stamp\] planner round \([0-9]*\).*/\1/p')
+    if [ "$how" != completed ]; then said="ended ${how:-without saying how} (wb status $p)"
+    else
+      k=$( (cd "$CHECKOUT" && wb status "$p" --format json 2>/dev/null) | jq -r 'select(.kind == "plan") | .questions | length')
+      case $k in ''|*[!0-9]*) said="ended; wb status $p says how it stands" ;;
+        0) said="ready to accept (wb accept $p)" ;; 1) said="1 question open" ;; *) said="$k questions open" ;; esac
+    fi
+    log "$name: round ${rd:-?} of $p ended ($how); closed its window; said [planned] on #$n"
+    [ "$dry" = 1 ] && continue
+    tmux kill-window -t "watchbill:$name" 2>/dev/null
+    bot issue comment "$n" -R "$R" --body "[planned] $p round ${rd:-?}: $said" > /dev/null && : > "$W/$name-p$id.planned"
+  done
   # The leftovers of a piece merged since the watcher began are listed once, for a person to remove.
   # wbq deletes nothing.
   [ -f "$W/since" ] || { [ "$dry" = 1 ] || date -Is > "$W/since"; return 0; }
@@ -340,6 +418,15 @@ case "${1:-show}" in
     tmux send-keys -t "$w" "claude --model opus" Enter; sleep 15
     tmux send-keys -t "$w" -l "Read $brief and run it."; tmux send-keys -t "$w" Enter
     while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep 30; done ;;
+  run-plan) # the job of a planner round, run by tsp: its window is held by id, never by name
+    n=$2; p=$3
+    if tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$n"; then
+      echo "wbq: a window $n is already open; close it first" >&2; exit 1
+    fi
+    w=$(tmux new-window -d -P -F '#{window_id}' -e "WBQ_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
+    tmux send-keys -t "$w" -l "wb start planner $p"; tmux send-keys -t "$w" Enter
+    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep 30; done ;;
+  plan) shift; plan "$@" ;;
   enqueue) shift; dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
          n=${1:?wbq enqueue [-n] <issue>}; case $n in *[!0-9]*) echo "wbq enqueue: an issue's number" >&2; exit 2 ;; esac
          t=$HOME/.config/wbq/enqueue.md; f=/var/tmp/wb-$n-brief.md
@@ -351,21 +438,22 @@ case "${1:-show}" in
            gh issue edit "$n" -R "$R" --add-assignee "$BOT" > /dev/null
          bot issue comment "$n" -R "$R" --body "[enqueued] issue-$n is queued on $(hostname -s) as session s$id. Where it stands in the queue: \`wbq issue-$n\`." > /dev/null ;;
   out) shift; follow=0; [ "${1:-}" = -f ] && { follow=1; shift; }
-       j=${1:?wbq out [-f] b<id>|s<id>}; id=${j#?}
+       j=${1:?wbq out [-f] b<id>|s<id>|p<id>}; id=${j#?}
        case $j in
          b*) cmd=$(q $B -i "$id" 2>/dev/null | sed -n 's/^Command: //p')
              f=$(printf '%s\n' "$cmd" | sed -n 's/.*> *\(\/[^ ;&]*\).*/\1/p' | tail -n 1)
              [ -n "$f" ] && [ -f "$f" ] || f=$(q $B -o "$id")
              if [ $follow = 1 ]; then exec tail -n 30 -F "$f"; else tail -n 30 "$f"; fi ;;
-         s*) n=$(jobs "$S" | awk -v i="$id" '$1 == i' | sed -n 's/.*\[\([^]]*\)\].*/\1/p')
-             [ -n "$n" ] || { echo "wbq out: no session $j" >&2; exit 1; }
+         s*|p*) [ "${j%"$id"}" = s ] && sock=$S || sock=$P
+             n=$(jobs "$sock" | awk -v i="$id" '$1 == i' | sed -n 's/.*\[\([^]]*\)\].*/\1/p')
+             [ -n "$n" ] || { echo "wbq out: no job $j" >&2; exit 1; }
              if [ $follow = 1 ]; then exec tmux attach -r -t "watchbill:$n"
              else tmux capture-pane -p -t "watchbill:$n" | grep -v '^[[:space:]]*$' | tail -n 30; fi ;;
-         *) echo "wbq out: b<id> or s<id>" >&2; exit 2 ;;
+         *) echo "wbq out: b<id>, s<id> or p<id>" >&2; exit 2 ;;
        esac ;;
   attach) shift; ro=""; [ "${1:-}" = -r ] && { ro=-r; shift; }
           exec tmux attach $ro -t "watchbill:${1:?wbq attach [-r] <name>}" ;;
-  clear) q $B -C; q $S -C ;;
+  clear) q $B -C; q $S -C; q $P -C ;;
   move) shift; usage='wbq move <name> [before|after <name>]'
         case $# in 1) move "$1" "" before ;;
           3) case $2 in before|after) move "$1" "$3" "$2" ;; *) echo "$usage" >&2; exit 2 ;; esac ;;
@@ -374,7 +462,7 @@ case "${1:-show}" in
   watch) shift; dry=0; [ "${1:-}" = -n ] && dry=1; watch ;;
   show) [ $# -gt 0 ] && shift; show "$@" ;;
   -f) shift; while :; do out=$(show "$@"); clear; date '+%H:%M:%S'; printf '%s\n' "$out"; sleep 5; done ;;
-  -v|builds|sessions|running|queued|done) show "$@" ;;
+  -v|builds|sessions|plans|running|queued|done) show "$@" ;;
   --version|version) echo "wbq $VERSION" ;;
   -h|--help|help) sed -n '2,/^set -u/{/^#/s/^# \{0,1\}//p}' "$0" ;;
   *) show "$@" ;;

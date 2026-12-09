@@ -83,13 +83,18 @@ Open it through a forwarded port: VS Code's Remote SSH forwards it by itself (Po
 ssh -L 8642:localhost:8642 nuc     # then open http://localhost:8642/
 ```
 
-To reach it on the LAN instead, set the address in `~/.config/wbq/web.env` and let in only the machines that may see it:
+To reach it on the LAN instead, set the address it listens on in `~/.config/wbq/web.env`: `0.0.0.0` for every interface,
+or the host's address on one network, which then wants a fixed address (a reservation in the router's DHCP).
 
 ```
-echo WBQ_WEB_BIND=0.0.0.0 > ~/.config/wbq/web.env           # WBQ_WEB_PORT=8642 may go here too
+echo WBQ_WEB_BIND=192.168.1.187 > ~/.config/wbq/web.env     # WBQ_WEB_PORT=8642 may go here too
 systemctl --user restart wbq-web
-sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=<laptop>/32 port port=8642 protocol=tcp accept'
-sudo firewall-cmd --reload
+```
+
+Fedora Workstation's firewall zone lets in ports 1025 to 65535 from the LAN already. On a stricter zone, open the port:
+
+```
+sudo firewall-cmd --permanent --add-port=8642/tcp && sudo firewall-cmd --reload
 ```
 
 There is no login: whoever the firewall lets in sees the issues' titles, the token figures and the heads of the reports.

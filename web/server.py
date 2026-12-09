@@ -5,7 +5,8 @@ It serves on WBQ_WEB_BIND (127.0.0.1 by default: reached through a forwarded por
 On another address, the host's firewall decides who reaches it: there is no login. The page is read-only, but for
 the settings of the resources, which need the token WBQ_WEB_TOKEN of ~/.config/wbq/web.env; without one set, they are
 shown and cannot be changed.
-It reads what wbq reads: the three task-spooler queues, the watcher's files in /var/tmp/wbq/watch,
+It reads what wbq reads: the three task-spooler queues, the watcher's files in /var/tmp/wbq/watch (with what it keeps
+for the charts of quality in kpi/, see kpi.py),
 the reports /var/tmp/wb-<n>-report.md, the plans' refs in the checkout, /etc/watchbill/organisation.yml,
 the token counts of Claude Code's transcripts (see Tokens below for what it reads of them), the plan's usage that
 `wbq statusline` keeps (/var/tmp/wbq/claude-limits.json) and the settings of the resources (~/.config/wbq/resources).
@@ -32,6 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import eta  # noqa: E402  the ETA's rule, kept in one place, beside this file; wbq runs it too
 import resources as res  # noqa: E402  the resources' rules: needs, what fits, Claude's usage, a box's fill
+import kpi  # noqa: E402  the charts of quality: defects by the release found in, the stops for a person
 
 PORT = int(os.environ.get('WBQ_WEB_PORT', '8642'))
 BIND = os.environ.get('WBQ_WEB_BIND', '127.0.0.1')
@@ -213,6 +215,21 @@ def parse_prs(text):
 LOG = Reread(W + '/watch.log', eta.parse_log)
 ISSUES = Reread(W + '/issues', eta.parse_issues)
 PRS = Reread(W + '/prs.tsv', parse_prs)
+
+
+def json_or(default):
+    def parse(text):
+        try:
+            return json.loads(text) if text.strip() else default
+        except ValueError:
+            return default
+    return parse
+
+
+# What the watcher keeps for the charts of quality (web/kpi.py says what each holds).
+KPI_ISSUES = Reread(W + '/kpi/issues.json', json_or([]))
+KPI_FOUND = Reread(W + '/kpi/found-in.json', json_or({}))
+KPI_COMMENTS = Reread(W + '/kpi/comments.json', json_or({}))
 
 
 def pr_of(n):
@@ -789,6 +806,25 @@ def outcome(job, log):
 
 # ---- a session's builds under it ----
 
+_plans = {'t': 0, 'refs': {}}
+
+
+def plan_records():
+    """Every plan's records, from the subjects on its ref (web/kpi.py reads them), each ref read again only when it
+    moves; the refs are listed at most once a minute."""
+    if time.time() - _plans['t'] >= 60:
+        _plans['t'] = time.time()
+        refs = {}
+        for line in git('for-each-ref', '--format=%(objectname) %(refname)', 'refs/watchbill/plans/').splitlines():
+            sha, _, ref = line.partition(' ')
+            name = ref[len('refs/watchbill/plans/'):]
+            old = _plans['refs'].get(name)
+            refs[name] = old if old and old[0] == sha else (
+                sha, kpi.parse_plan(git('log', '--reverse', '--format=%ct%x09%s', ref)))
+        _plans['refs'] = refs
+    return {name: v[1] for name, v in _plans['refs'].items()}
+
+
 def run_of(build, runs):
     """The session or planner round a build belongs to, as its key, else None. Its label begins with the run's label
     and a slash (issue-655/issue-655-tB is issue-655's). Of the runs of that label (the same label started more than
@@ -958,6 +994,8 @@ def collect():
             'lengths': lengths,
             'waits': {'days': wdays, 'hours': [round(whours[d], 2) for d in wdays], 'open': wopen,
                       'source': 'watch.log'},
+            'quality': kpi.quality(log, KPI_ISSUES.get(), KPI_FOUND.get(), KPI_COMMENTS.get(), plan_records(),
+                                   PRS.get(), now),
         },
     }
 

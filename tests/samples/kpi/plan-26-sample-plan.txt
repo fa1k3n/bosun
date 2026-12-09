@@ -1,0 +1,15 @@
+1796700000	plan add 26-sample-plan
+1796700010	[stamp] planner round 1 role: planner model: sample-model effort: high runner: sample-runner plan: 26-sample-plan round: 1 branch: issue-26-sample-plan
+1796701000	[questions] 26-sample-plan q1 q2 q3 plan: 26-sample-plan job: 0a0a base: 1b1b
+1796701002	[end] 2c2c plan: 26-sample-plan job: 0a0a base: 1b1b branch: issue-26-sample-plan head: 1b1b end: completed
+1796704600	[answers] 26-sample-plan q1>planner q2>planner q3>planner plan: 26-sample-plan job: 0a0a base: 1b1b
+1796704700	[stamp] planner round 2 role: planner model: sample-model effort: high runner: sample-runner plan: 26-sample-plan round: 2 branch: issue-26-sample-plan
+1796705000	[end] 3d3d plan: 26-sample-plan job: 0a0a base: 1b1b branch: issue-26-sample-plan head: 1b1b end: completed
+1796720000	[stamp] tester round 1 role: tester model: sample-model effort: medium runner: sample-runner plan: 26-sample-plan round: 1 branch: issue-26-sample-plan
+1796721000	[questions] 26-sample-plan.tester q1 plan: 26-sample-plan job: 0a0a base: 1b1b
+1796721002	[needs_person] 26-sample-plan.tester plan: 26-sample-plan job: 0a0a base: 1b1b
+1796722800	[answers] 26-sample-plan.tester q1>tester plan: 26-sample-plan job: 0a0a base: 1b1b
+1796722900	[stamp] tester round 2 role: tester model: sample-model effort: medium runner: sample-runner plan: 26-sample-plan round: 2 branch: issue-26-sample-plan
+1796723000	[needs_person] 26-sample-plan.coder plan: 26-sample-plan job: 0a0a base: 1b1b
+1796725000	[stamp] coder round 1 role: coder model: sample-model effort: medium runner: sample-runner plan: 26-sample-plan round: 1 branch: issue-26-sample-plan
+1796740000	plan remove 26-sample-plan

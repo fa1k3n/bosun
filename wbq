@@ -41,7 +41,7 @@
 #                                     say [started] on an issue whose session got a slot, close the window of a finished
 #                                     session, mark a stuck one stalled, close a planner's window after its round's [end]
 #                                     and comment [planned], list a merged piece's leftovers (it removes nothing; it never
-#                                     runs wb accept); -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
+#                                     runs wb accept), keep the figures of the dashboard's charts of quality; -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
 # wbq statusline                      a status line command for Claude Code: it keeps the plan's usage that Claude Code gives
 #                                     it (the 5-hour and 7-day windows), for the dashboard; the sessions wbq starts use it
 # wbq web                             the dashboard: a live page of the queues, the load and memory, the tokens,
@@ -276,6 +276,11 @@ watch() {
     if [ "$dry" = 1 ]; then rm -f "$W/issues.new"; else mv "$W/issues.new" "$W/issues"; fi
   gh pr list -R "$R" --state all --limit 200 --json number,headRefName,headRefOid,state,mergedAt,closedAt \
     -q '.[]|[.number, .headRefName, .headRefOid, .state, (.mergedAt // ""), (.closedAt // "")]|@tsv' > "$W/prs.tsv" || return 1
+  # The figures of the dashboard's charts of quality (#45), kept in $W/kpi: the issues' milestones and titles, the
+  # defects' "Found in" of the project (asked at most every 15 minutes), and the marks of the comments that stop a piece.
+  # web/kpi.py has what it reads and keeps; a failure there is said on standard error and stops nothing.
+  if [ "$dry" = 1 ]; then python3 "$WEB/kpi.py" fetch "$W" "$R" "$BOT" "$CHECKOUT" -n
+  else python3 "$WEB/kpi.py" fetch "$W" "$R" "$BOT" "$CHECKOUT"; fi
   # An issue assigned to the bot starts a piece, once for each assignment; a blocked one waits.
   gh issue list -R "$R" --assignee "$BOT" --state open --limit 100 --json number -q '.[].number' |
   while read -r n; do

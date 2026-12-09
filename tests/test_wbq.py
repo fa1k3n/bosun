@@ -138,6 +138,38 @@ class Resources(Base):
         r = self.run_wbq('watch', '-n')
         self.assertEqual(r.stdout.splitlines(), ['would: builds: 3 slots (were 2)'])
 
+    def watch_files(self):
+        w = os.path.join(self.env['WBQ_ROOT'], 'watch')
+        out = {}
+        for d, _, fs in os.walk(w):
+            for f in fs:
+                p = os.path.join(d, f)
+                with open(p, 'rb') as h:
+                    out[os.path.relpath(p, w)] = (h.read(), os.stat(p).st_mtime_ns)
+        return out
+
+    def test_a_dry_watch_writes_nothing_in_the_watchers_folder(self):
+        gh = os.path.join(self.dir, 'gh-answers')
+        os.makedirs(gh, exist_ok=True)
+        with open(os.path.join(gh, 'gh'), 'w') as f:
+            f.write('#!/bin/sh\ncase "$1 $2" in "pr list") printf \'99\\tissue-99-new\\tabc\\tOPEN\\t\\t\\n\' ;; esac\nexit 0\n')
+        os.chmod(os.path.join(gh, 'gh'), 0o755)
+        before = self.watch_files()
+        self.run_wbq('watch', '-n', env={'PATH': gh + ':' + self.env['PATH']})
+        self.assertEqual(self.watch_files(), before)
+
+    def test_a_failed_read_of_the_pull_requests_keeps_the_last_list(self):
+        root = os.path.join(self.dir, 'root-failed-read')   # a copy: a real pass writes its log
+        shutil.copytree(self.env['WBQ_ROOT'], root)
+        self.addCleanup(shutil.rmtree, root)
+        p = os.path.join(root, 'watch', 'prs.tsv')
+        with open(p) as f:
+            before = f.read()
+        self.assertNotEqual(before, '')
+        self.run_wbq('watch', env={'WBQ_ROOT': root})   # the stand-in gh fails every call
+        with open(p) as f:
+            self.assertEqual(f.read(), before)
+
     def test_the_status_line_keeps_the_plans_usage(self):
         line = json.dumps({'session_id': 'a1b2', 'cwd': '/home/user', 'transcript_path': '/home/user/t.jsonl',
                            'rate_limits': {'five_hour': {'used_percentage': 35, 'resets_at': NOW + 1200},

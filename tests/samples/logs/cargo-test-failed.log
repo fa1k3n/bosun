@@ -1,0 +1,67 @@
+   Compiling watchbill v0.13.0 (/home/user/src/watchbill)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 34.86s
+     Running unittests src/lib.rs (/var/tmp/wb-11-target/debug/deps/watchbill-0a1b2c3d4e5f6a7b)
+
+running 3 tests
+test plan::tests::a_plan_is_read ... ok
+test plan::tests::a_row_is_kept ... ok
+test plan::tests::a_tier_is_named ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/log.rs (/var/tmp/wb-11-target/debug/deps/log-c9a27a7b9492cfb9)
+
+running 2 tests
+test test_WB_BUILD_217_an_end_is_one_word ... FAILED
+test test_WB_BUILD_217_an_end_is_signed ... ok
+
+failures:
+
+---- test_WB_BUILD_217_an_end_is_one_word stdout ----
+
+thread 'test_WB_BUILD_217_an_end_is_one_word' (904978) panicked at tests/log.rs:1062:9:
+assertion `left == right` failed
+  left: "interrupted"
+ right: "completed"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_WB_BUILD_217_an_end_is_one_word
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 33 filtered out; finished in 0.49s
+
+error: test failed, to rerun pass `--test log`
+     Running tests/view.rs (/var/tmp/wb-11-target/debug/deps/view-312f11e72127a44b)
+
+running 3 tests
+test test_WB_BUILD_218_a_session_ends_with_0 ... FAILED
+test test_WB_BUILD_220_a_hangup_is_interrupted ... ok
+test test_WB_REVERT_16_the_end_names_no_branch ... FAILED
+
+failures:
+
+---- test_WB_BUILD_218_a_session_ends_with_0 stdout ----
+
+thread 'test_WB_BUILD_218_a_session_ends_with_0' (906012) panicked at tests/view.rs:3117:5:
+assertion `left == right` failed: ["[end] d237ed3a\nplan: 54\njob: none"]
+  left: ["interrupted"]
+ right: ["completed"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- test_WB_REVERT_16_the_end_names_no_branch stdout ----
+
+thread 'test_WB_REVERT_16_the_end_names_no_branch' (921708) panicked at tests/view.rs:12404:5:
+wb checkout: limit: the session 7808d2d0 is on refs/watchbill/plans/54, and its end is not recorded
+
+
+failures:
+    test_WB_BUILD_218_a_session_ends_with_0
+    test_WB_REVERT_16_the_end_names_no_branch
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 385 filtered out; finished in 9.93s
+
+error: test failed, to rerun pass `--test view`
+error: 2 targets failed:
+    `--test log`
+    `--test view`

@@ -126,6 +126,8 @@ function morphKids(old, nu) {
   while (cur) { const next = cur.nextSibling; old.removeChild(cur); cur = next; }
 }
 function morphNode(a, b) {
+  // an element drawn by code of its own (a job's log, #59) is left to it, while it shows the same thing
+  if (a.nodeType === 1 && a.hasAttribute('data-own') && a.getAttribute('data-own') === b.getAttribute('data-own')) return;
   if (a.nodeType !== 1) {
     if ((endOf(a, '') ?? a.nodeValue) === b.nodeValue) return;
     if (a.nodeType === 3 && a.parentElement && a.parentElement.closest('.tabular-nums')) ease(a, '', a.nodeValue, b.nodeValue, (v) => { a.nodeValue = v; }, false);
@@ -927,13 +929,14 @@ function dl(rows) {
 }
 const h3 = (t) => `<h3 class="mb-1.5 mt-5 text-xs font-semibold uppercase tracking-wider text-slate-500">${esc(t)}</h3>`;
 function renderDetail(d) {
-  if (!d || d.error) { morph($('pane'), closeBar('') + `<p class="text-slate-500">This job is no longer in its queue.</p>`); return; }
+  if (!d || d.error) { morph($('pane'), closeBar('') + `<p class="text-slate-500">This job is no longer in its queue.</p>`); syncLog(null); return; }
   let html = closeBar(`${icons(d)} <span class="text-base font-semibold text-slate-100">${esc(d.label)}</span> <span class="text-slate-500">${esc(d.queue)} ${d.queue === 'held' ? '' : (ID[d.queue] || '') + d.id}</span>`);
   const len = d.end && d.start ? d.end - d.start : d.start ? now() - d.start : null;
   html += dl([
     ['State', esc(d.state) + (d.source === 'log' ? ' <span class="text-xs text-slate-500">(from the watcher\'s log: the queue no longer keeps this job)</span>' : '')],
     ['Issue', d.issue ? `<a href="${esc(d.issue_url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${d.issue}</a>` : ''],
     ['Pull request', d.pr ? `${prLink(d.pr)} <span class="text-xs text-slate-500">${esc(d.pr.branch)}</span>` : ''],
+    ['Session', d.session ? `<a href="#job/${esc(d.session.key)}" class="text-sky-400 hover:underline">${esc(d.session.label)}</a> <span class="text-xs text-slate-500">${esc((ID[d.session.key.split('/')[0]] || '') + d.session.key.split('/')[1])}</span>` : ''],
     ['Window', d.window ? `<code class="text-xs">${esc(d.window)}</code> ${d.window_open ? pill('open', 'bg-emerald-950 text-emerald-300') : pill('closed', 'bg-slate-800 text-slate-400')}` : ''],
     ['Blocked by', d.blockers ? d.blockers.map((b) => '#' + b).join(', ') : ''],
     ['Queued', at(d.enqueued)], ['Started', at(d.start)], ['Ended', at(d.end)],
@@ -942,6 +945,8 @@ function renderDetail(d) {
     ['Plan', d.plan ? `<code class="text-xs">${esc(d.plan)}</code>` : ''],
     ['Command', d.cmd ? `<code class="break-all text-xs text-slate-400">${esc(d.cmd)}</code>` : ''],
   ]);
+  // its log (a build's) or its window's last lines (a session's, a planner round's), drawn by the log's own code
+  if (d.queue !== 'held') html += `<div data-key="log-${esc(d.queue)}/${d.id}" data-own="log-${esc(d.queue)}/${d.id}"></div>`;
   if (d.tokens) {
     const rows = Object.entries(d.tokens).map(([m, v]) => `<tr><td class="${TD}"><span style="color:${modelColour(m)}">●</span> ${esc(m)}</td>${
       ['input', 'cache_write', 'cache_read', 'output'].map((k) => `<td class="${TD} text-right tabular-nums">${est(v[k])}</td>`).join('')}</tr>`);
@@ -969,12 +974,241 @@ function renderDetail(d) {
       <pre class="max-h-96 overflow-auto whitespace-pre-wrap rounded border border-slate-800 bg-slate-950 p-2 text-xs text-slate-300">${esc(d.report.head)}</pre>`;
   }
   morph($('pane'), html);
+  syncLog(d);
   tick();
 }
 function closeBar(title) {
   return `<div class="mb-3 flex items-start justify-between gap-2"><div>${title}</div>
     <button id="close" title="Close" class="rounded px-2 text-lg leading-none text-slate-500 hover:bg-slate-800 hover:text-slate-200">×</button></div>`;
 }
+
+// ---- a job's log in the pane (#59): a build's, as a CI job's; a session's window ----
+// The pane is patched on each push (morph); the log's own element (data-own) is left to the code below, which draws it
+// once and then adds what the server's stream of the log sends. Colours are the terminal's 16, 256 and RGB, as spans.
+const ANSI = ['#475569', '#f87171', '#4ade80', '#facc15', '#60a5fa', '#e879f9', '#22d3ee', '#e2e8f0', '#94a3b8', '#fca5a5', '#86efac', '#fde047', '#93c5fd', '#f0abfc', '#67e8f9', '#f8fafc'];
+function colour256(n) {
+  if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+  if (n < 16) return ANSI[n];
+  const hex = (v) => v.toString(16).padStart(2, '0');
+  if (n >= 232) { const v = hex(8 + 10 * (n - 232)); return '#' + v + v + v; }
+  const lv = [0, 95, 135, 175, 215, 255], k = n - 16;
+  return '#' + hex(lv[Math.floor(k / 36)]) + hex(lv[Math.floor(k / 6) % 6]) + hex(lv[k % 6]);
+}
+// A Select Graphic Rendition's codes, on the style st.
+function sgr(st, codes) {
+  for (let i = 0; i < codes.length; i++) {
+    const c = codes[i];
+    if (c === 0) { st.fg = st.bg = null; st.bold = st.dim = st.italic = st.under = false; }
+    else if (c === 1) st.bold = true;
+    else if (c === 2) st.dim = true;
+    else if (c === 3) st.italic = true;
+    else if (c === 4) st.under = true;
+    else if (c === 22) st.bold = st.dim = false;
+    else if (c === 23) st.italic = false;
+    else if (c === 24) st.under = false;
+    else if (c >= 30 && c <= 37) st.fg = ANSI[c - 30];
+    else if (c >= 90 && c <= 97) st.fg = ANSI[c - 82];
+    else if (c >= 40 && c <= 47) st.bg = ANSI[c - 40];
+    else if (c >= 100 && c <= 107) st.bg = ANSI[c - 92];
+    else if (c === 39) st.fg = null;
+    else if (c === 49) st.bg = null;
+    else if (c === 38 || c === 48) {
+      let v = null;
+      if (codes[i + 1] === 5) { v = colour256(codes[i + 2]); i += 2; }
+      else if (codes[i + 1] === 2) {
+        const rgb = codes.slice(i + 2, i + 5);
+        if (rgb.length === 3 && rgb.every((x) => Number.isInteger(x) && x >= 0 && x <= 255)) v = `rgb(${rgb.join(',')})`;
+        i += 4;
+      }
+      if (c === 38) st.fg = v; else st.bg = v;
+    }
+  }
+}
+function styleOf(st) {
+  return [st.fg && 'color:' + st.fg, st.bg && 'background:' + st.bg, st.bold && 'font-weight:700', st.dim && 'opacity:.7',
+    st.italic && 'font-style:italic', st.under && 'text-decoration:underline'].filter(Boolean).join(';');
+}
+// A line of a log as HTML: its text escaped, its colours as spans; other sequences left out, and of a line redrawn with
+// carriage returns, what the terminal shows last.
+function ansiHtml(s) {
+  s = String(s ?? '').replace(/\r+$/, '');
+  s = s.slice(s.lastIndexOf('\r') + 1);
+  const re = /\x1b\[([0-?]*)[ -\/]*([@-~])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, st = {};
+  let out = '', last = 0, m;
+  const put = (t) => { if (!t) return; const y = styleOf(st); out += y ? `<span style="${y}">${esc(t)}</span>` : esc(t); };
+  while ((m = re.exec(s))) {
+    put(s.slice(last, m.index));
+    last = re.lastIndex;
+    if (m[2] === 'm') sgr(st, m[1].split(';').map((x) => (x === '' ? 0 : Number(x))));
+  }
+  put(s.slice(last));
+  return out;
+}
+function plainOf(s) {
+  s = String(s ?? '').replace(/\r+$/, '');
+  return s.slice(s.lastIndexOf('\r') + 1).replace(/\x1b\[[0-?]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '');
+}
+
+let logView = null;   // the log in the pane: { key, el, d (as /api/log gives it, all lines), es, query, hits, hit, line }
+const LINE_RE = /;L(\d+)$/;
+function lineHtml(n, text, hit) {
+  return `<div id="log-L${n}" data-line="${n}" class="flex${hit ? ' bg-amber-500/20' : ''}"><a href="#" data-line-link="${n}" class="w-12 shrink-0 select-none pr-3 text-right text-slate-600 hover:text-slate-300">${n}</a><span class="min-w-0 flex-1 whitespace-pre-wrap break-all">${ansiHtml(text) || ' '}</span></div>`;
+}
+const logText = (d, i) => d.lines[i - d.first];
+function hitsOf(d, q) {
+  if (!q) return [];
+  const want = q.toLowerCase(), out = [];
+  d.lines.forEach((l, i) => { if (plainOf(l).toLowerCase().includes(want)) out.push(d.first + i); });
+  return out;
+}
+// The whole of it, drawn into its own element: the failure first, then the log in sections that fold, with a search and
+// the raw log. A session's window is its last lines.
+function drawLog() {
+  const v = logView, d = v.d, el = v.el;
+  if (!el) return;
+  const body = el.querySelector('[data-log-body]'), follow = !body || atEndOf(body), top = body ? body.scrollTop : 0;
+  if (d.queue !== 'builds') {
+    el.innerHTML = h3('Its window') + (d.source === 'window'
+      ? `<div data-log-body class="max-h-96 overflow-auto rounded border border-slate-800 bg-slate-950 p-2 font-mono text-xs leading-5 text-slate-300">${d.lines.map((l) => `<div class="whitespace-pre-wrap break-all">${ansiHtml(l) || ' '}</div>`).join('')}</div>`
+      : '<p class="text-slate-500">Its window is closed.</p>');
+    const b = el.querySelector('[data-log-body]');
+    if (b) b.scrollTop = b.scrollHeight;
+    return;
+  }
+  const hit = new Set(v.hits), shown = (i) => i >= d.first && i < d.first + d.lines.length;
+  let html = '';
+  if (d.failure.length) {
+    html += h3('Failure') + d.failure.map((b) => {
+      const rows = [];
+      for (let i = Math.max(b.start, d.first); i < b.end && shown(i); i++) rows.push(`<div class="flex"><a href="#" data-goto="${i + 1}" class="w-12 shrink-0 select-none pr-3 text-right text-slate-600 hover:text-slate-300">${i + 1}</a><span class="min-w-0 flex-1 whitespace-pre-wrap break-all">${ansiHtml(logText(d, i)) || ' '}</span></div>`);
+      return `<div class="mb-2 rounded border border-red-900/60 bg-red-950/30"><div class="break-all border-b border-red-900/60 px-2 py-1 text-xs font-semibold text-red-300">${esc(b.title)}</div><div class="max-h-96 overflow-auto p-2 font-mono text-xs leading-5 text-slate-300">${rows.join('')}</div></div>`;
+    }).join('');
+  }
+  const total = d.first + d.lines.length;
+  html += `<div class="mb-1.5 mt-5 flex items-center gap-2"><h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Log</h3>
+    <span class="text-xs text-slate-500">${total} lines${d.first ? `, the first ${d.first} only in the raw log` : ''}${d.state === 'running' ? ' · following' : ''}</span>
+    <input data-log-search type="search" placeholder="Search the log" value="${esc(v.query)}" class="ml-auto w-40 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-xs text-slate-200">
+    <span data-log-count class="w-14 text-xs tabular-nums text-slate-500">${v.query ? (v.hits.length ? `${v.hit + 1} of ${v.hits.length}` : 'none') : ''}</span>
+    ${d.source ? `<a href="/api/log/${esc(v.key)}/raw" download class="text-xs text-sky-400 hover:underline">Raw</a>` : ''}</div>`;
+  if (!d.source) {
+    html += `<p class="text-slate-500">${d.state === 'queued' ? 'It has not started.' : 'No log is kept of this build: it ran before wbq kept logs, or its output went to a file of its own, which the page does not read.'}</p>`;
+  } else {
+    html += `<div data-log-body class="max-h-[70vh] overflow-auto rounded border border-slate-800 bg-slate-950 py-1 font-mono text-xs leading-5 text-slate-300">${d.sections.map((s, x) => {
+      const from = Math.max(s.start, d.first), rows = [];
+      for (let i = from; i < s.end && shown(i); i++) rows.push(lineHtml(i + 1, logText(d, i), hit.has(i)));
+      const open = v.open.has(x) ? v.open.get(x) : s.open;
+      return `<details data-sec="${x}"${open ? ' open' : ''}><summary class="cursor-pointer px-2 py-0.5 font-sans text-slate-400 hover:bg-slate-800 ${s.failed ? 'text-red-300' : ''}">${s.failed ? '✕ ' : ''}${esc(s.title)} <span class="text-slate-600">${s.start + 1}–${s.end}</span></summary><div data-sec-lines>${rows.join('')}</div></details>`;
+    }).join('')}</div>`;
+  }
+  el.innerHTML = html;
+  const nb = el.querySelector('[data-log-body]');
+  if (nb) {
+    nb.scrollTop = follow && d.state === 'running' ? nb.scrollHeight : top;
+    nb.addEventListener('toggle', (e) => { const s = e.target.closest('[data-sec]'); if (s) v.open.set(+s.dataset.sec, s.open); }, true);
+  }
+  if (v.line) goToLine(v.line, false);
+}
+// Scrolled to its end: a log that grows follows only then, so a person who scrolled up stays where they are.
+function atEndOf(el) {
+  return el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+}
+function goToLine(n, mark = true) {
+  const v = logView;
+  if (!v || !v.el) return;
+  const row = v.el.querySelector(`#log-L${n}`);
+  if (!row) return;
+  const det = row.closest('details');
+  if (det && !det.open) det.open = true;
+  v.el.querySelectorAll('[data-line].ring-1').forEach((r) => r.classList.remove('ring-1', 'ring-sky-500', 'bg-sky-500/20'));
+  row.classList.add('ring-1', 'ring-sky-500', 'bg-sky-500/20');
+  const body = v.el.querySelector('[data-log-body]');
+  if (body) {
+    body.scrollTop += row.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientHeight / 2;
+    body.scrollIntoView({ block: 'nearest' });
+  }
+  if (mark) {
+    v.line = n;
+    history.replaceState(null, '', location.pathname + location.search + location.hash.replace(LINE_RE, '') + ';L' + n);
+  }
+}
+function searchLog(q, step) {
+  const v = logView;
+  if (!v) return;
+  if (q !== v.query) { v.query = q; v.hits = hitsOf(v.d, q); v.hit = 0; }
+  else if (step && v.hits.length) v.hit = (v.hit + step + v.hits.length) % v.hits.length;
+  v.el.querySelectorAll('[data-line].bg-amber-500\\/20').forEach((r) => r.classList.remove('bg-amber-500/20'));
+  for (const i of v.hits) { const r = v.el.querySelector(`#log-L${i + 1}`); if (r) r.classList.add('bg-amber-500/20'); }
+  const c = v.el.querySelector('[data-log-count]');
+  if (c) c.textContent = q ? (v.hits.length ? `${v.hit + 1} of ${v.hits.length}` : 'none') : '';
+  if (v.hits.length) goToLine(v.hits[v.hit] + 1, false);
+}
+// A running job's log follows over its own stream: the new lines of a build are added to its last section, and the
+// log is drawn again where its sections, its failure or its state changed; a session's window is drawn again.
+function followLog() {
+  const v = logView;
+  if (!v || v.es || !['running', 'queued'].includes(v.d.state)) return;
+  const es = new EventSource('/api/log/' + v.key + '/events?from=' + (v.d.first + v.d.lines.length));
+  v.es = es;
+  es.addEventListener('end', () => { es.close(); if (logView === v) v.es = null; });
+  es.onmessage = (ev) => {
+    if (logView !== v) { es.close(); return; }
+    const n = JSON.parse(ev.data), d = v.d;
+    if (n.queue !== 'builds') { v.d = n; drawLog(); return; }
+    if (n.first !== d.first + d.lines.length) { es.close(); v.es = null; loadLog(); return; }
+    const again = n.state !== d.state || n.sections.length !== d.sections.length || n.failure.length !== d.failure.length;
+    const body = v.el && v.el.querySelector('[data-log-body]'), atEnd = body && atEndOf(body);
+    const at = d.first + d.lines.length;
+    d.lines.push(...n.lines);
+    Object.assign(d, { state: n.state, exit: n.exit, source: n.source, kind: n.kind, sections: n.sections, failure: n.failure });
+    if (v.query) v.hits = hitsOf(d, v.query);
+    if (again || !body) { drawLog(); return; }
+    const last = body.querySelector('details:last-of-type [data-sec-lines]');
+    if (last) last.insertAdjacentHTML('beforeend', n.lines.map((l, i) => lineHtml(at + i + 1, l, v.query && plainOf(l).toLowerCase().includes(v.query.toLowerCase()))).join(''));
+    if (atEnd) body.scrollTop = body.scrollHeight;
+  };
+}
+function stopLog() {
+  if (logView && logView.es) logView.es.close();
+  logView = null;
+}
+async function loadLog() {
+  const v = logView;
+  try {
+    const r = await fetch('/api/log/' + v.key);
+    if (!r.ok || logView !== v) return;
+    v.d = await r.json();
+    if (v.query) v.hits = hitsOf(v.d, v.query);
+    drawLog();
+    followLog();
+  } catch (e) { /* the next push tries again */ }
+}
+// After each patch of the pane: the log of the job shown, loaded once, drawn again only where its element is new.
+function syncLog(d) {
+  const el = d && !d.error && d.queue !== 'held' ? $('pane').querySelector(`[data-own="log-${d.queue}/${d.id}"]`) : null;
+  const key = el ? `${d.queue}/${d.id}` : null;
+  if (!key) { stopLog(); return; }
+  if (!logView || logView.key !== key) {
+    stopLog();
+    const m = location.hash.match(LINE_RE);
+    logView = { key, el, d: null, es: null, query: '', hits: [], hit: 0, open: new Map(), line: m ? +m[1] : null };
+    loadLog();
+    return;
+  }
+  if (logView.el !== el) { logView.el = el; if (logView.d) drawLog(); }
+  const m = location.hash.match(LINE_RE);   // a link to a line, opened on the page already
+  if (m && +m[1] !== logView.line && logView.d) { logView.line = +m[1]; goToLine(logView.line, false); }
+  if (logView.d && !logView.es && ['running', 'queued'].includes(d.state) && !['running', 'queued'].includes(logView.d.state)) loadLog();
+  else if (logView.d && !logView.es && ['running', 'queued'].includes(logView.d.state)) followLog();
+}
+document.addEventListener('input', (e) => { if (e.target.matches('[data-log-search]')) searchLog(e.target.value, 0); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.matches('[data-log-search]')) { e.preventDefault(); searchLog(e.target.value, e.shiftKey ? -1 : 1); }
+});
+document.addEventListener('click', (e) => {
+  const l = e.target.closest('[data-line-link]'), g = e.target.closest('[data-goto]');
+  if (l || g) { e.preventDefault(); e.stopPropagation(); goToLine(+(l || g).dataset[l ? 'lineLink' : 'goto']); }
+}, true);
+
 let detailBusy = false;
 async function loadDetail() {
   if (!detailKey || detailBusy) return;
@@ -1024,7 +1258,8 @@ function fromHash() {
   document.querySelectorAll('[data-view]').forEach((a) => a.classList.toggle('text-slate-100', a.dataset.view === view));
   if (state) { renderTables(); renderCharts(); renderResources(); }
   if (view === 'settings' && (was !== 'settings' || !settingsData)) loadSettings();
-  if (detailKey) { $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; loadDetail(); }
+  if (!detailKey) stopLog();
+  if (detailKey) { if (!logView || logView.key !== detailKey) $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; loadDetail(); }
   else if (resourceKey) renderResourcePane();
   else if (kpiKey) { if (state) renderKpiPane(); else $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; }
 }

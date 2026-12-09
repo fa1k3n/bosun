@@ -28,7 +28,8 @@ wbq                        what runs and waits, one line a job; wbq help for the
 wbq -f                     the same, kept up to date
 wbq enqueue 681            a session that takes issue 681 from where it stands to ready
 wbq attach issue-681       go into its window (Ctrl-b d to leave)
-wbq out -f b12             follow a build's output
+wbq out b12                the last lines of build 12's log
+wbq out -f b12             follow a build's log
 wbq watch -n               what the watcher would do now
 wbq move issue-415         a waiting job to the front (or: before issue-520, after issue-520)
 wbq plan -n 712            what wbq plan 712 would do: the job, the plan, the planner round
@@ -40,6 +41,14 @@ wbq plan 712               queue a planner round for issue 712 (window plan-712)
 `<issue>-<words>`, the first three words of over 3 letters of the issue's title; a name that starts with `issue-` is
 refused, as the branch would read `issue-issue-…`. It then queues `wb start planner <plan>` in `plans`, and refuses
 an issue that has a planner queued or running already. It never accepts a plan: `wb accept` is the owner's.
+
+**Every build keeps its own log** (#59). `wbq build` and `buildwait` queue the command under `wbq run-build`, which
+keeps its output, standard output and error, in `/var/tmp/wbq/logs/b<id>.log` as it runs (and in task-spooler's output
+file, as before). Where the command sends its output to a file of its own with `>`, that file is copied into the log
+when the build ends, after a line `wbq: the output the command wrote to <file>:`, if the build wrote it. A log is kept
+as long as task-spooler keeps the job (`WBQ_KEEP`, or until `wbq clear`), and removed with it by the watcher; where a
+queue does not answer, nothing is removed. `buildwait` says the build's id on standard error, and the brief asks
+sessions not to redirect a build and to read its log with `wbq out b<id>`.
 
 The ETA of a session is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`WBQ_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log; a label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers, on a line `held`. The labels are those the watcher last read, so `wbq` asks no network. Builds and planner rounds have no ETA. The time a person takes to answer or merge is not in it; `wbq -v` gives the medians.
 The rule is kept in one place, `web/eta.py`, which `wbq` runs and the dashboard imports.
@@ -226,6 +235,24 @@ the issue and pull request, the window, its builds, the watcher's lines on it, i
 head of its report; for a planner round, the rounds on the plan's ref. The page updates in place as the server pushes a
 new state (Server-Sent Events), within a few seconds of a change.
 
+**A build's log, as a CI job's** (#59). A build's detail has its command, exit, times and the session it is of, then
+its failure first: for `cargo test`, each failing test with its panic and assertion, each `error[E…]` and `could not
+compile` with their lines, the `test result: FAILED` of each target and the targets that failed; for Robot Framework,
+each failed test with its message, and the run's summary; for anything else that failed, its last 40 lines. Under it,
+the whole log (the newest 20,000 lines; the raw log has them all), in sections that fold: for cargo one for the build
+and one for each `Running …` target, open where one failed, else the last. Each line has its number, which links to it
+(`#job/builds/<id>;L<n>`); a search marks the lines that hold the text (Enter for the next, Shift+Enter the one before);
+"Raw" downloads the log. Colours (ANSI) show as colours; the text is escaped. A running build's log follows over a
+stream of its own (`/api/log/builds/<id>/events`, a line a second at most), scrolling with it unless the person
+scrolled up; the pane is patched, so the log is not drawn again from nothing. A session's or planner round's detail shows
+its window's last 30 lines, as `wbq out s<id>`, kept up to date the same way.
+
+The page reads a build's log only from `/var/tmp/wbq/logs/b<id>.log`, else from task-spooler's output file of the job
+(a `ts-out.*` of `/var/tmp/wbq`, as `tsp -l` names it); a path is resolved, links and all, and anything else is refused.
+It never reads a file a command names: a build queued before logs were kept, whose command wrote its own file, shows no
+log. Reading a log changes nothing. **Note:** the page is open to the LAN with no login (#30), so a build's log is
+readable there.
+
 **The resource page** (`#resources`) shows each resource with its capacity, what holds it now (a click opens the job),
 what waits for it, its warning, and its use over time (1 hour, 24 hours, 7 days): for the cores the load, its 5-minute
 average as the kernel gives it with the 1-minute as a thin line, against the cores; for memory, used and available
@@ -235,7 +262,8 @@ and the thresholds of the warnings. A session's median is its label's, as the ET
 build's is that of the builds of its kind that ended well (its label's last part, numbers as `#`); a planner round's,
 that of the rounds that ended. A box with no median does not fill.
 
-It reads what `wbq` reads, and changes no job: task-spooler is asked only with `-l`, `-i` and `-S`. The ETA follows the
+It reads what `wbq` reads, and changes no job: task-spooler is asked only with `-l`, `-i` and `-S`, and tmux only for
+a window's lines (`capture-pane`). The ETA follows the
 same rule, from `web/eta.py`; the resources', from `web/resources.py`. It writes its samples of load, memory, swap (with `pswpin` and `pswpout`), slots and
 Claude's usage, every 30 seconds, to `/var/tmp/wbq/web/samples.jsonl`, keeping 7 days, and the settings' file.
 
@@ -269,10 +297,13 @@ python3 -m unittest discover -s tests
 ```
 
 Python's own `unittest`, on samples kept in `tests/samples/`, written by hand in the shape of the real files with every
-text made up: `tsp -l` and `tsp -i` of each state, the watcher's files, a plan's log, transcripts. They test the parsers,
+text made up: `tsp -l` and `tsp -i` of each state, the watcher's files, a plan's log, transcripts, and build logs in
+the shapes of real ones (`tests/samples/logs/`: cargo's failed tests and failed compile, Robot Framework, colours). They test the parsers,
 the tokens and the matching of a transcript to a job, the groups of the page, the ETA at a fixed time, and the resources
 (the settings file, the slots that fit, the token, Claude's usage from a status line, a box's fill, the warnings), and the
 charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start and end, before and during the build,
-the lead time, per milestone, the 15-minute cache of the project); `wbq` itself
+the lead time, per milestone, the 15-minute cache of the project), and a build's log (what failed, its sections, the
+paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
+ANSI colours to escaped HTML) run in node where it is installed; `wbq` itself
 runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`WBQ_ROOT` points it at a copy of the
 watcher's files). A pull request runs them, and ShellCheck, on Fedora (`.github/workflows/checks.yml`).

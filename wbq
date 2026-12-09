@@ -12,8 +12,8 @@
 #                                     "held" for a blocked piece assigned to the bot; filters combine
 # wbq -v ...                          the same, with each job's command and the medians the ETA comes from
 # wbq -f ...                          the same, kept up to date every 5 seconds (Ctrl-c to stop)
-# wbq out [-f] <b|s|p><id>            the last lines of a job's output (b3 = build 3, s7 = session 7, p2 = plan 2);
-#                                     a build's own log where it writes one; -f follows it, as tail -f
+# wbq out [-f] <b|s|p><id>            the last lines of a job's output (b3 = build 3, s7 = session 7, p2 = plan 2):
+#                                     a build's log, /var/tmp/wbq/logs/b<id>.log; -f follows it, as tail -f
 #                                     (for a session or a plan, -f watches its window read-only)
 # wbq attach [-r] <name>              go into a session's tmux window (Ctrl-b d to leave it); -r only watches
 # wbq clear                           forget the finished jobs of the three queues
@@ -24,8 +24,11 @@
 #                                     session is labelled <session>/<label>, so `wbq <session>` shows both.
 #                                     A build's declared memory (builds_memory_gb) is its cap: it runs in a
 #                                     systemd-run --user scope with MemoryMax, and no swap, unless its command
-#                                     has a cap of its own (MemoryMax= or --memory)
-# wbq buildwait <label> <command...>  queue a heavy build and wait for it (for briefs); its exit status
+#                                     has a cap of its own (MemoryMax= or --memory). Each build keeps its own log,
+#                                     $WBQ_ROOT/logs/b<id>.log: its output as it runs, and a file its command wrote
+#                                     with > copied in at its end; the log goes when the queue forgets the job
+# wbq buildwait <label> <command...>  queue a heavy build and wait for it (for briefs); its exit status. It says the
+#                                     build's id on standard error, to read its log with wbq out b<id>
 # wbq session <name> <brief>          queue a session: a window <name>, claude reading <brief>
 # wbq enqueue <issue>                 queue a session that takes the issue from where it stands to ready,
 #                                     from the brief ~/.config/wbq/enqueue.md; -n shows the brief, queues nothing.
@@ -82,7 +85,7 @@ init
 list() { # $1 socket, $2 queue word, $3 verbose
   jobs "$1" | while read -r id state rest; do
     label=$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p')
-    cmd=$(printf '%s\n' "$rest" | sed 's/^[^[]*\[[^]]*\]//')
+    cmd=$(printf '%s\n' "$rest" | sed 's/^[^[]*\[[^]]*\]//; s|^[^ ]*/wbq run-build ||')
     case $state in
       finished) e=$(printf '%s\n' "$rest" | awk '{print $2}'); t=$(printf '%s\n' "$rest" | awk '{split($3,a,"/"); print int(a[1])}');
                 [ "$e" = 0 ] && st="done" || st="failed($e)" ;;
@@ -191,7 +194,42 @@ cap_of() {
 build() { # $1 label, then the command
   l=$1; shift
   if m=$(cap_of "$@"); then set -- systemd-run --user --scope -q -p "MemoryMax=${m}G" -p MemorySwapMax=0 -- "$@"; fi
-  q "$B" -L "${WBQ_SESSION:+$WBQ_SESSION/}$l" "$@"
+  q "$B" -L "${WBQ_SESSION:+$WBQ_SESSION/}$l" "$0" run-build "$@"
+}
+# The file a build's command sends its output to with >, where it names one: the last, an absolute path.
+redirect_of() { printf '%s\n' "$*" | sed -n 's/.*> *\(\/[^ ;&|)]*\).*/\1/p' | tail -n 1; }
+# The job of a build, run by tsp: the command, its output (standard output and error) kept in the build's own log as it
+# runs, and in tsp's output file. task-spooler gives a job no word of its id, so it is the running build whose pid is
+# this one's. Where the command wrote a file of its own with >, the file is copied into the log at its end, when this
+# run wrote it. The build ends as its command did.
+run_build() {
+  L=$ROOT/logs; mkdir -p "$L"
+  id=""; running=$(jobs "$B") && for i in $(printf '%s\n' "$running" | awk '$2 == "running" { print $1 }'); do
+    [ "$(TS_SOCKET=$B timeout 10 tsp -p "$i" 2>/dev/null)" = "$$" ] && { id=$i; break; }
+  done
+  [ -n "$id" ] || { echo "wbq run-build: this build is not in the builds queue; its log is not kept" >&2; exec "$@"; }
+  log=$L/b$id.log; mark=$L/.b$id.start; st=$L/.b$id.exit
+  : > "$mark"; : > "$log"
+  { "$@" 2>&1; echo $? > "$st"; } | tee "$log"
+  rc=$(cat "$st" 2>/dev/null); rm -f "$st"
+  f=$(redirect_of "$@")
+  if [ -n "$f" ] && [ -f "$f" ] && [ -s "$f" ] && [ -n "$(find "$f" -newer "$mark" 2>/dev/null)" ]; then
+    { echo "wbq: the output the command wrote to $f:"; cat "$f"; } >> "$log"
+  fi
+  rm -f "$mark"
+  return "${rc:-1}"
+}
+# A build's log goes when its queue forgets the job (past WBQ_KEEP, or wbq clear). Where the queue does not answer,
+# nothing is removed.
+prune_logs() {
+  [ -d "$ROOT/logs" ] || return 0
+  all=$(jobs "$B") || return 0
+  for f in "$ROOT"/logs/b*.log; do
+    [ -e "$f" ] || continue
+    i=${f##*/b}; i=${i%.log}
+    case $i in ''|*[!0-9]*) continue ;; esac
+    printf '%s\n' "$all" | awk -v i="$i" '$1 == i { f = 1 } END { exit !f }' || rm -f "$f"
+  done
 }
 
 # wbq plan: the job and the plan of an issue where they are not there, then a planner round in the plans queue.
@@ -270,6 +308,14 @@ watch() {
     log "$qu: $n slots (were $cur)"
     [ "$dry" = 1 ] || q "$sock" -S "$n"
   done
+  # A queue keeps every finished job, and lists them all each time it is asked; past the newest $KEEP of each
+  # queue they are forgotten, so a listing stays short, and a build's log with its job. task-spooler's output files are left
+  # where they are. This asks only the queues, so it is done before anything asks the network.
+  for sock in "$B" "$S" "$P"; do
+    jobs "$sock" | awk '$2 == "finished" { print $1 }' | sort -n | head -n -"$KEEP" |
+    while read -r id; do [ "$dry" = 1 ] || q "$sock" -r "$id"; done
+  done
+  [ "$dry" = 1 ] || prune_logs
   # The issues' labels and assignees, for the ETA of wbq, which asks no network itself.
   gh issue list -R "$R" --state all --limit 1000 --json number,state,assignees,labels \
     -q ".[]|\"\(.number) \(.state) \(any(.assignees[]; .login == \"$BOT\")) \([.labels[].name]|join(\" \"))\"" > "$W/issues.new" ||
@@ -396,12 +442,6 @@ watch() {
     tmux kill-window -t "watchbill:$name" 2>/dev/null
     bot issue comment "$n" -R "$R" --body "[planned] $p round ${rd:-?}: $said" > /dev/null && : > "$W/$name-p$id.planned"
   done
-  # A queue keeps every finished job, and lists them all each time it is asked; past the newest $KEEP of each
-  # queue they are forgotten, so a listing stays short. Their output files are left where they are.
-  for sock in "$B" "$S" "$P"; do
-    jobs "$sock" | awk '$2 == "finished" { print $1 }' | sort -n | head -n -"$KEEP" |
-    while read -r id; do [ "$dry" = 1 ] || q "$sock" -r "$id"; done
-  done
   # The leftovers of a piece merged since the watcher began are listed once, for a person to remove.
   # wbq deletes nothing.
   [ -f "$W/since" ] || { [ "$dry" = 1 ] || date -Is > "$W/since"; return 0; }
@@ -427,7 +467,8 @@ watch() {
 
 case "${1:-show}" in
   build) shift; build "$@" ;;
-  buildwait) shift; id=$(build "$@") || exit 1; q "$B" -w "$id" ;;
+  buildwait) shift; id=$(build "$@") || exit 1; echo "wbq: build b$id; its log: wbq out b$id" >&2; q "$B" -w "$id" ;;
+  run-build) shift; run_build "$@" ;;
   session) n=$2; brief=$3
     q "$S" -L "$n" "$0" run-session "$n" "$brief" ;;
   run-session) # the job of a session, run by tsp: its window is held by id, never by name
@@ -463,9 +504,12 @@ case "${1:-show}" in
   out) shift; follow=0; [ "${1:-}" = -f ] && { follow=1; shift; }
        j=${1:?wbq out [-f] b<id>|s<id>|p<id>}; id=${j#?}
        case $j in
-         b*) cmd=$(info "$B" "$id" | sed -n 's/^Command: //p')
-             f=$(printf '%s\n' "$cmd" | sed -n 's/.*> *\(\/[^ ;&]*\).*/\1/p' | tail -n 1)
-             [ -n "$f" ] && [ -f "$f" ] || f=$(q "$B" -o "$id")
+         b*) case $id in ''|*[!0-9]*) echo "wbq out: b<id>, s<id> or p<id>" >&2; exit 2 ;; esac
+             f=$ROOT/logs/b$id.log
+             if [ ! -f "$f" ]; then   # a build queued before wbq kept logs: the file it wrote, else tsp's output file
+               f=$(redirect_of "$(info "$B" "$id" | sed -n 's/^Command: //p')")
+               [ -n "$f" ] && [ -f "$f" ] || f=$(q "$B" -o "$id")
+             fi
              if [ $follow = 1 ]; then exec tail -n 30 -F "$f"; else tail -n 30 "$f"; fi ;;
          s*|p*) [ "${j%"$id"}" = s ] && sock=$S || sock=$P
              n=$(jobs "$sock" | awk -v i="$id" '$1 == i' | sed -n 's/.*\[\([^]]*\)\].*/\1/p')
@@ -476,7 +520,7 @@ case "${1:-show}" in
        esac ;;
   attach) shift; ro=""; [ "${1:-}" = -r ] && { ro=-r; shift; }
           exec tmux attach $ro -t "watchbill:${1:?wbq attach [-r] <name>}" ;;
-  clear) q "$B" -C; q "$S" -C; q "$P" -C ;;
+  clear) q "$B" -C; q "$S" -C; q "$P" -C; prune_logs ;;
   move) shift; usage='wbq move <name> [before|after <name>]'
         case $# in 1) move "$1" "" before ;;
           3) case $2 in before|after) move "$1" "$3" "$2" ;; *) echo "$usage" >&2; exit 2 ;; esac ;;

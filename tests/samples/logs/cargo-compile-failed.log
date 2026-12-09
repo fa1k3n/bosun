@@ -1,0 +1,28 @@
+Running as unit: run-p3448745-i187966713.scope; invocation ID: 4733bc26b3af4c88ba6351c3e3760578
+   Compiling typenum v1.20.1
+   Compiling watchbill v0.14.0 (/var/tmp/wb-12)
+   Compiling yaml-rust2 v0.10.4
+   Compiling sha2 v0.11.1
+warning: unused variable: `x`
+  --> src/plan.rs:10:9
+   |
+10 |     let x = 1;
+   |         ^ help: if this is intentional, prefix it with an underscore: `_x`
+
+error[E0609]: no field `tests_in_source` on type `watchbill::issue::Issue`
+   --> tests/issue.rs:866:25
+    |
+866 |         assert_eq!(read.tests_in_source, paths, "{}", list);
+    |                         ^^^^^^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `issue`, `from`, `requirements`, `interface`, `changes` ... and 4 others
+
+error[E0425]: cannot find function `reviewer_or_fixer` in this scope
+    --> src/brought.rs:1202:21
+     |
+1202 |             assert!(reviewer_or_fixer("54", first), "{}", first);
+     |                     ^^^^^^^^^^^^^^^^^ not found in this scope
+
+For more information about an error, try `rustc --explain E0609`.
+error: could not compile `watchbill` (test "issue") due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...

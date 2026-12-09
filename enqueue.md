@@ -19,12 +19,13 @@ Then go on from there. If the piece waits for something only the owner can give 
 4. The answer: a reply in each finding's thread, from your own account, and one comment for the findings in the review's text.
 5. The second look: it resolves the threads it accepts and posts its own review, Comment if nothing blocks, Request changes if something does.
 **The machine (the NUC):**
-- **Heavy builds go through the build queue:** `wbq buildwait <label> sh -c '<command>'`. At most two run at once.
+- **Heavy builds go through the build queue:** `wbq buildwait <label> sh -c '<command>'`. At most two run at once. It says the build's id (`wbq: build b<id>`) on standard error.
+- **A build's log is kept by wbq:** do not redirect a build's output to a file (no `> file 2>&1`). Each build keeps its own log; read it with `wbq out b<id>` (its last 30 lines), or the whole of it in `/var/tmp/wbq/logs/b<id>.log`, and the dashboard shows it with its failure first.
 - **Caps:** `systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=0`, `-j 4`. Containers use `--memory=4g --memory-swap=4g --network=none`.
 - **Images:** `localhost/wb34-el9` and `localhost/wb34-fedora` have Rust and the crates. They need the setup CI does (see `.github/workflows/ci.yml`): `/etc/watchbill/organisation.yml` from `tests/machine/organisation.yml`, git's user name, email and safe directory. Run each full suite from a copy of the branch inside the container.
 - **Formatting:** there is no rustfmt on the host. Before every push: `podman run --rm --network=none -v <clone>:/w:z -w /w localhost/wb-fmt rustfmt --edition 2021 <changed .rs files>`, then check the whole with `podman run --rm --network=none -v <clone>:/src:ro,z localhost/wb-fmt sh -c 'cp -r /src /w && cd /w && cargo fmt --check'`. CI's lint fails on any difference.
 - **Rust:** if `cargo` finds no toolchain, use `PATH=/usr/bin:/bin RUSTC=/usr/bin/rustc`.
-- **Output:** build output and TMPDIR go under `/var/tmp/wb-{n}-*`. Logs go to files; read back summaries.
+- **Output:** a build's target folder and TMPDIR go under `/var/tmp/wb-{n}-*`. Read back a build's log in summaries (`wbq out b<id>`, `grep` in its log), not whole.
 - **Never** `pkill -f`. Never stop what you did not start. Never work in the checkout this session starts in.
 - **Subagents:** model opus, never fable. One at a time.
 - **Comment files:** each comment is posted from a file whose name holds the issue's number and the phase, and after posting you check that exactly one such comment landed.

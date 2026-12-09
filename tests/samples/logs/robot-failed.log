@@ -1,0 +1,36 @@
+==============================================================================
+Stories
+==============================================================================
+Stories.Hardware Resource Management :: Story #498, hardware resource manag...
+==============================================================================
+wb log of a resource with no record says so and ends with 0 :: Ong... | SKIP |
+Failed test skipped using 'ongoing' tag.
+
+Original failure:
+wb ended with 2, not 0.
+------------------------------------------------------------------------------
+A runner that uses a resource the organisation does not name is re... | FAIL |
+'limit:' is not in the refusal's own line, after `wb start planner:`: "wb start planner: round 1"
+stderr: wb start planner: limit: the resource `rig-a` is not named
+------------------------------------------------------------------------------
+A second session on a local exclusive GPU is refused               | PASS |
+------------------------------------------------------------------------------
+Stories.Hardware Resource Management :: Story #498, hardware resou... | FAIL |
+3 tests, 1 passed, 1 failed, 1 skipped
+==============================================================================
+Stories.Machine Readable Interface :: Story #502, the machine-readable inte...
+==============================================================================
+Every line of wb log as JSON carries format 1                         | FAIL |
+wb ended with 1, not 0.
+stdout:
+stderr: wb start reviewer: limit: there is no organisation's file
+------------------------------------------------------------------------------
+Stories.Machine Readable Interface :: Story #502, the machine-readable... | FAIL |
+1 test, 0 passed, 1 failed, 0 skipped
+==============================================================================
+Stories                                                               | FAIL |
+4 tests, 1 passed, 2 failed, 1 skipped
+==============================================================================
+Output:  /var/tmp/wb-13-acc/output.xml
+Log:     /var/tmp/wb-13-acc/log.html
+Report:  /var/tmp/wb-13-acc/report.html

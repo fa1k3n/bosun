@@ -39,6 +39,148 @@ function tok(n) {
 const ESTIMATE = 'An estimate: a transcript is matched to a job by its start, and a repeated usage line is counted once.';
 const est = (n, more) => n == null ? '' : `<span title="${esc(ESTIMATE + (more ? ' ' + more : ''))}">≈${tok(n)}</span>`;
 
+// ---- motion (#56): short (150–300 ms), never in the way of a click, and none where the browser asks for less ----
+// The page is drawn as text, as before, but a live update patches the page to that text (morph) rather than replace
+// it: a row, a card or a slot's box is kept by its key (data-key, data-card, data-job, data-kpi) and an element by its
+// place, so that what is new is inserted (and its CSS animation of entry plays once), what is gone removed, and what
+// stays keeps its node, so its transitions run. Around a patch, flip() glides what moved from where it was, and fades
+// out what left. A changed figure eases to its new value. input.css stops it all under prefers-reduced-motion, and
+// every animation of the script asks moving() first.
+const REDUCED = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: true };
+const moving = () => !REDUCED.matches;
+const MS = 250;
+function anim(el, frames, ms = MS, easing = 'ease-out') {
+  if (!moving() || !el.animate) return null;
+  return el.animate(frames, { duration: ms, easing });
+}
+// A value's numbers, and the text around them. In an attribute only numbers with a point are taken (the charts write
+// their coordinates so): a whole number there, as the flags of an arc, is part of the shape.
+function parts(s, dotted) {
+  const re = dotted ? /-?\d+\.\d+/g : /\d+(?:\.\d+)?/g, nums = [], strs = [];
+  let last = 0, m;
+  while ((m = re.exec(s))) { strs.push(s.slice(last, m.index)); nums.push(m[0]); last = m.index + m[0].length; }
+  strs.push(s.slice(last));
+  return { nums, strs };
+}
+function shapeOf(p) {
+  return p.nums.length + ':' + p.strs.join('\u0000');
+}
+// A number written as another is: its decimals, and its leading zero (the minutes of 1h05m).
+function fmt(v, like) {
+  const s = v.toFixed((like.split('.')[1] || '').length);
+  return /^0\d/.test(like) ? s.padStart(like.length, '0') : s;
+}
+// A value that changes eases to its new one where both have one shape; else it is set. ends: a node's or element's
+// values on their way, by name ('' for a text node), with where they end.
+const ends = new WeakMap();
+const endOf = (o, name) => { const m = ends.get(o); return m && m.has(name) ? m.get(name).to : undefined; };
+function ease(o, name, from, to, set, dotted) {
+  let m = ends.get(o);
+  if (!m) ends.set(o, (m = new Map()));
+  const was = m.get(name);
+  if (was) { cancelAnimationFrame(was.raf); m.delete(name); }
+  const a = parts(from, dotted), b = parts(to, dotted);
+  if (!moving() || from === to || shapeOf(a) !== shapeOf(b)) { set(to); return; }
+  const t0 = performance.now(), job = { to, raf: 0 };
+  m.set(name, job);
+  const step = (t) => {
+    const k = Math.min(1, (t - t0) / MS), e = 1 - (1 - k) ** 3;
+    if (k >= 1) { m.delete(name); set(to); return; }
+    set(b.strs.map((s, i) => s + (i < b.nums.length ? fmt(+a.nums[i] + (b.nums[i] - a.nums[i]) * e, b.nums[i]) : '')).join(''));
+    job.raf = requestAnimationFrame(step);
+  };
+  job.raf = requestAnimationFrame(step);
+}
+// The text of an element that holds only text, eased.
+function setText(el, s) {
+  const n = el.firstChild;
+  if (!n || n.nodeType !== 3 || n.nextSibling) { el.textContent = s; return; }
+  if ((endOf(n, '') ?? n.nodeValue) !== s) ease(n, '', n.nodeValue, s, (v) => { n.nodeValue = v; }, false);
+}
+// Patch el's children to the HTML given.
+const keyOf = (n) => n.nodeType !== 1 ? null
+  : n.getAttribute('data-key') ?? n.getAttribute('data-card') ?? n.getAttribute('data-job') ?? n.getAttribute('data-kpi');
+const alike = (a, b) => a.nodeType === b.nodeType && (a.nodeType !== 1 || a.tagName === b.tagName) && keyOf(a) === keyOf(b);
+const SVG_EASED = new Set(['d', 'x', 'y', 'width', 'height', 'y1', 'y2']);
+let moved = [];   // the nodes a patch moved: a node put back in the page plays its CSS animations of entry again
+function morph(el, html) {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  moved = [];
+  morphKids(el, t.content);
+  for (const n of moved) n.getAnimations({ subtree: true }).forEach((a) => { if (a instanceof CSSAnimation) a.finish(); });
+}
+function morphKids(old, nu) {
+  const keyed = new Map();
+  for (const c of old.childNodes) { const k = keyOf(c); if (k != null) keyed.set(k, c); }
+  let cur = old.firstChild;
+  for (const n of [...nu.childNodes]) {
+    const k = keyOf(n);
+    let match = null;
+    if (k != null) { match = keyed.get(k) || null; if (match && !alike(match, n)) match = null; if (match) keyed.delete(k); }
+    else { let c = cur; while (c && keyOf(c) != null) c = c.nextSibling; if (c && alike(c, n)) match = c; }
+    if (!match) { old.insertBefore(n, cur); continue; }
+    if (match === cur) cur = cur.nextSibling; else { old.insertBefore(match, cur); if (match.nodeType === 1) moved.push(match); }
+    morphNode(match, n);
+  }
+  while (cur) { const next = cur.nextSibling; old.removeChild(cur); cur = next; }
+}
+function morphNode(a, b) {
+  if (a.nodeType !== 1) {
+    if ((endOf(a, '') ?? a.nodeValue) === b.nodeValue) return;
+    if (a.nodeType === 3 && a.parentElement && a.parentElement.closest('.tabular-nums')) ease(a, '', a.nodeValue, b.nodeValue, (v) => { a.nodeValue = v; }, false);
+    else a.nodeValue = b.nodeValue;
+    return;
+  }
+  for (const n of a.getAttributeNames()) if (!b.hasAttribute(n)) a.removeAttribute(n);
+  for (const n of b.getAttributeNames()) {
+    const v = b.getAttribute(n), was = a.getAttribute(n);
+    if ((endOf(a, n) ?? was) === v) continue;
+    if (was != null && a instanceof SVGElement && SVG_EASED.has(n)) ease(a, n, was, v, (x) => a.setAttribute(n, x), true);
+    else a.setAttribute(n, v);
+  }
+  morphKids(a, b);
+}
+// Run change(), and glide each element of root with one of attrs from where it was to where it is; one gone fades out
+// where it was. Only what was in sight is moved.
+function flip(root, attrs, change) {
+  if (!moving()) { change(); return; }
+  const sel = attrs.map((a) => `[${a}]`).join(','), key = (e) => attrs.map((a) => e.getAttribute(a)).join('|');
+  const before = new Map(), vh = window.innerHeight;
+  for (const e of root.querySelectorAll(sel)) {
+    const r = e.getBoundingClientRect();
+    if (r.height && r.bottom > 0 && r.top < vh) before.set(key(e), { r, e, cells: e.tagName === 'TR' ? [...e.cells].map((c) => c.getBoundingClientRect().width) : null });
+  }
+  change();
+  const after = new Set();
+  for (const e of root.querySelectorAll(sel)) {
+    const k = key(e), b = before.get(k);
+    after.add(k);
+    if (!b) continue;
+    const r = e.getBoundingClientRect(), dx = b.r.left - r.left, dy = b.r.top - r.top;
+    if (!r.height) continue;
+    if (b.e !== e) e.getAnimations().forEach((x) => x.cancel());   // come from another group: it glides, it does not fade in
+    if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) anim(e, [{ transform: `translate(${dx}px,${dy}px)` }, { transform: 'none' }]);
+  }
+  for (const [k, b] of before) if (!after.has(k) && !b.e.isConnected) ghost(b);
+}
+// A copy of what left, where it was, fading; a click goes through it.
+function ghost({ r, e, cells }) {
+  let g = e;
+  if (cells) {   // a row needs a table, and its cells their widths
+    [...e.cells].forEach((c, i) => { c.style.width = cells[i] + 'px'; });
+    g = document.createElement('table');
+    g.style.cssText = `width:${r.width}px;border-collapse:collapse;table-layout:fixed`;
+    g.createTBody().append(e);
+  }
+  const w = document.createElement('div');
+  w.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;pointer-events:none;z-index:40;overflow:hidden`;
+  w.append(g);
+  document.body.append(w);
+  const a = anim(w, [{ opacity: 1 }, { opacity: 0 }], 200, 'ease-in');
+  if (a) a.onfinish = () => w.remove(); else w.remove();
+}
+
 // ---- colours: data colours are set as attributes, so they hold in any stylesheet ----
 const QUEUE = { builds: '#f59e0b', sessions: '#38bdf8', plans: '#a78bfa' };
 const GROUP = { feature: '#38bdf8', enhancement: '#34d399', defect: '#fb7185', other: '#f59e0b', all: '#94a3b8' };
@@ -75,7 +217,7 @@ function icons(j) {
 // ---- charts, drawn as SVG ----
 const CW = 288;
 function frame(h, inner) {
-  return `<svg viewBox="0 0 ${CW} ${h}" class="block w-full" preserveAspectRatio="none">${inner}</svg>`;
+  return `<svg viewBox="0 0 ${CW} ${h}" class="chart-in block w-full" preserveAspectRatio="none">${inner}</svg>`;
 }
 function lineChart({ xs, series, h = 64, ymax, ref }) {
   if (!xs.length) return frame(h, `<text x="4" y="${h / 2}" fill="#64748b" font-size="11">no samples yet</text>`);
@@ -83,7 +225,7 @@ function lineChart({ xs, series, h = 64, ymax, ref }) {
   const top = Math.max(ymax ?? 0, ref ?? 0, ...series.flatMap((s) => s.values.filter((v) => v != null))) || 1;
   const X = (x) => ((x - x0) / (x1 - x0 || 1)) * (CW - 2) + 1, Y = (y) => h - 2 - (y / top) * (h - 6);
   let out = '';
-  if (ref != null) out += `<line x1="0" x2="${CW}" y1="${Y(ref)}" y2="${Y(ref)}" stroke="#475569" stroke-dasharray="3 3"/>`;
+  if (ref != null) out += `<line x1="0" x2="${CW}" y1="${Y(ref).toFixed(1)}" y2="${Y(ref).toFixed(1)}" stroke="#475569" stroke-dasharray="3 3"/>`;
   for (const s of series) {   // a series is filled below its line, or thin: a fine line behind the others
     let d = '', pen = false;
     s.values.forEach((v, i) => { if (v == null) { pen = false; return; } d += `${pen ? 'L' : 'M'}${X(xs[i]).toFixed(1)},${Y(v).toFixed(1)}`; pen = true; });
@@ -105,7 +247,7 @@ function barChart({ labels, stacks, h = 56, titles }) {
       if (!v) continue;
       const bh = (v / top) * (h - 4);
       y -= bh;
-      out += `<rect x="${(i * bw + 1).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(bw - 2, 1).toFixed(1)}" height="${bh.toFixed(1)}" fill="${s.colour}"><title>${esc(l)} ${esc(s.label)}: ${esc(titles ? titles(v) : v)}</title></rect>`;
+      out += `<rect data-key="${esc(l + '/' + s.label)}" x="${(i * bw + 1).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(bw - 2, 1).toFixed(1)}" height="${bh.toFixed(1)}" fill="${s.colour}"><title>${esc(l)} ${esc(s.label)}: ${esc(titles ? titles(v) : v)}</title></rect>`;
     }
   });
   return frame(h, out);
@@ -114,52 +256,169 @@ function legend(items) {
   return `<div class="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-400">${items.map(([c, l]) =>
     `<span class="inline-flex items-center gap-1"><span class="inline-block h-2 w-2 rounded-sm" style="background:${c}"></span>${esc(l)}</span>`).join('')}</div>`;
 }
-function card(title, value, body, big = false) {
-  return `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3 ${big ? 'ring-1 ring-sky-900' : ''}">
-    <div class="flex items-baseline justify-between gap-2"><span class="text-xs uppercase tracking-wider text-slate-500">${esc(title)}</span>
-    <span class="${big ? 'text-lg' : 'text-sm'} font-semibold text-slate-100 tabular-nums">${value}</span></div>
+// ---- the left column's cards, arranged by the person (#56): hidden, shown, and in an order of their own, kept in
+// this browser. CARDS is the default order; a card the browser's layout does not name (a new one) comes after the card
+// before it by default.
+const CARDS = [['resources', 'Resources'], ['tokens', 'Tokens a day'], ['merged', 'Merged a day'], ['lengths', 'Median length per label'],
+  ['time', 'Session time by label'], ['waits', 'Waiting for a person'], ['defects', 'Defects by release found in'], ['stops', 'Stops for a person']];
+const DEFAULT_ORDER = CARDS.map((c) => c[0]);
+const CARD_KEY = 'wbq-web.cards';
+const cardTitle = (id) => (CARDS.find((c) => c[0] === id) || [id, id])[1];
+// The layout from what was kept: every card once, in its order, and the ones hidden.
+function layoutOf(v) {
+  const known = new Set(DEFAULT_ORDER), kept = v && typeof v === 'object' ? v : {};
+  const order = (Array.isArray(kept.order) ? kept.order : []).filter((id, i, a) => known.has(id) && a.indexOf(id) === i);
+  DEFAULT_ORDER.forEach((id, i) => {
+    if (order.includes(id)) return;
+    const prev = DEFAULT_ORDER.slice(0, i).reverse().find((p) => order.includes(p));
+    order.splice(prev ? order.indexOf(prev) + 1 : 0, 0, id);
+  });
+  return { order, hidden: new Set((Array.isArray(kept.hidden) ? kept.hidden : []).filter((id) => known.has(id))) };
+}
+// The order with id put before another card, or last.
+function placeBefore(order, id, before) {
+  if (id === before) return order.slice();
+  const out = order.filter((x) => x !== id), i = before == null ? -1 : out.indexOf(before);
+  out.splice(i < 0 ? out.length : i, 0, id);
+  return out;
+}
+let layout = layoutOf((() => { try { return JSON.parse(localStorage.getItem(CARD_KEY)); } catch (e) { return null; } })());
+function setLayout(next) {
+  layout = next;
+  try { localStorage.setItem(CARD_KEY, JSON.stringify({ order: layout.order, hidden: [...layout.hidden] })); } catch (e) { /* kept for this page only */ }
+  renderCardMenu();
+  if (state) renderCharts();
+}
+// The menu at the top of the column: every card, in the column's order, with a check to show it; and Reset.
+function renderCardMenu() {
+  $('cards-list').innerHTML = layout.order.map((id) => `<label class="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 hover:bg-slate-800">
+    <input type="checkbox" data-card-show="${id}" ${layout.hidden.has(id) ? '' : 'checked'} class="accent-sky-500">${esc(cardTitle(id))}</label>`).join('') +
+    `<div class="mt-1 flex items-center justify-between gap-2 border-t border-slate-800 px-1.5 pt-1.5"><span class="text-[11px] text-slate-500">drag a card by its handle, or Alt+↑ Alt+↓</span>
+    <button type="button" id="cards-reset" title="Every card shown, in the default order" class="rounded px-1.5 py-0.5 text-sky-400 hover:bg-slate-800">Reset</button></div>`;
+}
+const GRIP = '<svg viewBox="0 0 16 16" class="h-3.5 w-3.5" aria-hidden="true" fill="currentColor"><circle cx="6" cy="4" r="1.2"/><circle cx="10" cy="4" r="1.2"/><circle cx="6" cy="8" r="1.2"/><circle cx="10" cy="8" r="1.2"/><circle cx="6" cy="12" r="1.2"/><circle cx="10" cy="12" r="1.2"/></svg>';
+// A card's handle: dragged, it moves the card; focused, Alt+↑ and Alt+↓ move it.
+function handle(id) {
+  return `<button type="button" draggable="true" data-card-handle="${id}" title="Drag to move the card; or Alt+↑, Alt+↓" aria-label="Move the card ${esc(cardTitle(id))}: drag it, or Alt+Up and Alt+Down"
+    class="-ml-1 mr-1 shrink-0 cursor-grab rounded p-0.5 text-slate-600 hover:bg-slate-800 hover:text-slate-300 focus:outline-none focus-visible:text-slate-300 focus-visible:ring-1 focus-visible:ring-sky-500 active:cursor-grabbing">${GRIP}</button>`;
+}
+let dragId = null, dropBefore;   // the card dragged, and the card it would go before (null: last)
+const cardAttrs = (id) => `data-card="${id}" class="card-in rounded-lg border border-slate-800 bg-slate-900 p-3${dragId === id ? ' opacity-40' : ''}"`;
+const shownIds = () => [...$('cards').querySelectorAll(':scope > [data-card]')].map((e) => e.dataset.card);
+function moveCard(id, before) {
+  if (!layout.order.includes(id)) return;
+  setLayout({ order: placeBefore(layout.order, id, before), hidden: layout.hidden });
+}
+document.addEventListener('dragstart', (e) => {
+  const h = e.target.closest && e.target.closest('[data-card-handle]');
+  if (!h) return;
+  dragId = h.dataset.cardHandle;
+  dropBefore = undefined;
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', dragId);
+  const c = h.closest('[data-card]');
+  if (c) { const r = c.getBoundingClientRect(), hr = h.getBoundingClientRect(); e.dataTransfer.setDragImage(c, hr.left - r.left + 8, hr.top - r.top + 8); }
+  requestAnimationFrame(() => { if (state && dragId) renderCharts(); });   // the card dragged dims in its place
+});
+$('charts').addEventListener('dragover', (e) => {
+  if (!dragId) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  // the place: before the first card (but the one dragged) whose middle is below the pointer; a line marks it
+  const cs = [...$('cards').querySelectorAll(':scope > [data-card]')].filter((c) => c.dataset.card !== dragId);
+  const next = cs.find((c) => { const r = c.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
+  dropBefore = next ? next.dataset.card : null;
+  const box = $('cards').getBoundingClientRect();
+  const y = next ? next.getBoundingClientRect().top - 7 : cs.length ? cs.at(-1).getBoundingClientRect().bottom + 5 : box.top;
+  const line = $('card-drop');
+  line.style.cssText = `left:${box.left}px;width:${box.width}px;top:${y}px`;
+  line.hidden = false;
+});
+$('charts').addEventListener('drop', (e) => {
+  if (!dragId) return;
+  e.preventDefault();
+  const id = dragId;
+  dragId = null;
+  $('card-drop').hidden = true;
+  if (dropBefore !== undefined) moveCard(id, dropBefore); else if (state) renderCharts();
+});
+document.addEventListener('dragend', () => {
+  if (!dragId) return;   // dropped: done
+  dragId = null;
+  $('card-drop').hidden = true;
+  if (state) renderCharts();
+});
+document.addEventListener('keydown', (e) => {
+  const h = e.target.closest && e.target.closest('[data-card-handle]');
+  if (!h || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+  e.preventDefault();
+  const id = h.dataset.cardHandle, vis = shownIds(), i = vis.indexOf(id), j = i + (e.key === 'ArrowUp' ? -1 : 1);
+  if (i < 0 || j < 0 || j >= vis.length) return;
+  moveCard(id, e.key === 'ArrowUp' ? vis[j] : (vis[j + 1] ?? null));
+  const back = document.querySelector(`[data-card-handle="${id}"]`);   // a node moved in the page loses the focus
+  if (back) back.focus();
+});
+document.addEventListener('change', (e) => {
+  const c = e.target.closest('[data-card-show]');
+  if (!c) return;
+  const hidden = new Set(layout.hidden);
+  if (c.checked) hidden.delete(c.dataset.cardShow); else hidden.add(c.dataset.cardShow);
+  setLayout({ order: layout.order, hidden });
+});
+
+// A card of the left column: its handle and title, its figure, its body. id names it in the layout (CARDS).
+function card(id, value, body) {
+  return `<div ${cardAttrs(id)}>
+    <div class="flex items-center justify-between gap-2"><span class="flex min-w-0 items-center">${handle(id)}<span class="text-xs uppercase tracking-wider text-slate-500">${esc(cardTitle(id))}</span></span>
+    <span class="shrink-0 whitespace-nowrap text-sm font-semibold text-slate-100 tabular-nums">${value}</span></div>
     <div class="mt-2">${body}</div></div>`;
 }
 
 function renderCharts() {
   // The load and the memory over time are on the resource page (#49); here, the resources as they are now.
-  const c = state.charts;
-  let html = `<div class="text-xs font-semibold text-slate-400">${esc(state.host)}</div>`;
-  html += resourcesCard();
+  const c = state.charts, cards = {};
+  cards.resources = resourcesCard();
 
   const t = c.tokens, models = Object.keys(t.models);
   const today = t.days.length ? models.reduce((a, m) => a + t.models[m][t.days.length - 1], 0) : 0;
-  html += card('Tokens a day', t.ready ? est(today) + ' <span class="text-xs font-normal text-slate-500">today</span>' : 'reading…',
+  cards.tokens = card('tokens', t.ready ? est(today) + ' <span class="text-xs font-normal text-slate-500">today</span>' : 'reading…',
     barChart({ labels: t.days, stacks: models.map((m) => ({ label: m, values: t.models[m], colour: modelColour(m) })), titles: (v) => '≈' + tok(v) }) +
     legend(models.map((m) => [modelColour(m), m])) +
     `<div class="mt-1 text-[11px] text-slate-500">input, cache writes and output; cache reads apart (${est(t.cache_read.at(-1) || 0)} today)</div>`);
 
   const mg = c.merged;
-  html += card('Merged a day', `${mg.counts.at(-1)} <span class="text-xs font-normal text-slate-500">today</span>`,
+  cards.merged = card('merged', `${mg.counts.at(-1)} <span class="text-xs font-normal text-slate-500">today</span>`,
     barChart({ labels: mg.days, stacks: [{ label: 'merged', values: mg.counts, colour: '#34d399' }] }));
 
   const ln = c.lengths || [], counted = ln.filter((x) => x.count);
   const topMed = Math.max(1, ...counted.map((x) => x.median));
-  html += card('Median length per label', counted.length ? `${counted.reduce((a, x) => a + x.count, 0)} <span class="text-xs font-normal text-slate-500">sessions</span>` : '–',
+  cards.lengths = card('lengths', counted.length ? `${counted.reduce((a, x) => a + x.count, 0)} <span class="text-xs font-normal text-slate-500">sessions</span>` : '–',
     `<div class="space-y-1">${ln.map((x, i) => `<div class="flex items-center gap-2 text-[11px]" title="${esc(x.label)}: median ${esc(dur(x.median) || 'none')} of ${x.count} session${x.count === 1 ? '' : 's'}${x.count && x.count < 3 ? '; the forecast takes the median of all under 3' : ''}">
       <span class="w-20 shrink-0 truncate text-slate-400">${esc(x.label)}</span>
-      <span class="h-3 min-w-0 flex-1 rounded-sm bg-slate-800"><span class="block h-full rounded-sm" style="width:${x.count ? Math.max(2, (x.median / topMed) * 100).toFixed(1) : 0}%;background:${groupColour(x.label, i)}"></span></span>
+      <span class="h-3 min-w-0 flex-1 rounded-sm bg-slate-800"><span class="grow-x block h-full rounded-sm" style="width:${x.count ? Math.max(2, (x.median / topMed) * 100).toFixed(1) : 0}%;background:${groupColour(x.label, i)}"></span></span>
       <span class="w-20 shrink-0 text-right tabular-nums text-slate-300">${x.count ? esc(dur(x.median)) + ' <span class="text-slate-500">· ' + x.count + '</span>' : '<span class="text-slate-600">none</span>'}</span></div>`).join('')}</div>` +
     `<div class="mt-1 text-[11px] text-slate-500">the median and the number of sessions of each label (5 minutes or more), from the watcher's log</div>`);
 
   const all = ln.reduce((a, x) => a + x.total, 0);
-  html += card('Session time by label', all ? `${(all / 3600).toFixed(1)} <span class="text-xs font-normal text-slate-500">hours</span>` : '–',
+  cards.time = card('time', all ? `${(all / 3600).toFixed(1)} <span class="text-xs font-normal text-slate-500">hours</span>` : '–',
     `<div class="flex items-center gap-3">${pie(ln.map((x, i) => ({ value: x.total, colour: groupColour(x.label, i), title: `${x.label}: ${pct(x.total, all)}, ${(x.total / 3600).toFixed(1)}h` })))}
       <div class="space-y-0.5 text-[11px]">${ln.map((x, i) => `<div class="flex items-center gap-1.5"><span class="inline-block h-2 w-2 rounded-sm" style="background:${groupColour(x.label, i)}"></span><span class="text-slate-400">${esc(x.label)}</span><span class="tabular-nums text-slate-300">${all ? pct(x.total, all) : ''}</span><span class="tabular-nums text-slate-500">${x.total ? (x.total / 3600).toFixed(1) + 'h' : ''}</span></div>`).join('')}</div></div>` +
     `<div class="mt-1 text-[11px] text-slate-500">each label's share of all session time</div>`);
 
   const wt = c.waits, open = wt.open.map((w) => `#${w.issue} ${dur(now() - w.from)}`).join(', ');
-  html += card('Waiting for a person', wt.open.length ? `${wt.open.length} <span class="text-xs font-normal text-slate-500">waiting</span>` : '0',
+  cards.waits = card('waits', wt.open.length ? `${wt.open.length} <span class="text-xs font-normal text-slate-500">waiting</span>` : '0',
     barChart({ labels: wt.days, stacks: [{ label: 'hours waited', values: wt.hours, colour: '#f59e0b' }], titles: (v) => v.toFixed(1) + 'h' }) +
     `<div class="mt-1 text-[11px] text-slate-500">${open ? 'now: ' + esc(open) : 'hours a day from "waits for the owner" to the next start'}</div>`);
 
-  html += defectsCard(c.quality) + stopsCard(c.quality);
-  $('charts').innerHTML = html;
+  cards.defects = defectsCard(c.quality);
+  cards.stops = stopsCard(c.quality);
+  $('charts-host').textContent = state.host;
+  const shown = layout.order.filter((id) => !layout.hidden.has(id) && cards[id]);
+  flip($('cards'), ['data-card', 'data-job'], () => {
+    morph($('cards'), shown.map((id) => cards[id]).join('') ||
+      '<p data-key="none" class="anim-in px-1 text-[11px] text-slate-500">Every card is hidden: the menu above shows them again.</p>');
+    tick();
+  });
 }
 
 // ---- the charts of quality (#45): each bar opens its issues in the right pane ----
@@ -172,7 +431,7 @@ const days = (s) => s == null ? '–' : s >= 86400 ? (s / 86400).toFixed(1) + 'd
 function vbars(labels, stacks, key, h = 72) {
   const tot = labels.map((_, i) => stacks.reduce((a, s) => a + (s.values[i] || 0), 0)), top = Math.max(1, ...tot);
   return `<div class="flex items-end gap-1" style="height:${h + 14}px">${labels.map((l, i) => `<div class="flex min-w-0 flex-1 flex-col-reverse">${
-    stacks.map((s) => s.values[i] ? `<button type="button" data-kpi="${esc(key(i, s))}" class="block w-full cursor-pointer hover:opacity-80" style="height:${(s.values[i] / top * h).toFixed(1)}px;background:${s.colour}" title="${esc(l)}, ${esc(s.label)}: ${s.values[i]}"></button>` : '').join('')}
+    stacks.map((s) => s.values[i] ? `<button type="button" data-kpi="${esc(key(i, s))}" class="grow-y block w-full cursor-pointer hover:opacity-80" style="height:${(s.values[i] / top * h).toFixed(1)}px;background:${s.colour}" title="${esc(l)}, ${esc(s.label)}: ${s.values[i]}"></button>` : '').join('')}
     <span class="text-center text-[10px] tabular-nums text-slate-400">${tot[i] || ''}</span></div>`).join('')}</div>
     <div class="mt-0.5 flex gap-1">${labels.map((l) => `<span class="min-w-0 flex-1 truncate text-center text-[10px] text-slate-500" title="${esc(l)}">${esc(l)}</span>`).join('')}</div>`;
 }
@@ -184,7 +443,7 @@ function defectsCard(q) {
     ? vbars(d.releases, [{ label: 'closed', values: d.closed, colour: KPI_COLOUR.closed }, { label: 'open', values: d.open, colour: KPI_COLOUR.open }],
       (i, s) => `defects/${d.releases[i]}/${s.label}`) + legend([[KPI_COLOUR.closed, 'closed'], [KPI_COLOUR.open, 'open']])
     : '<p class="text-[11px] text-slate-500">No "Found in" read yet: the watcher reads the project every 15 minutes (gh needs the read:project scope).</p>';
-  return card('Defects by release found in', n ? `${n} <span class="text-xs font-normal text-slate-500">defects</span>` : '–', body +
+  return card('defects', n ? `${n} <span class="text-xs font-normal text-slate-500">defects</span>` : '–', body +
     `<div class="mt-1 text-[11px] text-slate-500">the project's "Found in" of each defect${d.without ? `; ${d.without} without it` : ''}${d.asked ? `; read ${esc(at(d.asked))}` : ''}</div>`);
 }
 function stopsCard(q) {
@@ -211,7 +470,7 @@ function stopsCard(q) {
     vbars(s.milestones, s.roles.map((ro) => ({ label: ro, values: s.by_role[ro], colour: KPI_COLOUR[ro] })), (i, st) => `stops/${s.milestones[i]}/${st.label}`, 56) +
     legend(s.roles.map((ro) => [KPI_COLOUR[ro], ro])) : '';
   const all = k.reduce((a, x) => a + x.stops, 0);
-  return card('Stops for a person', `${all} <span class="text-xs font-normal text-slate-500">during the build</span>`, table_ + bars +
+  return card('stops', `${all} <span class="text-xs font-normal text-slate-500">during the build</span>`, table_ + bars +
     `<div class="mt-1 text-[11px] text-slate-500">from ${esc(day(r.log) || 'now')} in the watcher's log (starts, waits); the comments of ${esc(r.comments_from)} on${
       r.comments ? ` (from ${esc(day(r.comments))})` : ''}; the plans' records${r.plans ? ` from ${esc(day(r.plans))}` : ''}. A start before those is not seen.</div>`);
 }
@@ -219,9 +478,9 @@ function renderKpiPane() {
   const q = state && state.charts.quality, ns = (q && q.lists[kpiKey]) || [];
   const [kind, a, b] = kpiKey.split('/');
   const title = kind === 'defects' ? `Defects found in ${a}, ${b}` : kind === 'stops' ? `Stops by the ${b}, ${a}` : `Pieces of ${a}`;
-  $('pane').innerHTML = closeBar(`<span class="text-base font-semibold text-slate-100">${esc(title)}</span> <span class="text-slate-500">${ns.length}</span>`) +
+  morph($('pane'), closeBar(`<span class="text-base font-semibold text-slate-100">${esc(title)}</span> <span class="text-slate-500">${ns.length}</span>`) +
     (ns.length ? `<ul class="space-y-1">${ns.map((n) => `<li class="flex gap-2"><a href="https://github.com/${esc(state.repo)}/issues/${n}" target="_blank" rel="noopener" class="w-14 shrink-0 text-sky-400 hover:underline">#${n}</a><span class="min-w-0 break-words text-slate-200">${esc(q.titles[n] || '')}</span></li>`).join('')}</ul>`
-      : '<p class="text-slate-500">No issue.</p>');
+      : '<p class="text-slate-500">No issue.</p>'));
 }
 // ---- resources ----
 const res = (name) => (state.resources || []).find((r) => r.name === name);
@@ -248,7 +507,7 @@ function claudeTitle(r) {
 function badge(w) {
   if (!w) return '';
   const red = w.level === 'over';
-  return `<span title="${esc(w.text)}" aria-label="${esc(w.text)}" role="img" class="ml-1 inline-flex h-3.5 w-3.5 shrink-0 cursor-help items-center justify-center rounded-full align-middle text-[10px] font-bold leading-none ${red ? 'bg-red-500 text-white' : 'bg-yellow-400 text-slate-950'}">!</span>`;
+  return `<span data-key="warning" title="${esc(w.text)}" aria-label="${esc(w.text)}" role="img" class="warn-pulse ml-1 inline-flex h-3.5 w-3.5 shrink-0 cursor-help items-center justify-center rounded-full align-middle text-[10px] font-bold leading-none ${red ? 'bg-red-500 text-white' : 'bg-yellow-400 text-slate-950'}">!</span>`;
 }
 // The resources of the left column: memory, cores and Claude a line each, then each queue's slots as boxes in two
 // columns; a click opens the resource, or the job of a box.
@@ -258,8 +517,8 @@ function resourcesCard() {
       <span class="text-slate-400"><span style="color:${resColour(r.name)}">●</span> ${esc(r.kind === 'slots' ? r.name : r.title)}${badge(r.warning)}</span><span class="tabular-nums text-slate-300">${resLine(r)}</span></div>`;
     return r.kind === 'slots' ? `<div>${head}<div class="mt-0.5 grid grid-cols-2 gap-1.5">${slotBoxes(r)}</div></div>` : head;
   });
-  return `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3">
-    <a href="#resources" title="The resource page" class="text-xs uppercase tracking-wider text-slate-500 hover:text-slate-300 hover:underline">Resources</a>
+  return `<div ${cardAttrs('resources')}>
+    <div class="flex items-center">${handle('resources')}<a href="#resources" title="The resource page" class="text-xs uppercase tracking-wider text-slate-500 hover:text-slate-300 hover:underline">Resources</a></div>
     <div class="mt-2 space-y-1.5">${rows.join('')}</div></div>`;
 }
 // A queue's slots, one box per slot (tsp -S), two to a row: a running job holds one, with its icons, id and label, and the box fills
@@ -268,18 +527,19 @@ function slotBoxes(r) {
   const q = r.name, jobs = state.running.filter((j) => j.queue === q), n = Math.max(r.capacity ?? 0, jobs.length);
   const boxes = Array.from({ length: n }, (_, i) => {
     const j = jobs[i];
-    if (!j) return `<div class="flex h-9 min-w-0 items-center justify-center rounded border border-dashed border-slate-700 text-[11px] text-slate-600">free</div>`;
+    if (!j) return `<div class="anim-in flex h-9 min-w-0 items-center justify-center rounded border border-dashed border-slate-700 text-[11px] text-slate-600">free</div>`;
     const key = `${j.queue}/${j.id}`, text = `${ID[q]}${j.id} ${j.label}`, b = j.box || {};
-    return `<div data-job="${esc(key)}" data-box="${j.start ?? ''}" data-median="${b.median ?? ''}" data-colour="${QUEUE[q]}" data-text="${esc(text)}" title="${esc(text)}" class="flex h-9 min-w-0 cursor-pointer items-center gap-1.5 hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${QUEUE[q]};background:${boxFill(QUEUE[q], b.fill, b.over)}">${icons(j)}<span class="min-w-0 truncate" style="text-shadow:0 0 3px #020617,0 0 1px #020617">${esc(text)}</span></div>`;
+    const [f, over] = b.median ? fillOf(j.start, b.median, now()) : [b.fill, b.over];
+    return `<div data-job="${esc(key)}" data-box="${j.start ?? ''}" data-median="${b.median ?? ''}" data-colour="${QUEUE[q]}" data-text="${esc(text)}" title="${esc(text)}" class="anim-in relative flex h-9 min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${QUEUE[q]};background:${QUEUE[q]}${f == null ? '26' : '14'}"><span data-fill class="slot-fill pointer-events-none absolute inset-y-0 left-0" style="${boxFill(QUEUE[q], f, over)}"></span><span class="relative inline-flex">${icons(j)}</span><span class="relative min-w-0 truncate" style="text-shadow:0 0 3px #020617,0 0 1px #020617">${esc(text)}</span></div>`;
   });
   return boxes.join('') || '<span class="col-span-2 text-[11px] text-slate-600">no slot</span>';
 }
-// The fill of a box: the queue's colour, strong (about 56 %), up to how far the job is, and faint (8 %) after, so that
-// it is seen at a glance how far the job is; orange when over. The text has a shadow to read over both.
+// The fill of a box: the queue's colour, strong (about 56 %), up to how far the job is, over the box's own faint (8 %),
+// so that it is seen at a glance how far the job is; orange and full when over. The text has a shadow to read over
+// both. The fill is an element of its own, so that its width moves smoothly (#56). Gives its style.
 function boxFill(colour, f, over) {
-  if (f == null) return colour + '26';
-  const p = (Math.min(1, f) * 100).toFixed(1);
-  return over ? '#f97316a6' : `linear-gradient(to right, ${colour}8f ${p}%, ${colour}14 ${p}%)`;
+  if (f == null) return 'width:0%';
+  return over ? 'width:100%;background-color:#f97316a6' : `width:${(Math.min(1, f) * 100).toFixed(1)}%;background-color:${colour}8f`;
 }
 // As resources.py's fill: the time run against the median, at most 1, and past it over.
 function fillOf(start, median, t) {
@@ -301,7 +561,7 @@ function pie(slices, r = 40) {
     out += `<path d="M${c},${c}L${P(a0)}A${r},${r} 0 ${f > 0.5 ? 1 : 0} 1 ${P(a1)}Z" fill="${s.colour}" stroke="#0f172a" stroke-width="1">${title}</path>`;
     a0 = a1;
   }
-  return `<svg viewBox="0 0 ${2 * c} ${2 * c}" class="h-24 w-24 shrink-0">${out}</svg>`;
+  return `<svg viewBox="0 0 ${2 * c} ${2 * c}" class="pie-in h-24 w-24 shrink-0">${out}</svg>`;
 }
 
 // ---- tables ----
@@ -310,12 +570,12 @@ const TD = 'px-2 py-1.5 align-middle';
 function table(head, rows, empty) {
   if (!rows.length) return `<div class="rounded-lg border border-slate-800 px-3 py-2 text-slate-500">${esc(empty)}</div>`;
   return `<div class="overflow-hidden rounded-lg border border-slate-800"><table class="w-full border-collapse">
-    <thead class="bg-slate-900"><tr>${head.map((h) => `<th class="${TH}">${esc(h)}</th>`).join('')}</tr></thead>
+    <thead class="bg-slate-900"><tr>${head.map((h) => `<th class="${TH}${h === 'Kind' ? ' w-20' : ''}">${esc(h)}</th>`).join('')}</tr></thead>
     <tbody class="divide-y divide-slate-800">${rows.join('')}</tbody></table></div>`;
 }
 function tr(key, cells, sub) {
   const sel = key === detailKey ? ' bg-slate-800' : sub ? ' bg-slate-900/50' : '';
-  return `<tr data-job="${esc(key)}"${sub ? ` data-parent="${esc(sub)}"` : ''} class="cursor-pointer hover:bg-slate-800/60${sel}">${cells.map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`;
+  return `<tr data-job="${esc(key)}"${sub ? ` data-parent="${esc(sub)}"` : ''} class="anim-in cursor-pointer hover:bg-slate-800/60${sel}">${cells.map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`;
 }
 const ID = { builds: 'b', sessions: 's', plans: 'p' };
 const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>`;
@@ -327,9 +587,11 @@ function outcomePill(j) {
 }
 const prLink = (pr) => pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${pr.number}</a> <span class="text-[11px] text-slate-500">${esc(pr.state.toLowerCase())}</span>` : '';
 
+const barStyle = (f) => `width:${Math.min(100, Math.max(0, f) * 100).toFixed(1)}%;background-color:${f > 1 ? '#f97316' : '#38bdf8'}`;
 function progress(j) {
   if (!j.median) return '';
-  return `<div class="h-1.5 w-32 overflow-hidden rounded bg-slate-800"><div data-bar="${j.start}" data-median="${j.median}" class="h-full rounded"></div></div>`;
+  const f = (now() - j.start) / j.median;
+  return `<div class="h-1.5 w-32 overflow-hidden rounded bg-slate-800"><div data-bar="${j.start}" data-median="${j.median}" class="bar-fill h-full rounded" style="${barStyle(f)}"></div></div>`;
 }
 const KIND = { sessions: 'session', plans: 'plan', builds: 'build', held: 'session' };
 const kindTag = (q) => `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${QUEUE[q === 'held' ? 'sessions' : q]};color:${QUEUE[q === 'held' ? 'sessions' : q]}">${KIND[q]}</span>`;
@@ -381,7 +643,7 @@ function activity(x) {
   if (x.parent) return `<span class="pl-5 text-slate-600" aria-hidden="true">└ </span>${name(j)}`;
   if (!x.kids) return `<span class="inline-block w-4"></span>${name(j)}`;
   const n = `${x.kids} build${x.kids === 1 ? '' : 's'}`;
-  const chev = `<span class="inline-flex" style="${x.open ? '' : 'transform:rotate(-90deg)'}">${CHEVRON}</span>`;
+  const chev = `<span class="turn inline-flex" style="transform:rotate(${x.open ? 0 : -90}deg)">${CHEVRON}</span>`;
   const btn = x.forced
     ? `<span title="Open: a build of it matches the filter" class="mr-1 inline-flex align-middle text-slate-600">${chev}</span>`
     : `<button type="button" data-nest="${esc(x.key)}" data-open="${x.open}" aria-expanded="${x.open}" title="${x.open ? 'Fold' : 'Show'} its ${n}" class="mr-1 inline-flex align-middle rounded text-slate-500 hover:bg-slate-700 hover:text-slate-200">${chev}</button>`;
@@ -412,31 +674,33 @@ function historyCells(x) {
     j.tokens != null ? `<span class="tabular-nums">${est(j.tokens, `Cache reads ≈${tok(j.cache_read)}.`)}</span>` : '', prLink(j.pr)]);
 }
 function renderTables() {
+  flip($('view-main'), ['data-job'], () => { drawTables(); tick(); });
+}
+function drawTables() {
   const s = state, byKey = rowsByKey(s);
   const run = arrange('running', byKey);
-  $('running').innerHTML = table(['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''],
-    run.rows.map((x) => tr(x.key, runningCells(x), x.parent)), empty('Nothing runs.', run.all));
+  morph($('running'), table(['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''],
+    run.rows.map((x) => tr(x.key, runningCells(x), x.parent)), empty('Nothing runs.', run.all)));
 
   const que = arrange('queued', byKey), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
   const h = hel.map((j) => tr(`held/${j.issue}`, [
     kindTag('held'), `<span class="inline-block w-4"></span><span class="text-slate-100">${esc(j.label)}</span>`, icons({ icons: ['claude'] }),
     pill('held', 'bg-slate-800 text-slate-400') + ' after ' + j.blockers.map((b) => '#' + b).join(', '), j.start ? `~${at(j.start)} → ~${at(j.end)}` : '']));
-  $('queued').innerHTML = table(['Kind', 'Activity', 'Needs', 'Waits', 'ETA'], que.rows.map((x) => tr(x.key, queuedCells(x), x.parent)).concat(h),
-    empty('Nothing waits.', que.all + s.held.length));
+  morph($('queued'), table(['Kind', 'Activity', 'Needs', 'Waits', 'ETA'], que.rows.map((x) => tr(x.key, queuedCells(x), x.parent)).concat(h),
+    empty('Nothing waits.', que.all + s.held.length)));
 
   const his = arrange('history', byKey);
-  $('history-rows').innerHTML = table(['Kind', 'Activity', 'Needs', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'],
-    his.rows.map((x) => tr(x.key, historyCells(x), x.parent)), empty('Nothing finished.', his.all));
+  morph($('history-rows'), table(['Kind', 'Activity', 'Needs', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'],
+    his.rows.map((x) => tr(x.key, historyCells(x), x.parent)), empty('Nothing finished.', his.all)));
   $('history-note').textContent = historyNote(s.history_from);
 
   for (const [id, n, of] of [['running', run.hits, run.all], ['queued', que.hits + hel.length, que.all + s.held.length],
     ['history', his.hits, his.all]]) {
-    $('count-' + id).textContent = n === of ? (n ? `(${n})` : '') : `(${n} of ${of})`;
+    setText($('count-' + id), n === of ? (n ? `(${n})` : '') : `(${n} of ${of})`);
   }
   const sl = s.slots;
-  $('slots').innerHTML = Object.keys(QUEUE).map((k) => `<span><span style="color:${QUEUE[k]}">●</span> ${k} ${sl[k].used}/${sl[k].total ?? '?'}</span>`).join('');
+  morph($('slots'), Object.keys(QUEUE).map((k) => `<span><span style="color:${QUEUE[k]}">●</span> ${k} <span class="tabular-nums">${sl[k].used}/${sl[k].total ?? '?'}</span></span>`).join(''));
   $('host').textContent = `${s.host} · ${s.repo}`;
-  tick();
 }
 const empty = (none, total) => total && filtering() ? 'Nothing matches the filter.' : none;
 // What the history holds, and how far back it goes.
@@ -512,14 +776,14 @@ function tick() {
   document.querySelectorAll('[data-since]').forEach((e) => { const s = +e.dataset.since; e.textContent = s ? dur(t - s) : ''; });
   document.querySelectorAll('[data-bar]').forEach((e) => {
     const f = (t - e.dataset.bar) / e.dataset.median;
-    e.style.width = Math.min(100, f * 100).toFixed(1) + '%';
-    e.style.background = f > 1 ? '#f97316' : '#38bdf8';
+    e.style.cssText = barStyle(f);
     e.title = `${Math.round(f * 100)}% of its median, ${dur(+e.dataset.median)}`;
   });
   document.querySelectorAll('[data-box]').forEach((e) => {
     const s = +e.dataset.box, m = +e.dataset.median, [f, over] = fillOf(s, m, t);
     if (f == null) return;
-    e.style.background = boxFill(e.dataset.colour, f, over);
+    const fill = e.querySelector('[data-fill]');
+    if (fill) fill.style.cssText = boxFill(e.dataset.colour, f, over);
     e.title = `${e.dataset.text}\n${over ? 'past its median of ' + dur(m) : Math.round(f * 100) + '% of its median of ' + dur(m)}` +
       `\nETA ~${at(s + m)}${over ? ' (passed)' : ''}`;
   });
@@ -578,17 +842,18 @@ function resourceBody(r) {
 function renderResourcePane() {
   const r = state && res(resourceKey);
   if (!state) return;
-  if (!r) { $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">No such resource.</p>'; return; }
-  $('pane').innerHTML = closeBar(`<span class="text-base font-semibold text-slate-100"><span style="color:${resColour(r.name)}">●</span> ${esc(r.title)}${badge(r.warning)}</span> <span class="tabular-nums text-slate-300">${resLine(r)}</span>`) + resourceBody(r);
+  if (!r) { morph($('pane'), closeBar('') + '<p class="text-slate-500">No such resource.</p>'); return; }
+  morph($('pane'), closeBar(`<span class="text-base font-semibold text-slate-100"><span style="color:${resColour(r.name)}">●</span> ${esc(r.title)}${badge(r.warning)}</span> <span class="tabular-nums text-slate-300">${resLine(r)}</span>`) + resourceBody(r));
+  tick();
 }
 // The resource page: every resource, each a card; its title opens it in the pane.
 function renderResources() {
   if (view !== 'resources' || !state) return;
-  $('view-resources').innerHTML = `<div class="mb-3 flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Resources</h2>
+  morph($('view-resources'), `<div class="mb-3 flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Resources</h2>
     <a href="#settings" data-view="settings" class="text-xs text-sky-400 hover:underline">Settings</a></div>
     <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">${(state.resources || []).map((r) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3">
       <div data-resource="${esc(r.name)}" class="mb-2 flex cursor-pointer items-baseline justify-between gap-2 hover:brightness-125"><span class="text-sm font-semibold text-slate-100"><span style="color:${resColour(r.name)}">●</span> ${esc(r.title)}${badge(r.warning)}</span><span class="text-xs tabular-nums text-slate-300">${resLine(r)}</span></div>
-      ${resourceBody(r)}</div>`).join('')}</div>`;
+      ${resourceBody(r)}</div>`).join('')}</div>`);
   tick();
 }
 
@@ -662,7 +927,7 @@ function dl(rows) {
 }
 const h3 = (t) => `<h3 class="mb-1.5 mt-5 text-xs font-semibold uppercase tracking-wider text-slate-500">${esc(t)}</h3>`;
 function renderDetail(d) {
-  if (!d || d.error) { $('pane').innerHTML = closeBar('') + `<p class="text-slate-500">This job is no longer in its queue.</p>`; return; }
+  if (!d || d.error) { morph($('pane'), closeBar('') + `<p class="text-slate-500">This job is no longer in its queue.</p>`); return; }
   let html = closeBar(`${icons(d)} <span class="text-base font-semibold text-slate-100">${esc(d.label)}</span> <span class="text-slate-500">${esc(d.queue)} ${d.queue === 'held' ? '' : (ID[d.queue] || '') + d.id}</span>`);
   const len = d.end && d.start ? d.end - d.start : d.start ? now() - d.start : null;
   html += dl([
@@ -703,7 +968,7 @@ function renderDetail(d) {
     html += h3('Report') + `<div class="mb-1 text-xs text-slate-500">${esc(d.report.path)}, written ${at(d.report.mtime)}</div>
       <pre class="max-h-96 overflow-auto whitespace-pre-wrap rounded border border-slate-800 bg-slate-950 p-2 text-xs text-slate-300">${esc(d.report.head)}</pre>`;
   }
-  $('pane').innerHTML = html;
+  morph($('pane'), html);
   tick();
 }
 function closeBar(title) {
@@ -719,6 +984,19 @@ async function loadDetail() {
     renderDetail(await r.json());
   } catch (e) { /* the next push tries again */ }
   detailBusy = false;
+}
+// The pane slides in and out; it takes no click while it goes.
+let paneOut = null;
+function showPane(open) {
+  const p = $('pane'), was = !p.hidden && !paneOut;
+  if (paneOut) { paneOut.cancel(); paneOut = null; p.style.pointerEvents = ''; }
+  if (open === was) { p.hidden = !open; return; }
+  if (open) { p.hidden = false; anim(p, [{ transform: 'translateX(2rem)', opacity: 0 }, { transform: 'none', opacity: 1 }], 220); return; }
+  const a = anim(p, [{ transform: 'none', opacity: 1 }, { transform: 'translateX(2rem)', opacity: 0 }], 180, 'ease-in');
+  if (!a) { p.hidden = true; return; }
+  p.style.pointerEvents = 'none';
+  paneOut = a;
+  a.onfinish = () => { p.hidden = true; p.style.pointerEvents = ''; paneOut = null; };
 }
 // The address's hash: the page in the middle and the pane, as "#<view>;<pane>": #resources, #settings,
 // #job/<queue>/<id>, #resource/<name>, or both, as #resources;resource/memory.
@@ -741,7 +1019,7 @@ function fromHash() {
   resourceKey = r ? r[1] : null;
   const kk = pane.match(/^kpi\/((?:defects|stops)\/[^/]+\/[a-z]+|pieces\/[^/]+)$/);
   kpiKey = kk ? kk[1] : null;
-  $('pane').hidden = !detailKey && !resourceKey && !kpiKey;
+  showPane(!!(detailKey || resourceKey || kpiKey));
   for (const v of ['main', ...VIEWS]) $('view-' + v).hidden = v !== view;
   document.querySelectorAll('[data-view]').forEach((a) => a.classList.toggle('text-slate-100', a.dataset.view === view));
   if (state) { renderTables(); renderCharts(); renderResources(); }
@@ -752,6 +1030,8 @@ function fromHash() {
 }
 window.addEventListener('hashchange', fromHash);
 document.addEventListener('click', (e) => {
+  if (!e.target.closest('#cards-menu')) $('cards-menu').open = false;
+  if (e.target.closest('#cards-reset')) { setLayout(layoutOf(null)); return; }
   const v = e.target.closest('[data-view]');
   if (v) { e.preventDefault(); setHash(v.dataset.view, paneKey()); return; }
   if (e.target.closest('#settings-save')) { e.preventDefault(); saveSettings(); return; }
@@ -788,18 +1068,32 @@ const folded = new Set((() => { try { return JSON.parse(localStorage.getItem(FOL
 function fold(id, shut) {
   if (shut) folded.add(id); else folded.delete(id);
   try { localStorage.setItem(FOLD_KEY, JSON.stringify([...folded])); } catch (e) { /* kept for this page only */ }
-  showFolds();
+  showFolds(id);
 }
-function showFolds() {
+// A group folds and unfolds with its height; its chevron turns (a CSS transition).
+function showFolds(changed) {
   document.querySelectorAll('[data-fold]').forEach((h) => {
-    const shut = folded.has(h.dataset.fold);
-    $(h.dataset.fold).hidden = shut;
+    const shut = folded.has(h.dataset.fold), el = $(h.dataset.fold);
+    if (h.dataset.fold === changed) slide(el, !shut); else el.hidden = shut;
     h.setAttribute('aria-expanded', String(!shut));
     h.querySelector('.chevron').style.transform = shut ? 'rotate(-90deg)' : '';
   });
 }
+function slide(el, open) {
+  el.getAnimations().forEach((a) => a.cancel());
+  el.style.overflow = 'hidden';
+  if (open) el.hidden = false;
+  const h = el.scrollHeight, a = anim(el, open ? [{ height: '0px', opacity: 0 }, { height: h + 'px', opacity: 1 }] : [{ height: h + 'px', opacity: 1 }, { height: '0px', opacity: 0 }], open ? MS : 200);
+  if (!a) { el.hidden = !open; el.style.overflow = ''; return; }
+  el.style.pointerEvents = open ? '' : 'none';
+  a.onfinish = () => { el.style.overflow = ''; el.style.pointerEvents = ''; if (!open) el.hidden = true; };
+}
 showFolds();
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && paneKey() && !e.target.closest('input')) closePane(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if ($('cards-menu').open) { $('cards-menu').open = false; return; }
+  if (paneKey() && !e.target.closest('input')) closePane();
+});
 
 async function loadRange() {
   if (range !== 24) {
@@ -830,5 +1124,6 @@ function connect() {
 }
 readFilter();
 renderFilter();
+renderCardMenu();
 fromHash();
 connect();

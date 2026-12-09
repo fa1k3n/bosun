@@ -3,3 +3,28 @@
 @import "tailwindcss" source(none);
 @source "./index.html";
 @source "./app.js";
+
+/* Motion (#56). An element of these classes animates as it enters the page, once: a live update patches the page and
+   keeps what stays (app.js, morph), so only what is new plays. Transitions ease what changes. 150–300 ms. */
+@keyframes wb-in { from { opacity: 0; } }
+@keyframes wb-pulse { 0% { transform: scale(1); } 40% { transform: scale(1.45); } 100% { transform: scale(1); } }
+@keyframes wb-reveal { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wb-grow-y { from { transform: scaleY(0); } }
+@keyframes wb-grow-x { from { transform: scaleX(0); } }
+@keyframes wb-pop { from { opacity: 0; transform: scale(0.85); } }
+.anim-in { animation: wb-in 200ms ease-out backwards; }
+.card-in { animation: wb-in 250ms ease-out backwards; }
+.warn-pulse { animation: wb-pulse 300ms ease-out; }
+.chart-in { animation: wb-reveal 300ms ease-out backwards; }
+.pie-in { animation: wb-pop 300ms ease-out backwards; }
+.grow-y { transform-origin: bottom; animation: wb-grow-y 300ms ease-out backwards; transition: height 250ms ease-out; }
+.grow-x { transform-origin: left; animation: wb-grow-x 300ms ease-out backwards; transition: width 250ms ease-out; }
+.slot-fill { transition: width 300ms ease-out, background-color 300ms ease-out; }
+.bar-fill { transition: width 300ms ease-out, background-color 300ms ease-out; }
+.turn { transition: transform 200ms ease-out; }
+#cards-menu > summary::-webkit-details-marker { display: none; }
+
+/* None of it where the browser asks for reduced motion; the script asks too (moving()). */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

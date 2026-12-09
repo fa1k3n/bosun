@@ -272,8 +272,11 @@ class Page(unittest.TestCase):
         self.assertNotIn('flex-1', boxes)
 
     def test_a_box_fills_strong_against_faint(self):
+        # the fill is an element of its own over the box's faint background, so that its width moves smoothly (#56)
         fill = re.search(r'function boxFill\(colour, f, over\) \{(.*?)\n\}', self.js, re.S).group(1)
-        strong, faint = re.search(r'\$\{colour\}([0-9a-f]{2}) \$\{p\}%, \$\{colour\}([0-9a-f]{2})', fill).groups()
+        boxes = re.search(r'function slotBoxes\(r\) \{(.*?)\n\}', self.js, re.S).group(1)
+        strong = re.search(r'background-color:\$\{colour\}([0-9a-f]{2})', fill).group(1)
+        faint = re.search(r"background:\$\{QUEUE\[q\]\}\$\{f == null \? '[0-9a-f]{2}' : '([0-9a-f]{2})'\}", boxes).group(1)
         self.assertGreaterEqual(int(strong, 16) / 255, 0.55)   # the part done, about 56 %
         self.assertLessEqual(int(faint, 16) / 255, 0.1)        # the rest, about 8 %
         self.assertIn('#f97316', fill)                          # orange past its median

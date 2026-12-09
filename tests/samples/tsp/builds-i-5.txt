@@ -1,0 +1,7 @@
+Exit status: died with exit code 0
+Command: <the command>
+Slots required: 1
+Enqueue time: Tue Dec  8 07:00:00 2026
+Start time: Tue Dec  8 07:00:00 2026
+End time: Tue Dec  8 07:00:30 2026
+Time run: 30.000000s

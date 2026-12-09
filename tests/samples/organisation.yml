@@ -1,0 +1,12 @@
+# a sample organisation, written by hand
+default: hosted
+runners:
+  hosted:
+    local: false
+    uses: []
+  local-gpu:
+    local: true
+    uses:
+      - GPU
+    planner:
+      model: sample-model

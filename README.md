@@ -40,6 +40,7 @@ refused, as the branch would read `issue-issue-…`. It then queues `wb start pl
 an issue that has a planner queued or running already. It never accepts a plan: `wb accept` is the owner's.
 
 The ETA of a session is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`WBQ_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log; a label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers, on a line `held`. The labels are those the watcher last read, so `wbq` asks no network. Builds and planner rounds have no ETA. The time a person takes to answer or merge is not in it; `wbq -v` gives the medians.
+The rule is kept in one place, `web/eta.py`, which `wbq` runs and the dashboard imports.
 
 ## The watcher
 
@@ -131,7 +132,7 @@ head of its report; for a planner round, the rounds on the plan's ref. The page 
 new state (Server-Sent Events), within a few seconds of a change.
 
 It reads what `wbq` reads, and changes no job: task-spooler is asked only with `-l`, `-i` and `-S`. The ETA follows the
-rule of `wbq`'s, written again in Python. It writes only its samples of load, memory and slots, every 30 seconds, to
+same rule, from `web/eta.py`. It writes only its samples of load, memory and slots, every 30 seconds, to
 `/var/tmp/wbq/web/samples.jsonl`, keeping 7 days.
 
 **Tokens.** The figures come from Claude Code's transcripts of the checkout (`~/.claude/projects/<the checkout's path>/`,
@@ -139,6 +140,8 @@ each session's subagents included). Of each line, the dashboard reads only `time
 `message.usage` (input, cache writes, cache reads, output). It never keeps, logs or serves the content of a message, a
 tool's input or output, or any other field. A transcript is a job's when it began within 2 minutes of the job's start. The
 tables and the chart count input, cache writes and output; cache reads are shown apart, as they are many and cheap.
+The figures are estimates, and the page marks them `≈`, with a tooltip: a transcript is matched to a job by its start,
+and a message streamed over several lines repeats its usage, which is counted once.
 
 The page is plain JavaScript and Tailwind's classes, compiled into the committed `web/app.css` by `web/build-css.sh`
 (Tailwind's compiler from npm; run it after changing classes). The page loads nothing from the network.
@@ -146,7 +149,7 @@ The page is plain JavaScript and Tailwind's classes, compiled into the committed
 ## Install
 
 Needs `tsp` (task-spooler), `tmux`, `gh` logged in as the owner and as the bot, `claude`, `jq`, `wb` for `wbq plan`, and
-`python3` for `wbq web`.
+`python3` for the ETA of `wbq` and for `wbq web`.
 
 ```
 ./install.sh
@@ -154,3 +157,15 @@ wbq watch -n
 systemctl --user enable --now wbq-watch.timer wbq-web.service
 loginctl enable-linger "$USER"     # so the timer runs with no one logged in
 ```
+
+## Tests
+
+```
+python3 -m unittest discover -s tests
+```
+
+Python's own `unittest`, on samples kept in `tests/samples/`, written by hand in the shape of the real files with every
+text made up: `tsp -l` and `tsp -i` of each state, the watcher's files, a plan's log, transcripts. They test the parsers,
+the tokens and the matching of a transcript to a job, the groups of the page, and the ETA at a fixed time; `wbq` itself
+runs in them against stand-ins of `tsp`, `tmux` and `date` that read the samples (`WBQ_ROOT` points it at a copy of the
+watcher's files). A pull request runs them, and ShellCheck, on Fedora (`.github/workflows/checks.yml`).

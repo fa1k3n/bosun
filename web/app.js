@@ -660,25 +660,29 @@ function rowsByKey(s) {
   }
   return m;
 }
-// The rows of a group to show, under the filter: as server.py's shown, a row shows where it matches, and a session
-// also where one of its builds does, above the builds that match. Such a session is open, whatever its fold, so that
-// the build that matched is seen. Gives the rows, how many match, and how many there are.
+// The rows of a group to show, under the filter: as server.py's shown, the Kind filter picks the rows of the group
+// (sessions, planner rounds, lone builds), and a session's builds come with it whatever their kind (#69). Of those, a
+// row shows where it matches the words, outcome and time, and a session also where one of its builds does, above the
+// builds that match. Such a session is open, whatever its fold, so that the build that matched is seen. Gives the
+// rows, how many match, and how many there are.
 function arrange(group, byKey) {
   const out = [];
   let hits = 0, all = 0;
   for (const e of (state.nest || {})[group] || []) {
     const top = byKey.get(e.key);
     if (!top) continue;
-    const keep = (x) => shows(x.j, group === 'history');
-    const kids = e.builds.map((k) => byKey.get(k)).filter(Boolean), ks = kids.filter(keep), self = keep(top);
+    const keep = (x) => matches(x.j, group === 'history');
+    const kids = e.builds.map((k) => byKey.get(k)).filter(Boolean);
     all += 1 + kids.length;
+    if (!picks(top.j)) continue;
+    const ks = kids.filter(keep), self = keep(top);
     hits += (self ? 1 : 0) + ks.length;
     if (!self && !ks.length) continue;
     const forced = !self, open = forced || (e.key in nestChoice ? nestChoice[e.key] : e.open);
     out.push({ ...top, key: e.key, kids: kids.length, open, forced });
     if (!open) continue;
-    // under a running session, its earlier builds fold into one line (#59); not while a filter picks rows
-    const live = group === 'running' && top.where === 'running' && top.j.queue !== 'builds' && !filtering();
+    // under a running session, its earlier builds fold into one line (#59); not while a word, outcome or time picks rows
+    const live = group === 'running' && top.where === 'running' && top.j.queue !== 'builds' && !narrowing();
     for (const c of live ? foldEarlier(ks, earlierOpen.has(e.key)) : ks) {
       out.push(c.fold ? { ...c, key: `fold/${e.key}`, parent: e.key } : { ...c, key: `${c.j.queue}/${c.j.id}`, parent: e.key });
     }
@@ -849,7 +853,9 @@ function historyNote(f) {
 // ---- the filter: kind, text, and for the history outcome and time; kept in the page's address ----
 const filter = { kinds: new Set(), q: '', outcome: '', when: '' };
 const WHEN = { '': 'all', today: 'today', '7d': '7 days' }, OUTCOME = { '': 'any', done: 'done', failed: 'failed' };
-function filtering() { return filter.kinds.size || filter.q || filter.outcome || filter.when; }
+function filtering() { return filter.kinds.size || narrowing(); }
+// The filters that pick rows within a session, its builds among them; the Kind filter picks only the groups' rows.
+function narrowing() { return filter.q || filter.outcome || filter.when; }
 function readFilter() {
   const p = new URLSearchParams(location.search);
   filter.kinds = new Set((p.get('kind') || '').split(',').filter((k) => ['session', 'plan', 'build'].includes(k)));
@@ -866,9 +872,10 @@ function writeFilter() {
   const qs = p.toString();
   history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
 }
+function shows(j, finished) { return picks(j) && matches(j, finished); }
+function picks(j) { return !filter.kinds.size || filter.kinds.has(KIND[j.queue]); }
 // Every word of the text is found in the row: its label, issue (#n), id, command, the issue's labels or the outcome.
-function shows(j, finished) {
-  if (filter.kinds.size && !filter.kinds.has(KIND[j.queue])) return false;
+function matches(j, finished) {
   if (filter.q) {
     const hay = [j.label, j.issue ? '#' + j.issue : '', (ID[j.queue] || '') + j.id, j.cmd, ...(j.labels || []), j.outcome, KIND[j.queue]]
       .join(' ').toLowerCase();

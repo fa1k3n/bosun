@@ -934,11 +934,15 @@ def nest(running, queued, done):
     return out
 
 
-def shown(entries, keep):
-    """The filter's rule, as the page (app.js) follows it: a row shows where it matches, and a session or planner
-    round also where one of its builds matches, above the builds that match. As (key, depth)."""
+def shown(entries, keep, pick=lambda k: True):
+    """The filter's rule, as the page (app.js) follows it: the Kind filter (pick) picks the rows of the groups, the
+    sessions, planner rounds and lone builds; the builds of a session come with it whatever their kind (#69). Of those,
+    a row shows where it matches the words, outcome and time (keep), and a session or planner round also where one of
+    its builds matches, above the builds that match. As (key, depth)."""
     out = []
     for e in entries:
+        if not pick(e['key']):
+            continue
         ks = [k for k in e['builds'] if keep(k)]
         if keep(e['key']) or ks:
             out += [(e['key'], 0)] + [(k, 1) for k in ks]

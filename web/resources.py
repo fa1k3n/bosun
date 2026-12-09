@@ -29,10 +29,14 @@ A key the file has that is not one of these, as warn_memory_pct and warn_swap_gb
 
 What fits: each queue has one slot, or its count set by hand; then a slot more is given to each queue in turn (builds,
 sessions, plans) while every slot's need still fits in the host less its reserve, in memory and in cores. A queue is
-never left with none.
+never left with none, but the sessions queue by the sessions running outside the queues (#66): their need is taken from
+the host first (a suspended one's memory alone), and where the slots no longer fit beside them, sessions give theirs up.
 
 Run as a program:
-  resources.py slots                 the slots of each queue, "<queue> <n>" a line, from this host's memory and cores
+  resources.py slots                 the slots of each queue, "<queue> <n>" a line, from this host's memory and cores,
+                                     less what the sessions outside the queues hold (outside.py)
+  resources.py room <running>        exit 0 where a session of the queue may start, <running> sessions of the queue
+                                     running with it; else 1, and why: the sessions outside leave no room
   resources.py get <key>             a setting, its default where it is not set (empty for none)
   resources.py statusline <file>     a status line command for Claude Code: it reads the status line's input on
                                      standard input, keeps of it only rate_limits (the plan's usage of the 5-hour and
@@ -141,10 +145,13 @@ def write(p, c):
 
 # ---- slots ----
 
-def fits(c, mem_total, cores):
-    """The slots of each queue: those set by hand, and for the others what fits the host (see the rule above)."""
-    mem = mem_total / GIB - c['reserve_memory_gb']
-    cpu = cores - c['reserve_cores']
+def fits(c, mem_total, cores, held=()):
+    """The slots of each queue: those set by hand, and for the others what fits the host (see the rule above).
+    held: the needs, (memory GiB, cores), of the sessions outside the queues (outside.py's held), taken from the host
+    first; where the queues' one slot each no longer fits beside them, the sessions queue gives its up, down to none.
+    A count of sessions set by hand gives up a slot for each session outside that holds cores."""
+    mem = mem_total / GIB - c['reserve_memory_gb'] - sum(m for m, _ in held)
+    cpu = cores - c['reserve_cores'] - sum(k for _, k in held)
     need = {q: (c[f'{q}_memory_gb'], c[f'{q}_cores']) for q in QUEUES}
     n = {q: c[f'{q}_slots'] if c[f'{q}_slots'] is not None else 1 for q in QUEUES}
     free = [q for q in QUEUES if c[f'{q}_slots'] is None]
@@ -160,7 +167,28 @@ def fits(c, mem_total, cores):
             if m + need[q][0] <= mem and k + need[q][1] <= cpu and n[q] < MAX_SLOTS:
                 n[q] += 1
                 grew = True
+    if held:
+        if 'sessions' in free:
+            while n['sessions'] > 0 and (used()[0] > mem or used()[1] > cpu):
+                n['sessions'] -= 1
+        else:
+            n['sessions'] = max(0, n['sessions'] - sum(1 for _, k in held if k))
     return n
+
+
+def tsp_slots(c, mem_total, cores, held=()):
+    """The slots the watcher sets with tsp -S: what fits, but a sessions queue the sessions outside left with none
+    keeps one, as task-spooler needs one; its job waits for room before it starts (room)."""
+    n = fits(c, mem_total, cores, held)
+    if held and n['sessions'] < 1 <= fits(c, mem_total, cores)['sessions']:
+        n['sessions'] = 1
+    return n
+
+
+def room(running, c, mem_total, cores, held=()):
+    """Whether a session of the queue may start, with running sessions of the queue running (itself among them): the
+    sessions' slots that fit beside the sessions outside, at least as many as run."""
+    return running <= fits(c, mem_total, cores, held)['sessions']
 
 
 def host():
@@ -362,12 +390,34 @@ def fill(start, median, now):
     return (1.0, True) if f > 1 else (round(f, 3), False)
 
 
+def outside_held(c):
+    """The needs the sessions outside the queues hold now (outside.py, beside this file). Where they cannot be read, none
+    is held, and that is said: a fault there never holds a queue."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        import outside
+        return outside.held(outside.scan(), c)
+    except Exception as e:   # noqa: BLE001
+        print(f'resources.py: the sessions outside the queues could not be read: {type(e).__name__}: {e}', file=sys.stderr)
+        return []
+
+
 def main(argv):
     if argv[:1] == ['slots']:
         mem, cores = host()
-        for q, n in fits(read(), mem, cores).items():
+        c = read()
+        for q, n in tsp_slots(c, mem, cores, outside_held(c)).items():
             print(q, n)
         return 0
+    if len(argv) == 2 and argv[0] == 'room' and argv[1].isdigit():
+        mem, cores = host()
+        c = read()
+        h = outside_held(c)
+        if room(int(argv[1]), c, mem, cores, h):
+            return 0
+        print(f'the host has no room for another session: {len(h)} outside the queue hold '
+              f'{sum(m for m, _ in h)} GiB and {sum(k for _, k in h)} core{"" if sum(k for _, k in h) == 1 else "s"}')
+        return 1
     if len(argv) == 2 and argv[0] == 'get' and argv[1] in KEYS:
         v = read()[argv[1]]
         print('' if v is None else v)
@@ -385,7 +435,7 @@ def main(argv):
                 pass
         print(status_line(kept))
         return 0
-    print('resources.py slots | get <key> | statusline <file>', file=sys.stderr)
+    print('resources.py slots | room <running> | get <key> | statusline <file>', file=sys.stderr)
     return 2
 
 

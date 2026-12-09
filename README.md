@@ -102,6 +102,26 @@ idle pages, harmless where they sit. `warn_memory_pct` and `warn_swap_gb`, of be
 them; Claude when the 5-hour window or the week is over 80 % (`warn_claude_pct`); a queue when a job has waited
 longer than 30 minutes for a slot, from when it was queued (`warn_wait_min`). A warning only shows: it starts and stops nothing.
 
+**Sessions outside the queues** (#66). A `wb start <role> <plan>` or a `claude` run by hand, or an Ollama runner, holds
+memory, cores and Claude like a job of the queues, so Bosun finds them: in the process table, `/proc`, and nowhere else
+(no record of `wb` and no transcript is read; `web/outside.py`). A process is a queue's, and not outside, where it or a
+parent of it is a running job of a queue (`tsp -p`), or where its terminal is a pane of a window Bosun made for a running
+session or planner round. Of a tree, only its top is a session: a `claude` under a `wb start` is that wb's, and its
+memory counts in it. Each is shown under Running, as **outside the queue**: its command, since when, its memory (the
+resident memory of its tree), its terminal (its tmux `session:window`, "an ssh terminal", or the terminal), and its
+state, running or **suspended** (state `T`, as after Ctrl-Z), with since when where the dashboard saw it stop. There is
+no Stop for them: they are not Bosun's to stop. `wbq` lists them too, under "outside the queues".
+
+They are counted. Each session outside takes a slot of the sessions queue, shown taken ("outside") in the resource
+boxes, and its need (`sessions_memory_gb`, `sessions_cores`) is taken from the host before the slots are fitted: a
+suspended one holds its memory but not its cores. Where the queues' one slot each no longer fits beside them, the
+sessions queue gives its slots up, down to none; a count set by hand gives up one for each running outside. As
+task-spooler keeps one slot at least, a session of the queue that starts while there is no room waits before its window
+opens, and says so once in the watcher's log (`resources.py room`). An Ollama runner is shown with its memory and takes
+no slot: it is a model's server, not a session. The sessions queue warns of a session outside that has run longer than
+the longest session or planner round of the queues' history, that has been suspended over 10 minutes, or that has added
+no CPU time for an hour (the last two from what the dashboard has seen since it started).
+
 ## The watcher
 
 `wbq watch`, run by `wbq-watch.timer` every 2 minutes, reads GitHub and the queue:
@@ -324,7 +344,8 @@ the shapes of real ones (`tests/samples/logs/`: cargo's failed tests and failed 
 the tokens and the matching of a transcript to a job, the groups of the page, the ETA at a fixed time, and the resources
 (the settings file, the slots that fit, the token, Claude's usage from a status line, a box's fill, the warnings), and the
 charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start and end, before and during the build,
-the lead time, per milestone, the 15-minute cache of the project), and a build's log (what failed, its sections, the
+the lead time, per milestone, the 15-minute cache of the project), the sessions outside the queues (on a process table
+of the tests' own, `WBQ_PROC`; every other test is given an empty one, whatever runs on the machine), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML) run in node where it is installed; `wbq` itself
 runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`WBQ_ROOT` points it at a copy of the

@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from helpers import NOW, REPO, SAMPLES, WEB
+from helpers import NO_PROC, NOW, REPO, SAMPLES, WEB
 
 FAKES = {
     'tsp': '''#!/bin/sh
@@ -17,7 +17,8 @@ case $1 in
   -i) cat "$s/$q-i-$2.txt" 2>/dev/null ;;
   -S) [ $# = 1 ] && cat "$s/$q-S.txt" ;;
   -L) shift 2; printf '%s\n' "$@" > "$WBQ_ROOT/queued"; echo 9 ;;
-  -p) [ "$2" = 7 ] && echo "${WBQ_TEST_PID:-0}" || echo 1 ;;
+  -p) if [ -n "${WBQ_TEST_PIDS:-}" ]; then sed -n "s/^$q $2 //p" "$WBQ_TEST_PIDS"
+      else [ "$2" = 7 ] && echo "${WBQ_TEST_PID:-0}" || echo 1; fi ;;
   -w|-C) ;;
   *) echo "the stand-in tsp is not asked $*" >&2; exit 1 ;;
 esac
@@ -26,7 +27,7 @@ esac
 [ "$*" = +%s ] && { echo "$WBQ_TEST_NOW"; exit 0; }
 exec /usr/bin/date "$@"
 ''',
-    'tmux': '#!/bin/sh\nexit 1\n',
+    'tmux': '#!/bin/sh\n[ "$1" = list-panes ] && [ -n "${WBQ_TEST_PANES:-}" ] && exec cat "$WBQ_TEST_PANES"\nexit 1\n',
     'gh': '#!/bin/sh\nexit 1\n',
     'systemd-run': '#!/bin/sh\nexit "${WBQ_TEST_NO_SCOPE:-0}"\n',
 }
@@ -58,7 +59,8 @@ class Base(unittest.TestCase):
         shutil.copytree(os.path.join(SAMPLES, 'watch'), os.path.join(cls.dir, 'root', 'watch'))
         cls.env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': cls.dir, 'TZ': 'UTC',
                    'LC_ALL': 'C', 'WBQ_ROOT': os.path.join(cls.dir, 'root'), 'WBQ_WEB_DIR': WEB,
-                   'WBQ_TEST_SAMPLES': SAMPLES, 'WBQ_TEST_NOW': str(NOW), 'WBQ_CONFIG': os.path.join(cls.dir, 'config')}
+                   'WBQ_TEST_SAMPLES': SAMPLES, 'WBQ_TEST_NOW': str(NOW), 'WBQ_CONFIG': os.path.join(cls.dir, 'config'),
+                   'WBQ_PROC': NO_PROC}
         os.makedirs(os.path.join(cls.dir, 'config'))
 
     @classmethod

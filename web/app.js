@@ -493,7 +493,7 @@ const resOpen = (n) => `resource/${n}` === paneKey();
 function resLine(r) {
   if (r.kind === 'host') return `${fmtNum(r.declared)}/${fmtNum(r.capacity)} ${r.unit}` + (r.use != null ? ` <span class="text-slate-500">· ${r.name === 'cores' ? 'load ' + r.use.toFixed(2) : fmtNum(r.use) + ' used'}</span>` : '');   // load: the 5-minute average
   if (r.kind === 'claude') return ['five_hour', 'seven_day'].map((w) => `${w === 'five_hour' ? '5h' : '7d'} ${pctOf(r[w])}`).join(' · ');
-  return `${r.holders.length}/${r.capacity ?? '?'}`;
+  return `${r.holders.length}/${r.capacity ?? '?'}` + (r.outside && r.outside.length ? ` <span class="text-slate-500">+${r.outside.length} outside</span>` : '');
 }
 const unitOf = (r, n) => r.unit === 'cores' && n === 1 ? 'core' : r.unit;
 const fmtNum = (v) => v == null ? '?' : Number.isInteger(v) ? String(v) : v.toFixed(1);
@@ -526,7 +526,8 @@ function resourcesCard() {
 // A queue's slots, one box per slot (tsp -S), two to a row: a running job holds one, with its icons, id and label, and the box fills
 // from the left as the job goes on, against its median; past its median it is full and orange. An empty box is free.
 function slotBoxes(r) {
-  const q = r.name, jobs = state.running.filter((j) => j.queue === q), n = Math.max(r.capacity ?? 0, jobs.length);
+  const q = r.name, jobs = state.running.filter((j) => j.queue === q), outs = r.outside || [];
+  const n = jobs.length + (outs.length ? freeSlots(r.capacity, r.room, jobs.length) : Math.max(0, (r.capacity ?? 0) - jobs.length));
   const boxes = Array.from({ length: n }, (_, i) => {
     const j = jobs[i];
     if (!j) return `<div class="anim-in flex h-9 min-w-0 items-center justify-center rounded border border-dashed border-slate-700 text-[11px] text-slate-600">free</div>`;
@@ -534,7 +535,47 @@ function slotBoxes(r) {
     const [f, over] = b.median ? fillOf(j.start, b.median, now()) : [b.fill, b.over];
     return `<div data-job="${esc(key)}" data-box="${j.start ?? ''}" data-median="${b.median ?? ''}" data-colour="${QUEUE[q]}" data-text="${esc(text)}" title="${esc(text)}" class="anim-in relative flex h-9 min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${QUEUE[q]};background:${QUEUE[q]}${f == null ? '26' : '14'}"><span data-fill class="slot-fill pointer-events-none absolute inset-y-0 left-0" style="${boxFill(QUEUE[q], f, over)}"></span><span class="relative inline-flex">${icons(j)}</span><span class="relative min-w-0 truncate" style="text-shadow:0 0 3px #020617,0 0 1px #020617">${esc(text)}</span></div>`;
   });
-  return boxes.join('') || '<span class="col-span-2 text-[11px] text-slate-600">no slot</span>';
+  return boxes.concat(outs.map(outsideBox)).join('') || '<span class="col-span-2 text-[11px] text-slate-600">no slot</span>';
+}
+// ---- the sessions running on the host outside the queues (#66): shown and counted, never stopped from here ----
+const OUTSIDE = '#94a3b8';
+// The free boxes of the sessions queue beside the sessions outside: its slots (tsp -S), but no more than the room the
+// fit rule leaves beside them (resources.py's fits), less the queue's running sessions.
+function freeSlots(capacity, room, running) {
+  const cap = room == null ? (capacity ?? 0) : Math.min(capacity ?? 0, room);
+  return Math.max(0, cap - running);
+}
+function memText(b) {
+  if (b == null) return '';
+  return b >= 2 ** 30 / 10 ? (b / 2 ** 30).toFixed(1) + ' GiB' : Math.round(b / 2 ** 20) + ' MiB';
+}
+// A session outside: running, or suspended, with since when where the server saw it stop.
+function outsideState(o) {
+  if (o.state !== 'suspended') return 'running';
+  return o.suspended_since ? `suspended since ${at(o.suspended_since)}` : 'suspended';
+}
+function outsideTitle(o) {
+  return `${o.label || o.cmd}, outside the queue: ${outsideState(o)}` + (o.rss != null ? `, ${memText(o.rss)}` : '') +
+    (o.terminal ? `, in ${o.terminal}` : '') + '. Not Bosun\'s to stop.';
+}
+// A box of a session outside: taken, dashed, its command; a suspended one dimmed.
+function outsideBox(o) {
+  const full = (state.outside || []).find((x) => x.pid === o.id) || { ...o, cmd: o.label };
+  return `<div data-key="outside/${o.id}" title="${esc(outsideTitle(full))}" class="anim-in flex h-9 min-w-0 items-center gap-1.5 overflow-hidden rounded border border-dashed px-2 text-xs text-slate-300${o.state === 'suspended' ? ' opacity-60' : ''}" style="border-color:${OUTSIDE};background:${OUTSIDE}1a"><span class="inline-flex">${icons(o)}</span><span class="min-w-0 truncate">outside${o.state === 'suspended' ? ', suspended' : ''} · ${esc(o.label)}</span></div>`;
+}
+// The table under Running: each session outside, its command, since when, memory, terminal and state, and its warnings.
+function outsideTable(list) {
+  const rows = list.filter((o) => !filter.q || filter.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => `${o.cmd} ${o.terminal} pid ${o.pid} outside`.toLowerCase().includes(w)))
+    .map((o) => `<tr data-key="outside/${o.pid}" class="anim-in">${[
+      `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${OUTSIDE};color:${OUTSIDE}">outside</span>`,
+      `<span class="text-slate-100">${esc(o.cmd)}</span> <span class="text-xs text-slate-500">pid ${o.pid}</span>`,
+      icons({ icons: o.kind === 'ollama' ? ['ollama'] : ['claude'] }),
+      `<span title="since ${esc(at(o.start))}">${since(o.start)}</span>`,
+      `<span class="tabular-nums">${memText(o.rss)}</span>`, esc(o.terminal),
+      (o.state === 'suspended' ? pill(outsideState(o), 'bg-amber-950 text-amber-300') : pill('running', 'bg-slate-800 text-slate-300')) +
+        (o.warnings && o.warnings.length ? badge({ level: 'warn', text: o.warnings.join('\n') }) : '')].map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`);
+  if (!rows.length) return '';
+  return h3(`Outside the queue (${rows.length})`) + table(['Kind', 'Command', 'Needs', 'Time', 'Memory', 'Terminal', 'State'], rows, '');
 }
 // The fill of a box: the queue's colour, strong (about 56 %), up to how far the job is, over the box's own faint (8 %),
 // so that it is seen at a glance how far the job is; orange and full when over. The text has a shadow to read over
@@ -579,7 +620,7 @@ function tr(key, cells, sub) {
   const sel = key === detailKey ? ' bg-slate-800' : sub ? ' bg-slate-900/50' : '';
   return `<tr data-job="${esc(key)}"${sub ? ` data-parent="${esc(sub)}"` : ''} class="anim-in cursor-pointer hover:bg-slate-800/60${sel}">${cells.map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`;
 }
-const ID = { builds: 'b', sessions: 's', plans: 'p' };
+const ID = { builds: 'b', sessions: 's', plans: 'p', outside: 'pid ' };
 const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>`;
 const pill = (text, cls) => `<span class="rounded px-1.5 py-0.5 text-[11px] ${cls}">${esc(text)}</span>`;
 function outcomePill(j) {
@@ -595,8 +636,9 @@ function progress(j) {
   const f = (now() - j.start) / j.median;
   return `<div class="h-1.5 w-32 overflow-hidden rounded bg-slate-800"><div data-bar="${j.start}" data-median="${j.median}" class="bar-fill h-full rounded" style="${barStyle(f)}"></div></div>`;
 }
-const KIND = { sessions: 'session', plans: 'plan', builds: 'build', held: 'session' };
-const kindTag = (q) => `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${QUEUE[q === 'held' ? 'sessions' : q]};color:${QUEUE[q === 'held' ? 'sessions' : q]}">${KIND[q]}</span>`;
+const KIND = { sessions: 'session', plans: 'plan', builds: 'build', held: 'session', outside: 'outside' };
+const kindTag = (q) => { const c = q === 'outside' ? OUTSIDE : QUEUE[q === 'held' ? 'sessions' : q];
+  return `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${c};color:${c}">${KIND[q]}</span>`; };
 // ---- a session's builds under it: the server nests them (server.py's nest), the page folds them ----
 // A session or planner round is a row, and the builds it started are indented rows under it, in its group whatever
 // their own state; a chevron on its row folds them. A running one's are open, a finished one's folded, until the
@@ -706,7 +748,8 @@ function drawTables() {
   const s = state, byKey = rowsByKey(s);
   const run = arrange('running', byKey);
   morph($('running'), table(['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''],
-    run.rows.map((x) => x.fold ? foldRow(x, 7) : tr(x.key, withStop(runningCells(x), x), x.parent)), empty('Nothing runs.', run.all)));
+    run.rows.map((x) => x.fold ? foldRow(x, 7) : tr(x.key, withStop(runningCells(x), x), x.parent)), empty('Nothing runs in the queues.', run.all)) +
+    outsideTable(s.outside || []));
 
   const que = arrange('queued', byKey), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
   const h = hel.map((j) => tr(`held/${j.issue}`, [
@@ -725,7 +768,7 @@ function drawTables() {
     setText($('count-' + id), n === of ? (n ? `(${n})` : '') : `(${n} of ${of})`);
   }
   const sl = s.slots;
-  morph($('slots'), Object.keys(QUEUE).map((k) => `<span><span style="color:${QUEUE[k]}">●</span> ${k} <span class="tabular-nums">${sl[k].used}/${sl[k].total ?? '?'}</span></span>`).join(''));
+  morph($('slots'), Object.keys(QUEUE).map((k) => `<span><span style="color:${QUEUE[k]}">●</span> ${k} <span class="tabular-nums">${sl[k].used}/${sl[k].total ?? '?'}</span>${sl[k].outside ? ` <span title="Sessions running on the host outside the queues" class="text-slate-500">+${sl[k].outside} outside</span>` : ''}</span>`).join(''));
   $('host').textContent = `${s.host} · ${s.repo}`;
 }
 const empty = (none, total) => total && filtering() ? 'Nothing matches the filter.' : none;
@@ -901,7 +944,9 @@ function useChart(r) {
   else { series = [{ values: pts.map((p) => (p.uses || {})[r.name] ?? null), colour: c, fill: true }]; ymax = 1; keys = [[c, 'jobs holding it (peak)']]; }
   return lineChart({ xs, h: 64, ymax, ref, series }) + legend(keys) + under;
 }
-const holderRow = (h, extra) => tr(h.key, [kindTag(h.queue), name(h), icons(h), extra ?? '']);
+const holderRow = (h, extra) => h.queue === 'outside'
+  ? `<tr data-key="${esc(h.key)}" title="${esc(outsideTitle(h))}" class="anim-in">${[kindTag('outside'), name(h), icons(h), extra ?? ''].map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`
+  : tr(h.key, [kindTag(h.queue), name(h), icons(h), extra ?? '']);
 function resourceBody(r) {
   let facts;
   if (r.kind === 'host') {
@@ -920,11 +965,14 @@ function resourceBody(r) {
   } else if (r.kind === 'slots') {
     facts = [['Slots', `${r.capacity ?? '?'} <span class="text-slate-500">${r.by_hand ? 'set by hand' : 'what fits'}${r.fits != null && r.fits !== r.capacity ? `; ${r.fits} on the watcher's next pass` : ''}</span>`],
       ['A job needs', `${r.need.memory_gb} GiB, ${r.need.cores} core${r.need.cores === 1 ? '' : 's'}`]];
+    if (r.outside && r.outside.length) facts.push(['Outside the queue', `${r.outside.length} session${r.outside.length === 1 ? '' : 's'} run on the host that no queue started; each takes a slot, and holds a session's need of memory and, but a suspended one, of cores. ${r.room != null ? `Room beside them: ${r.room} slot${r.room === 1 ? '' : 's'}.` : ''}`]);
   } else facts = [['Capacity', '1 job at a time']];
   if (r.warning) facts.unshift(['Warning', `${badge(r.warning)} <span class="whitespace-pre-line ${r.warning.level === 'over' ? 'text-red-300' : 'text-yellow-200'}">${esc(r.warning.text)}</span>`]);
-  const needCol = (h) => h.need != null ? `<span class="whitespace-nowrap tabular-nums text-slate-400">${h.need} ${unitOf(r, h.need)}</span>` : '';
+  const needCol = (h) => (h.need != null ? `<span class="whitespace-nowrap tabular-nums text-slate-400">${h.need} ${unitOf(r, h.need)}</span>` : '') +
+    (r.name === 'memory' && h.rss != null ? ` <span class="whitespace-nowrap tabular-nums text-slate-500">· ${memText(h.rss)} in use</span>` : '');
   return dl(facts) +
     h3(`Held by (${r.holders.length})`) + table(['Kind', 'Activity', 'Needs', ''], r.holders.map((h) => holderRow(h, needCol(h))), 'Nothing holds it.') +
+    (r.outside && r.outside.length ? h3(`Outside the queue (${r.outside.length})`) + table(['Kind', 'Activity', 'Needs', ''], r.outside.map((h) => holderRow(h, needCol(h))), '') : '') +
     h3(`Waiting (${r.waiters.length})`) + table(['Kind', 'Activity', 'Needs', ''], r.waiters.map((h) => holderRow(h, needCol(h))), 'Nothing waits for it.') +
     `<div class="mb-1.5 mt-5 flex items-center justify-between"><span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Use over time</span><span class="flex gap-1">${rangeButtons()}</span></div>` + useChart(r);
 }

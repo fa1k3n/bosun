@@ -17,6 +17,12 @@ sys.path.insert(0, WEB)
 CONFIG = tempfile.mkdtemp(prefix='wbq-test-config-')
 os.environ['WBQ_CONFIG'] = CONFIG
 os.environ.pop('WBQ_WEB_TOKEN', None)
+# The process table is a folder of the tests' own, empty but for its btime: no session runs outside the queues, whatever
+# runs on the machine the tests run on. A test of the sessions outside builds a tree of its own (test_outside.py).
+NO_PROC = tempfile.mkdtemp(prefix='wbq-test-proc-')
+with open(os.path.join(NO_PROC, 'stat'), 'w') as _f:
+    _f.write('btime 1796700000\n')
+os.environ['WBQ_PROC'] = NO_PROC
 
 import eta  # noqa: E402
 import server  # noqa: E402
@@ -38,7 +44,9 @@ def fake_tsp(queue, *args):
             return ''
     if args == ('-S',):
         return sample('tsp', f'{queue}-S.txt')
-    raise AssertionError(f'tsp asked {args}: the dashboard asks only -l, -i and -S')
+    if args[0] == '-p':   # a running job's pid: the samples' jobs run as no process of the table
+        return '999999\n'
+    raise AssertionError(f'tsp asked {args}: the dashboard asks only -l, -i, -p and -S')
 
 
 def fake_git(*args):
@@ -57,7 +65,8 @@ class Stub:
 def on_samples():
     """Point the dashboard at the samples. Returns a function that puts it back."""
     saved = {k: getattr(server, k) for k in ('W', 'LOG', 'ISSUES', 'PRS', 'ORG', 'TOKENS', 'SAMPLES', 'tsp', 'git',
-                                             'windows', 'host', 'LIMITS', 'KPI_ISSUES', 'KPI_FOUND', 'KPI_COMMENTS')}
+                                             'windows', 'host', 'LIMITS', 'KPI_ISSUES', 'KPI_FOUND', 'KPI_COMMENTS',
+                                             'PROC', 'tmux_panes', 'OUTSIDE')}
     w = os.path.join(SAMPLES, 'watch')
     server.W = w
     server.LOG = server.Reread(w + '/watch.log', eta.parse_log)
@@ -76,6 +85,9 @@ def on_samples():
     server.windows = lambda: {'issue-11'}
     server.host = lambda: (31 * 2 ** 30, 8)   # the build server's 31 GiB and 8 cores
     server.LIMITS = os.path.join(SAMPLES, 'claude-limits.json')
+    server.PROC = NO_PROC
+    server.tmux_panes = lambda: ''
+    server.OUTSIDE = server.outside.Tracker()
     server._info_cache.clear()
     server._slots.update(t=0)
     server._plan_cache.clear()

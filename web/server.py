@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""wbq web: a live dashboard of the build server, read-only but for its settings of the resources and its Stop.
+"""wbq web: a live dashboard of the build server, read-only but for its settings of the resources, its Stop
+and its drag of a waiting job (#72).
 
 It serves on WBQ_WEB_BIND (127.0.0.1 by default: reached through a forwarded port) and WBQ_WEB_PORT (8642).
 On another address, the host's firewall decides who reaches it: there is no login. The page is read-only, but for
 the settings of the resources and the Stop of a build or a session, which need the token WBQ_WEB_TOKEN of
-~/.config/wbq/web.env; without one set, the settings are shown and cannot be changed, and there is no Stop.
+~/.config/wbq/web.env; without one set, the settings are shown and cannot be changed, and there is no Stop. A waiting
+job's row in Queued is dragged to its place in its queue with the same token; the drop runs `wbq move`.
 It reads what wbq reads: the three task-spooler queues, the watcher's files in /var/tmp/wbq/watch (with what it keeps
 for the charts of quality in kpi/, see kpi.py),
 the reports /var/tmp/wb-<n>-report.md, each build's log (/var/tmp/wbq/logs/b<id>.log, else task-spooler's output file
@@ -15,7 +17,7 @@ the token counts of Claude Code's transcripts (see Tokens below for what it read
 It reads the process table, /proc, for the sessions running on the host outside the queues (outside.py): their command
 lines, states, start times, memory, CPU time and terminals, and tmux list-panes for the windows they run in.
 It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py) and -S, and a
-queue whose socket is not there is not asked at all (tsp would start a server for it). A Stop runs `wbq stop`, which does the stopping. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
+queue whose socket is not there is not asked at all (tsp would start a server for it). A Stop runs `wbq stop`, which does the stopping, and a drop `wbq move`. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
 keeping 7 days, and, from its settings page with the token, ~/.config/wbq/resources; the watcher applies the slots
 with tsp -S on its next pass. Python's standard library only.
 """
@@ -1294,6 +1296,50 @@ def stop_job(auth, queue, ident, addr):
     return (409 if p.returncode == 1 else 400), {'error': out or f'wbq stop ended with {p.returncode}'}
 
 
+# ---- moving a waiting job: the page's drag runs `wbq move`, the same code as the command line ----
+
+MOVE_LOCK = threading.Lock()   # one move at a time: two moves of one queue would interleave their swaps
+
+
+def move_job(auth, queue, ident, where, other, addr):
+    """Move a waiting job just before or after another waiting job of its own queue, with wbq move: (HTTP status,
+    answer). It needs the token, as Stop and the settings do. wbq move takes the jobs by name, so a job with no name, or
+    whose name another waiting job has, is refused here; wbq move writes the move to the watcher's log, with the
+    address it came from."""
+    expected = res.token()
+    if expected is None:
+        return 403, {'error': 'moving needs the token: no WBQ_WEB_TOKEN in ~/.config/wbq/web.env'}
+    given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
+    if not res.token_ok(given, expected):
+        return 401, {'error': 'the token is not right'}
+    i = ID_OF[queue]
+    with MOVE_LOCK:
+        waiting = {q: [j for j in (tsp_jobs(q) or []) if j['state'] == 'queued'] for q in SOCKS}
+        mine = {j['id']: j for j in waiting[queue]}
+        if ident == other:
+            return 409, {'error': f'{i}{ident} cannot go {where} itself'}
+        for n in (ident, other):
+            if n not in mine:
+                return 409, {'error': f'{i}{n} is not waiting in {queue}: only a waiting job moves, among the waiting jobs of its queue'}
+        names = [j['label'] for q in SOCKS for j in waiting[q]]
+        for n in (ident, other):
+            label = mine[n]['label']
+            if not label:
+                return 409, {'error': f'{i}{n} has no name for wbq move to take it by'}
+            if names.count(label) > 1:
+                return 409, {'error': f'{label} names more than one waiting job: move it with wbq move by hand'}
+        a, b = mine[ident]['label'], mine[other]['label']
+        try:
+            r = subprocess.run([WBQ, 'move', a, where, b], env={**os.environ, 'WBQ_MOVE_FROM': f'the page at {addr}'},
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                               errors='replace', timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return 500, {'error': f'wbq move could not run: {e}'}
+    if r.returncode == 0:
+        return 200, {'message': f'{a} moved {where} {b}'}
+    return (409 if r.returncode == 1 else 400), {'error': r.stderr.strip() or f'wbq move ended with {r.returncode}'}
+
+
 # ---- the server ----
 
 class Hub:
@@ -1435,6 +1481,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, b'not found', 'text/plain')
 
     def do_POST(self):
+        m = re.fullmatch(r'/api/move/(builds|sessions|plans)/(\d{1,9})/(before|after)/(\d{1,9})', urlparse(self.path).path)
+        if m:
+            code, obj = move_job(self.headers.get('Authorization'), m.group(1), int(m.group(2)), m.group(3),
+                                 int(m.group(4)), self.client_address[0])
+            return self.json(obj, code)
         m = re.fullmatch(r'/api/stop/(builds|sessions|plans)/(\d{1,9})', urlparse(self.path).path)
         if m:
             code, obj = stop_job(self.headers.get('Authorization'), m.group(1), int(m.group(2)), self.client_address[0])

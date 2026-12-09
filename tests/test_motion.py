@@ -78,11 +78,15 @@ class Text(unittest.TestCase):
         self.assertIn("card('stops'", function(self.js, 'stopsCard'))
 
     def test_a_card_is_moved_by_its_handle_with_the_mouse_or_the_keys(self):
+        # the drag follows the pointer (#72): pointer events, no native drag and drop and its blue line
         h = function(self.js, 'handle')
-        self.assertIn('draggable="true"', h)
+        self.assertNotIn('draggable', h)
         self.assertIn('data-card-handle', h)
-        for text in ("'dragstart'", "'dragover'", "'drop'", "'dragend'", 'e.altKey', "'ArrowUp'", "'ArrowDown'"):
+        self.assertIn('touch-none', h)
+        for text in ("'pointerdown'", "'pointermove'", "'pointerup'", 'e.altKey', "'ArrowUp'", "'ArrowDown'"):
             self.assertTrue(text in self.js, f'app.js has no {text}')
+        self.assertNotIn("'dragstart'", self.js)
+        self.assertNotIn('card-drop', read('index.html'))
 
     def test_the_menu_lists_every_card_with_a_check_and_reset(self):
         html = read('index.html')

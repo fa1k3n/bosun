@@ -9,7 +9,7 @@ the settings of the resources and the Stop of a build or a session, which need t
 job's row in Queued is dragged to its place in its queue with the same token; the drop runs `wbq move`.
 It reads what wbq reads: the three task-spooler queues, the watcher's files in /var/tmp/wbq/watch (with what it keeps
 for the charts of quality in kpi/, see kpi.py),
-the reports /var/tmp/wb-<n>-report.md, each build's log (/var/tmp/wbq/logs/b<id>.log, else task-spooler's output file
+the sessions' reports (/var/tmp/wb-<n>-report.md for issue-<n>, /var/tmp/<label>-report.md for another), each build's log (/var/tmp/wbq/logs/b<id>.log, else task-spooler's output file
 of the job in /var/tmp/wbq, and nothing else: see buildlog.py), a session's window (tmux capture-pane), the plans' refs in the checkout, /etc/watchbill/organisation.yml,
 the token counts of Claude Code's transcripts (see Tokens below for what it reads of them), the plan's usage that
 `wbq statusline` keeps (/var/tmp/wbq/claude-limits.json) and the settings of the resources (~/.config/wbq/resources).
@@ -47,6 +47,7 @@ PORT = int(os.environ.get('WBQ_WEB_PORT', '8642'))
 BIND = os.environ.get('WBQ_WEB_BIND', '127.0.0.1')
 ROOT = os.environ.get('WBQ_ROOT', '/var/tmp/wbq')   # as wbq's
 W = ROOT + '/watch'
+REPORTS = os.environ.get('WBQ_REPORTS', '/var/tmp')   # where the sessions write their reports, as wbq's
 LOGS = ROOT + '/logs'   # each build's own log, b<id>.log, as `wbq run-build` writes it (#59)
 STATE_DIR = os.environ.get('WBQ_WEB_STATE', ROOT + '/web')  # a trial may point it elsewhere
 SOCKS = {q: f'{ROOT}/{q}.sock' for q in ('builds', 'sessions', 'plans')}
@@ -88,6 +89,30 @@ def issue_of(label):
     """The issue a job is for: issue-<n>, plan-<n>, or a build <session>/<label> of one."""
     m = re.match(r'^(?:issue|plan)-(\d+)(?:/|$)', label)
     return int(m.group(1)) if m else None
+
+
+def report_path(label):
+    """A session's report, as the watcher reads it: wb-<n>-report.md for issue-<n>, <label>-report.md for another; None
+    for a label that is no plain name ([A-Za-z0-9._-]+, not starting with a dot), from which no path is built."""
+    if not re.fullmatch(r'[A-Za-z0-9._-]+', label or '') or label.startswith('.') or label == 'home':
+        return None
+    m = re.fullmatch(r'issue-(.*)', label)
+    return f'{REPORTS}/wb-{m.group(1)}-report.md' if m else f'{REPORTS}/{label}-report.md'
+
+
+def report_head(label, lines):
+    """The first lines of a session's report, or None where there is none."""
+    p = report_path(label)
+    if not p:
+        return None
+    try:
+        with open(p, encoding='utf-8', errors='replace') as f:
+            return ''.join(x for x in (next(f, None) for _ in range(lines)) if x)
+    except OSError:
+        return None
+
+
+WAITS_HEAD = 5   # the lines of a report the watcher reads for "waits for the owner", and the hover shows
 
 
 # ---- task-spooler, read whole, within 10 seconds (a reader that stops freezes a queue's server) ----
@@ -842,10 +867,11 @@ SAMPLES = None
 # ---- the state of the page ----
 
 def waits(log):
-    """Time waiting for a person: from "issue-<n>: finished (#<n> waits for the owner)" to the next start of issue-<n>."""
+    """Time waiting for a person: from "issue-<n>: finished (#<n> waits for the owner)", or from its report that waits
+    for the owner, to the next start of issue-<n>."""
     open_, done = {}, []
     for ln in log:
-        m = re.match(r'^issue-(\d+): (finished \(#\d+ waits for the owner\)|started as)', ln['text'])
+        m = re.match(r'^issue-(\d+): (finished \((?:#\d+|report\):) waits for the owner|started as)', ln['text'])
         if not m:
             continue
         n = int(m.group(1))
@@ -854,6 +880,18 @@ def waits(log):
         elif n in open_:
             done.append({'issue': n, 'from': open_.pop(n), 'to': ln['t']})
     return done, [{'issue': n, 'from': t} for n, t in sorted(open_.items())]
+
+
+WAITS_RE = re.compile(r'^\S+: finished \(report\): waits for the owner;')
+
+
+def waits_for_you(job, log):
+    """Where the watcher ended a session on a report that waits for the owner: the report's first lines; else None."""
+    st = job.get('start') or 0
+    for ln in log:
+        if ln['t'] >= st and ln['name'] == job['label'] and re.match(r'^\S+: finished ', ln['text']):
+            return (report_head(job['label'], WAITS_HEAD) or '') if WAITS_RE.match(ln['text']) else None
+    return None
 
 
 def outcome(job, log):
@@ -1015,6 +1053,10 @@ def collect():
     done.sort(key=lambda x: (x.get('end') or 0, x['id']), reverse=True)
     done = done[:HISTORY_ROWS]
     for d in done:
+        if d['queue'] == 'sessions':
+            w = waits_for_you(d, log)
+            if w is not None:
+                d['waits'] = w
         d['failed'] = d['exit'] is not None and d['exit'] != '0'   # the log tells no exit: a session it saw end is done
         pr = pr_of(d['issue']) if d['issue'] and d['queue'] != 'builds' else None
         d['pr'] = {'number': pr['number'], 'state': pr['state'], 'url': pr['url']} if pr else None
@@ -1122,6 +1164,9 @@ def detail(queue, ident):
             job['window'] = j['label']
             job['window_open'] = j['label'] in windows()
             job['outcome'] = outcome({**j, 'start': info.get('start')}, log) if j['state'] == 'finished' else None
+            w = waits_for_you({**j, 'start': info.get('start')}, log) if j['state'] == 'finished' else None
+            if w is not None:
+                job['waits'] = w
             if 'logged' in j:
                 job['source'] = 'log'
             job['builds'] = []
@@ -1156,12 +1201,13 @@ def detail(queue, ident):
                     tl.append({'t': ln['t'], 'text': ln['text']})
         job['timeline'] = tl[-60:]
         job['leftovers'] = leftovers
-        rp = f'/var/tmp/wb-{n}-report.md'
+    if n or queue == 'sessions':
+        rp = f'{REPORTS}/wb-{n}-report.md' if n else report_path(job['label'])
         try:
             with open(rp, encoding='utf-8', errors='replace') as f:
                 head = [next(f, None) for _ in range(40)]
             job['report'] = {'path': rp, 'mtime': os.path.getmtime(rp), 'head': ''.join(x for x in head if x)}
-        except OSError:
+        except (OSError, TypeError):
             job['report'] = None
     return job
 

@@ -133,10 +133,15 @@ no CPU time for an hour (the last two from what the dashboard has seen since it 
 - **A ready pull request that no longer merges with `main`** (GitHub says `CONFLICTING`) queues
   `wbq enqueue <n>` for its issue, once for each head, so the session brings `main` in and has the merge looked at.
   A draft is left to the session working on it.
-- **A finished session** has its window closed, which frees its slot. Finished means its last step is on
-  GitHub after it started: the bot's approval at the pull request's head, its review that requests changes, a comment on
-  the issue starting `[session] waits for the owner`, the pull request merged or closed; or its report
-  `/var/tmp/wb-<n>-report.md` written.
+- **A finished session** has its window closed, which frees its slot. A session of any label is finished when its
+  report is written after it started: `/var/tmp/<label>-report.md` (`vsc-93` writes `/var/tmp/vsc-93-report.md`), and
+  for `issue-<n>` `/var/tmp/wb-<n>-report.md`. A report from before the session started is an earlier run's, and
+  ignored. A report whose first 5 lines say it waits for the owner is logged `<label>: finished (report): waits for
+  the owner`, and the page marks the job "waits for you"; it is ended all the same. An `issue-<n>` session is also
+  finished when its last step is on GitHub after it started: the bot's approval at the pull request's head, its review
+  that requests changes, a comment on the issue starting `[session] waits for the owner`, the pull request merged or
+  closed. A session's label is a plain name, `[A-Za-z0-9._-]+` not starting with a dot: `wbq session` refuses another,
+  and the watcher builds no path from one. Only the sessions queue's own windows are closed, never `home`.
 - **A queued issue that is closed, or no longer assigned to the bot,** leaves the queue before it starts, and
   the bot comments `[dequeued]` with why. A running one is left running, with one line in the log: unassign the
   bot before you take an issue over by hand.
@@ -228,7 +233,8 @@ so it asks no network.
 
 In the middle, three groups by when, each holding every kind of activity (session, planner round, build), each row
 tagged with its kind: **Running** (time against the median of its label, orange past it, and the ETA), **Queued**
-(queued and held), and **History** (finished). The history holds the newest `WBQ_KEEP` (50) finished jobs of each queue,
+(queued and held), and **History** (finished; a session ended on a report that waits for the owner is marked
+**waits for you**, with the report's first lines on hover). The history holds the newest `WBQ_KEEP` (50) finished jobs of each queue,
 as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
 and no build); the page says how far back each goes, and shows the newest 300. A heading folds its group open or shut,
 with its count; the page keeps the choice in the browser.

@@ -44,7 +44,7 @@
 #                                     runs wb accept); -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
 # wbq statusline                      a status line command for Claude Code: it keeps the plan's usage that Claude Code gives
 #                                     it (the 5-hour and 7-day windows), for the dashboard; the sessions wbq starts use it
-# wbq web                             the dashboard: a live, read-only page of the queues, the load and memory, the tokens
+# wbq web                             the dashboard: a live page of the queues, the load and memory, the tokens,
 #                                     each job's detail, the resources and their settings, on http://127.0.0.1:8642/
 #                                     (WBQ_WEB_PORT); in the foreground. The service wbq-web.service runs it
 #

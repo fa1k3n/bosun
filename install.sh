@@ -2,6 +2,7 @@
 # Install wbq for this user: the command, its completion, the brief, the watcher's timer and the dashboard.
 # The timer and the dashboard's service are installed but not started; start them with:
 #   systemctl --user enable --now wbq-watch.timer wbq-web.service
+# A dashboard that runs is restarted, so it serves what was just installed.
 set -eu
 cd "$(dirname "$0")"
 v=$(git describe --tags --always --dirty 2>/dev/null || echo unknown)
@@ -16,4 +17,7 @@ install -D -m 0644 wbq-watch.timer "$HOME/.config/systemd/user/wbq-watch.timer"
 for f in server.py eta.py resources.py index.html app.js app.css; do install -D -m 0644 "web/$f" "$HOME/.local/share/wbq/web/$f"; done
 install -D -m 0644 wbq-web.service "$HOME/.config/systemd/user/wbq-web.service"
 systemctl --user daemon-reload
+if systemctl --user -q is-active wbq-web.service; then
+  systemctl --user restart wbq-web.service && echo "restarted wbq-web"
+fi
 echo "installed wbq $v; try: wbq watch -n"

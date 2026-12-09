@@ -634,9 +634,33 @@ function arrange(group, byKey) {
     if (!self && !ks.length) continue;
     const forced = !self, open = forced || (e.key in nestChoice ? nestChoice[e.key] : e.open);
     out.push({ ...top, key: e.key, kids: kids.length, open, forced });
-    if (open) for (const c of ks) out.push({ ...c, key: `${c.j.queue}/${c.j.id}`, parent: e.key });
+    if (!open) continue;
+    // under a running session, its earlier builds fold into one line (#59); not while a filter picks rows
+    const live = group === 'running' && top.where === 'running' && top.j.queue !== 'builds' && !filtering();
+    for (const c of live ? foldEarlier(ks, earlierOpen.has(e.key)) : ks) {
+      out.push(c.fold ? { ...c, key: `fold/${e.key}`, parent: e.key } : { ...c, key: `${c.j.queue}/${c.j.id}`, parent: e.key });
+    }
   }
   return { rows: out, hits, all };
+}
+// A session's many short builds read as something restarting (#59's last comment). Under a running session, its
+// finished builds but the newest fold into one line, "6 earlier builds, all ok" or "6 earlier builds, 2 failed", below
+// the builds that run or wait (or, where none does, the newest finished one); a click on the line unfolds them. A failed
+// build stays in sight, folded or not. Fewer than two earlier builds are not folded. kids are newest first, each with where, its own group (history: finished).
+function failedOf(j) { return j.exit != null && j.exit !== '0'; }
+function foldEarlier(kids, unfolded) {
+  const done = kids.filter((c) => c.where === 'history'), head = kids.filter((c) => c.where !== 'history');
+  if (!head.length && done.length) head.push(done.shift());
+  if (done.length < 2) return kids;
+  const failed = done.filter((c) => failedOf(c.j));
+  return [...head, { fold: true, n: done.length, failed: failed.length, open: unfolded }, ...(unfolded ? done : failed)];
+}
+const earlierOpen = new Set();   // the running sessions whose earlier builds are unfolded, on this page
+function foldRow(x, cols) {
+  const text = `${x.n} earlier builds, ${x.failed ? x.failed + ' failed' : 'all ok'}`;
+  const chev = `<span class="turn inline-flex" style="transform:rotate(${x.open ? 0 : -90}deg)">${CHEVRON}</span>`;
+  return `<tr data-key="${esc(x.key)}" class="bg-slate-900/50"><td class="${TD}"></td><td class="${TD}" colspan="${cols - 1}"><span class="pl-5 text-slate-600" aria-hidden="true">└ </span>` +
+    `<button type="button" data-earlier="${esc(x.parent)}" aria-expanded="${x.open}" title="${x.open ? 'Fold' : 'Show'} the ${x.n} earlier builds" class="inline-flex items-center gap-1 rounded px-1 text-xs text-slate-400 hover:bg-slate-700 hover:text-slate-200">${chev}${esc(text)}</button></td></tr>`;
 }
 const CHEVRON = '<svg viewBox="0 0 16 16" class="h-3 w-3 transition-transform" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
 // The activity's cell: a session's chevron and how many builds it has, a build indented under its session.
@@ -682,13 +706,13 @@ function drawTables() {
   const s = state, byKey = rowsByKey(s);
   const run = arrange('running', byKey);
   morph($('running'), table(['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''],
-    run.rows.map((x) => tr(x.key, runningCells(x), x.parent)), empty('Nothing runs.', run.all)));
+    run.rows.map((x) => x.fold ? foldRow(x, 7) : tr(x.key, withStop(runningCells(x), x), x.parent)), empty('Nothing runs.', run.all)));
 
   const que = arrange('queued', byKey), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
   const h = hel.map((j) => tr(`held/${j.issue}`, [
     kindTag('held'), `<span class="inline-block w-4"></span><span class="text-slate-100">${esc(j.label)}</span>`, icons({ icons: ['claude'] }),
     pill('held', 'bg-slate-800 text-slate-400') + ' after ' + j.blockers.map((b) => '#' + b).join(', '), j.start ? `~${at(j.start)} → ~${at(j.end)}` : '']));
-  morph($('queued'), table(['Kind', 'Activity', 'Needs', 'Waits', 'ETA'], que.rows.map((x) => tr(x.key, queuedCells(x), x.parent)).concat(h),
+  morph($('queued'), table(['Kind', 'Activity', 'Needs', 'Waits', 'ETA', ''], que.rows.map((x) => tr(x.key, queuedCells(x).concat(stopButton(x.key, x.j.queue, x.where)), x.parent)).concat(h),
     empty('Nothing waits.', que.all + s.held.length)));
 
   const his = arrange('history', byKey);
@@ -705,6 +729,69 @@ function drawTables() {
   $('host').textContent = `${s.host} · ${s.repo}`;
 }
 const empty = (none, total) => total && filtering() ? 'Nothing matches the filter.' : none;
+// The last cell of a row, with its Stop where it has one.
+function withStop(cells, x) {
+  const b = stopButton(x.key, x.j.queue, x.where);
+  return b ? cells.slice(0, -1).concat(`<span class="flex items-center justify-end gap-2">${cells[cells.length - 1]}${b}</span>`) : cells;
+}
+
+// ---- stopping a build or a session (#62): only where the server has a token set; the server runs wbq stop ----
+// A planner round has no Stop: it is stopped through wb stop (fa1k3n/watchbill#534). A confirm dialog says what is lost;
+// the token is asked there once, as the settings ask it, and kept in this browser.
+function stopButton(key, queue, where) {
+  if (!(state && state.stop) || !['builds', 'sessions'].includes(queue) || !['running', 'queued'].includes(where)) return '';
+  return `<button type="button" data-stop="${esc(key)}" data-where="${where}" title="Stop it" class="rounded border border-rose-900 px-1.5 text-[11px] leading-5 text-rose-300 hover:bg-rose-950">Stop</button>`;
+}
+function stopText(j, where) {
+  const what = `${ID[j.queue]}${j.id} ${j.label}`;
+  if (where === 'queued') {
+    const n = j.queue === 'sessions' && /^issue-\d+$/.test(j.label) ? j.label.slice(6) : null;
+    return `${what} is taken out of the queue.` + (n ? ` The bot is unassigned from #${n}, so the watcher does not queue it again, and says so on the issue.` : '');
+  }
+  const ran = j.start ? ` has run ${dur(now() - j.start)}` : ' is running';
+  if (j.queue === 'builds') return `${what}${ran}; it stops at once, and what it has not finished is lost. Its log is kept.`;
+  return `${what}${ran}; what it has not committed is lost. /exit is sent to its window, and it is stopped hard if it has not ended within a minute.`;
+}
+let stopping = null;   // the job of the open dialog: key, job, where, and the answer once there is one
+function openStop(key, where) {
+  const row = state && rowsByKey(state).get(key);
+  const j = row ? row.j : lastDetail && `${lastDetail.queue}/${lastDetail.id}` === key ? lastDetail : null;
+  if (!j) return;
+  stopping = { key, j, where, note: '', done: false, busy: false };
+  renderStop();
+  $('stop-dialog').showModal();
+}
+function renderStop() {
+  const s = stopping, dlg = $('stop-dialog');
+  if (!s) return;
+  const token = storedToken() || s.done ? '' : `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="stop-token" type="password" autocomplete="off" placeholder="WBQ_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>`;
+  dlg.innerHTML = `<h2 class="text-base font-semibold text-slate-100">Stop ${esc(ID[s.j.queue] + s.j.id)} ${esc(s.j.label)}?</h2>
+    <p class="mt-2 text-slate-300">${esc(stopText(s.j, s.where))}</p>${token}
+    <p id="stop-note" class="mt-3 min-h-[1rem] text-[11px] ${s.done ? 'text-slate-300' : 'text-rose-300'}">${esc(s.note)}</p>
+    <div class="mt-3 flex justify-end gap-2">${s.done
+    ? '<button type="button" id="stop-cancel" class="rounded px-3 py-1 text-slate-300 hover:bg-slate-800">Close</button>'
+    : `<button type="button" id="stop-cancel" class="rounded px-3 py-1 text-slate-300 hover:bg-slate-800">Cancel</button><button type="button" id="stop-go" ${s.busy ? 'disabled' : ''} class="rounded bg-rose-700 px-3 py-1 text-slate-100 hover:bg-rose-600 disabled:opacity-60">${s.busy ? 'Stopping…' : 'Stop it'}</button>`}</div>`;
+}
+async function doStop() {
+  const s = stopping;
+  const t = $('stop-token') ? $('stop-token').value.trim() : storedToken();
+  if (!t) { s.note = 'The token is needed to stop a job.'; renderStop(); return; }
+  s.busy = true; s.note = ''; renderStop();
+  try {
+    const r = await fetch('/api/stop/' + s.key, { method: 'POST', headers: { Authorization: 'Bearer ' + t } });
+    const a = await r.json();
+    if (r.ok) {
+      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
+      s.done = true; s.note = a.message || 'Stopped.';
+    } else {
+      if (r.status === 401) forgetToken();
+      s.note = 'Not stopped: ' + (a.error || r.status);
+    }
+  } catch (e) { s.note = 'Not stopped: the server did not answer.'; }
+  s.busy = false;
+  if (stopping === s) renderStop();
+}
+function closeStop() { stopping = null; if ($('stop-dialog').open) $('stop-dialog').close(); }
 // What the history holds, and how far back it goes.
 function historyNote(f) {
   if (!f) return '';
@@ -928,9 +1015,12 @@ function dl(rows) {
     `<dt class="text-slate-500">${esc(k)}</dt><dd class="min-w-0 break-words text-slate-200">${v}</dd>`).join('')}</dl>`;
 }
 const h3 = (t) => `<h3 class="mb-1.5 mt-5 text-xs font-semibold uppercase tracking-wider text-slate-500">${esc(t)}</h3>`;
+let lastDetail = null;   // the job in the pane, for its Stop
 function renderDetail(d) {
+  lastDetail = d && !d.error ? d : null;
   if (!d || d.error) { morph($('pane'), closeBar('') + `<p class="text-slate-500">This job is no longer in its queue.</p>`); syncLog(null); return; }
-  let html = closeBar(`${icons(d)} <span class="text-base font-semibold text-slate-100">${esc(d.label)}</span> <span class="text-slate-500">${esc(d.queue)} ${d.queue === 'held' ? '' : (ID[d.queue] || '') + d.id}</span>`);
+  const stop = stopButton(`${d.queue}/${d.id}`, d.queue, d.state === 'queued' ? 'queued' : ['running', 'stalled'].includes(d.state) ? 'running' : '');
+  let html = closeBar(`${icons(d)} <span class="text-base font-semibold text-slate-100">${esc(d.label)}</span> <span class="text-slate-500">${esc(d.queue)} ${d.queue === 'held' ? '' : (ID[d.queue] || '') + d.id}</span>${stop ? ' <span class="ml-2 inline-block align-middle">' + stop + '</span>' : ''}`);
   const len = d.end && d.start ? d.end - d.start : d.start ? now() - d.start : null;
   html += dl([
     ['State', esc(d.state) + (d.source === 'log' ? ' <span class="text-xs text-slate-500">(from the watcher\'s log: the queue no longer keeps this job)</span>' : '')],
@@ -1267,6 +1357,13 @@ window.addEventListener('hashchange', fromHash);
 document.addEventListener('click', (e) => {
   if (!e.target.closest('#cards-menu')) $('cards-menu').open = false;
   if (e.target.closest('#cards-reset')) { setLayout(layoutOf(null)); return; }
+  const sb = e.target.closest('[data-stop]');
+  if (sb) { openStop(sb.dataset.stop, sb.dataset.where); return; }
+  if (e.target.closest('#stop-go')) { doStop(); return; }
+  if (e.target.closest('#stop-cancel')) { closeStop(); return; }
+  if (e.target.closest('#stop-dialog')) return;
+  const eb = e.target.closest('[data-earlier]');
+  if (eb) { const k = eb.dataset.earlier; if (earlierOpen.has(k)) earlierOpen.delete(k); else earlierOpen.add(k); renderTables(); return; }
   const v = e.target.closest('[data-view]');
   if (v) { e.preventDefault(); setHash(v.dataset.view, paneKey()); return; }
   if (e.target.closest('#settings-save')) { e.preventDefault(); saveSettings(); return; }
@@ -1326,6 +1423,7 @@ function slide(el, open) {
 showFolds();
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  if ($('stop-dialog').open) { stopping = null; return; }   // the dialog closes itself
   if ($('cards-menu').open) { $('cards-menu').open = false; return; }
   if (paneKey() && !e.target.closest('input')) closePane();
 });

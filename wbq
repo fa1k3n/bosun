@@ -16,6 +16,13 @@
 #                                     a build's log, /var/tmp/wbq/logs/b<id>.log; -f follows it, as tail -f
 #                                     (for a session or a plan, -f watches its window read-only)
 # wbq attach [-r] <name>              go into a session's tmux window (Ctrl-b d to leave it); -r only watches
+# wbq stop <b|s|p><id>                stop a build or a session, running or queued, as the page's Stop button does:
+#                                     a running build at once (tsp -k; its log is kept and says it was stopped); a
+#                                     running session cleanly, /exit sent to its window, and hard (tsp -k, its window
+#                                     killed) only if it has not ended within a minute; a queued job taken out of the
+#                                     queue (tsp -r), and a queued issue's session also unassigned from the bot, which
+#                                     comments [dequeued]. A planner round is refused: wb stop ends it. Each stop is a
+#                                     line in the watcher's log
 # wbq clear                           forget the finished jobs of the three queues
 # wbq move <name> [before|after <name>]
 #                                     a waiting job to the front of its queue, or just before or after another;
@@ -76,6 +83,22 @@ jobs() {
   printf '%s\n' "$l" | awk 'NR > 1 && $1 ~ /^[0-9]+$/ && $2 ~ /^(queued|running|finished|skipped|allocating)$/'
 }
 info() { TS_SOCKET=$1 timeout 10 tsp -i "$2" 2>/dev/null; }  # $1 socket, $2 job
+# A job's label and command, as tsp -l prints them: the label is the [...] that opens the command column, right after
+# the times column (a finished job has its output, exit and times before it; a running or queued one only its output).
+# A command may hold [ ... ] of its own ([ "$i" = 30 ]), so the label is never looked for further on; a job queued with
+# no label has none. $1 the job's state, $2 its line after the id and the state.
+command_of() {
+  case $1 in finished) n=3 ;; *) n=1 ;; esac
+  printf '%s\n' "$2" | awk -v n="$n" '{ for (i = 0; i < n; i++) sub(/^[ \t]*[^ \t]+/, ""); sub(/^[ \t]*/, ""); print }'
+}
+label_of() { command_of "$1" "$2" | awk '/^\[/ && (k = index($0, "]")) > 0 { print substr($0, 2, k - 2) }'; }
+# Job $2 of the queue $1: its state and label in $job_state and $job_label; false where the queue does not hold it.
+find_job() {
+  job_state=""; job_label=""; l=$(jobs "$1") || return 1
+  l=$(printf '%s\n' "$l" | awk -v i="$2" '$1 == i { print; exit }'); [ -n "$l" ] || return 1
+  job_state=$(printf '%s\n' "$l" | awk '{ print $2 }')
+  job_label=$(label_of "$job_state" "$(printf '%s\n' "$l" | sed 's/^[0-9]*[ \t]*[a-z]*//')")
+}
 init() { [ -S "$B" ] || q "$B" -S 2; [ -S "$S" ] || q "$S" -S 2; [ -S "$P" ] || q "$P" -S 1; }
 sock_of() { case $1 in builds) echo "$B" ;; sessions) echo "$S" ;; plans) echo "$P" ;; esac; }
 word_of() { case $1 in "$B") echo builds ;; "$S") echo sessions ;; "$P") echo plans ;; esac; }
@@ -84,8 +107,8 @@ init
 # One line a job: queue, id, state, exit, label, time running or waited; the command with -v.
 list() { # $1 socket, $2 queue word, $3 verbose
   jobs "$1" | while read -r id state rest; do
-    label=$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p')
-    cmd=$(printf '%s\n' "$rest" | sed 's/^[^[]*\[[^]]*\]//; s|^[^ ]*/wbq run-build ||')
+    label=$(label_of "$state" "$rest")
+    cmd=$(command_of "$state" "$rest" | sed 's/^\[[^]]*\]//; s|^[^ ]*/wbq run-build ||')
     case $state in
       finished) e=$(printf '%s\n' "$rest" | awk '{print $2}'); t=$(printf '%s\n' "$rest" | awk '{split($3,a,"/"); print int(a[1])}');
                 [ "$e" = 0 ] && st="done" || st="failed($e)" ;;
@@ -133,7 +156,7 @@ show() {
 
 # The waiting jobs of a queue, in their order, as "id label".
 waiting() { jobs "$1" | awk '$2 == "queued"' | while read -r id _ rest; do
-  printf '%s %s\n' "$id" "$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p')"; done; }
+  printf '%s %s\n' "$id" "$(label_of queued "$rest")"; done; }
 # Move a waiting job up or down one place at a time with tsp's swap, so the jobs between keep their order.
 move() { # $1 name, $2 the other name, or empty for the front, $3 before or after
   for sock in "$B" "$S" "$P"; do waiting "$sock" | awk -v n="$1" '$2 == n' | grep -q . && break; sock=""; done
@@ -172,7 +195,7 @@ eta() {
     grep -E '^[^ ]+ [^ ]+: (started as s[0-9]+|finished)' "$W/watch.log" 2>/dev/null | sed 's/^/H /'
     jobs "$S" | while read -r id state rest; do
       case $state in running|queued) ;; *) continue ;; esac
-      label=$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p'); t=0
+      label=$(label_of "$state" "$rest"); t=0
       [ "$state" = running ] && t=$(info "$S" "$id" | sed -n 's/^Time running: \([0-9]*\).*/\1/p')
       echo "J $state $label ${t:-0}"
     done
@@ -230,6 +253,71 @@ prune_logs() {
     case $i in ''|*[!0-9]*) continue ;; esac
     printf '%s\n' "$all" | awk -v i="$i" '$1 == i { f = 1 } END { exit !f }' || rm -f "$f"
   done
+}
+
+# wbq stop: a build or a session, running or queued; the page's Stop button runs this too, with WBQ_STOP_FROM saying
+# from which address. A planner round is wb's to stop. Each stop is a line in the watcher's log: the job, where it came
+# from, and the time.
+stop() {
+  dry=0; j=${1:-}; id=${j#?}; usage='wbq stop <b|s|p><id>'
+  case $j in [bsp]*) ;; *) id="" ;; esac
+  case $id in ''|*[!0-9]*) echo "$usage" >&2; return 2 ;; esac
+  case $j in b*) sock=$B ;; s*) sock=$S ;; *) sock=$P ;; esac
+  find_job "$sock" "$id" || { echo "wbq stop: no job $j" >&2; return 1; }
+  case $j in p*)
+    echo "wbq stop: $j ${job_label:-plan-<n>} is a planner round of wb: it is stopped through wb stop (fa1k3n/watchbill#534), which records the round as cancelled and takes its work back. Until then, end it by hand: wbq attach ${job_label:-plan-<n>}, then /exit." >&2
+    return 1 ;;
+  esac
+  case $job_state in running|queued) ;; *) echo "wbq stop: $j ${job_label:-} is $job_state, not running or queued" >&2; return 1 ;; esac
+  who="by the owner, from ${WBQ_STOP_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
+  name=${job_label:-$j}
+  if [ "$job_state" = queued ]; then
+    q "$sock" -r "$id" > /dev/null || { echo "wbq stop: $j $name could not be taken out of the queue (has it just started?)" >&2; return 1; }
+    log "$name: $j stopped $who: taken out of the queue"
+    echo "stopped $j $name: taken out of the queue"
+    n=${job_label#issue-}
+    case $j:$n in s*:''|s*:*[!0-9]*|b*) return 0 ;; esac
+    # A queued issue's session: the bot is unassigned, so that the watcher does not queue it again, and says so.
+    gh issue edit "$n" -R "$R" --remove-assignee "$BOT" > /dev/null && echo "unassigned $BOT from #$n" ||
+      echo "wbq stop: $BOT could not be unassigned from #$n; the watcher may queue it again" >&2
+    bot issue comment "$n" -R "$R" --body "[dequeued] issue-$n was taken out of the queue on $(hostname -s), session s$id: stopped by the owner." > /dev/null ||
+      echo "wbq stop: the bot could not comment on #$n" >&2
+    return 0
+  fi
+  if [ "$sock" = "$B" ]; then
+    q "$B" -k "$id" || return 1
+    f=$ROOT/logs/b$id.log
+    [ -f "$f" ] && printf 'wbq: stopped %s at %s (wbq stop)\n' "$who" "$(date -Is)" >> "$f"
+    log "$name: $j stopped $who: tsp -k; its log is kept"
+    echo "stopped $j $name; its log is kept: wbq out $j"
+    return 0
+  fi
+  # A running session ends cleanly: what it is doing is interrupted (Escape), and /exit is sent to its window. Claude
+  # Code ends, the window's shell is left, and the window is closed, which ends the job. Where it has not ended within
+  # WBQ_STOP_WAIT seconds (60), it is stopped hard: tsp -k of its job, then its window killed.
+  limit=${WBQ_STOP_WAIT:-60}; win="watchbill:$job_label"
+  if [ -z "$job_label" ]; then   # no label, no window of its own to end it in: tmux would take the session's current one
+    q "$S" -k "$id" || return 1; log "$j: stopped $who: it has no label, so no window; tsp -k"
+    echo "stopped $j: it has no window; tsp -k"; return 0
+  fi
+  log "$name: $j stopped $who: /exit sent to its window"
+  tmux send-keys -t "$win" Escape 2>/dev/null; sleep 1
+  tmux send-keys -t "$win" -l /exit 2>/dev/null; tmux send-keys -t "$win" Enter 2>/dev/null
+  echo "sent /exit to $j $name; it is stopped hard if it has not ended within $limit seconds"
+  t=0
+  while :; do
+    c=$(tmux display-message -p -t "$win" '#{pane_current_command}' 2>/dev/null) || {
+      log "$name: $j ended after /exit"; echo "$j $name ended"; return 0; }
+    case $c in bash|sh|dash|zsh|fish)
+      tmux kill-window -t "$win" 2>/dev/null
+      log "$name: $j ended after /exit; closed its window"; echo "$j $name ended; closed its window"; return 0 ;;
+    esac
+    [ "$t" -ge "$limit" ] && break
+    sleep 2; t=$((t + 2))
+  done
+  q "$S" -k "$id"; tmux kill-window -t "$win" 2>/dev/null
+  log "$name: $j had not ended $limit seconds after /exit; stopped hard (tsp -k, its window killed)"
+  echo "$j $name had not ended within $limit seconds; stopped hard"
 }
 
 # wbq plan: the job and the plan of an issue where they are not there, then a planner round in the plans queue.
@@ -354,7 +442,7 @@ watch() {
   # A queued issue that is closed, or no longer assigned to the bot, leaves the queue before it starts.
   # A running one is left running: wbq never stops a session; it says so once in the log.
   jobs "$S" | while read -r id state rest; do
-    name=$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p'); n=${name#issue-}
+    name=$(label_of "$state" "$rest"); n=${name#issue-}
     [ "$n" != "$name" ] || continue
     case $state in queued|running) ;; *) continue ;; esac
     info=$(gh issue view "$n" -R "$R" --json state,assignees -q '"\(.state) \([.assignees[].login]|join(","))"') || continue
@@ -396,7 +484,7 @@ watch() {
   # A finished session frees its slot; a stuck one is marked stalled.
   jobs "$S" | while read -r id state rest; do
     [ "$state" = running ] || continue
-    name=$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p'); n=${name#issue-}
+    name=$(label_of "$state" "$rest"); n=${name#issue-}
     st=$(epoch "$(info "$S" "$id" | sed -n 's/^Start time: //p')")
     if [ "$n" != "$name" ] && [ ! -e "$W/started-$id" ]; then
       log "$name: started as s$id; said [started] on #$n"
@@ -423,7 +511,7 @@ watch() {
   fi
   jobs "$P" | while read -r id state rest; do
     [ "$state" = running ] || continue
-    name=$(printf '%s\n' "$rest" | sed -n 's/.*\[\([^]]*\)\].*/\1/p'); n=${name#plan-}; p=$(printf '%s\n' "$rest" | awk '{ print $NF }')
+    name=$(label_of "$state" "$rest"); n=${name#plan-}; p=$(printf '%s\n' "$rest" | awk '{ print $NF }')
     [ -e "$W/$name-p$id.planned" ] && continue
     git -C "$CHECKOUT" for-each-ref "refs/watchbill/plans/$p" | grep -q . || continue
     st=$(epoch "$(info "$P" "$id" | sed -n 's/^Start time: //p')")
@@ -512,21 +600,22 @@ case "${1:-show}" in
              fi
              if [ $follow = 1 ]; then exec tail -n 30 -F "$f"; else tail -n 30 "$f"; fi ;;
          s*|p*) [ "${j%"$id"}" = s ] && sock=$S || sock=$P
-             n=$(jobs "$sock" | awk -v i="$id" '$1 == i' | sed -n 's/.*\[\([^]]*\)\].*/\1/p')
-             [ -n "$n" ] || { echo "wbq out: no job $j" >&2; exit 1; }
+             find_job "$sock" "$id" && [ -n "$job_label" ] || { echo "wbq out: no job $j" >&2; exit 1; }
+             n=$job_label
              if [ $follow = 1 ]; then exec tmux attach -r -t "watchbill:$n"
              else tmux capture-pane -p -t "watchbill:$n" | grep -v '^[[:space:]]*$' | tail -n 30; fi ;;
          *) echo "wbq out: b<id>, s<id> or p<id>" >&2; exit 2 ;;
        esac ;;
   attach) shift; ro=""; [ "${1:-}" = -r ] && { ro=-r; shift; }
           exec tmux attach $ro -t "watchbill:${1:?wbq attach [-r] <name>}" ;;
+  stop) shift; stop "$@" ;;
   clear) q "$B" -C; q "$S" -C; q "$P" -C; prune_logs ;;
   move) shift; usage='wbq move <name> [before|after <name>]'
         case $# in 1) move "$1" "" before ;;
           3) case $2 in before|after) move "$1" "$3" "$2" ;; *) echo "$usage" >&2; exit 2 ;; esac ;;
           *) echo "$usage" >&2; exit 2 ;; esac ;;
   watch) shift; dry=0; [ "${1:-}" = -n ] && dry=1; watch ;;
-  web) exec python3 "$WEB/server.py" ;;
+  web) WBQ_BIN=$0; export WBQ_BIN; exec python3 "$WEB/server.py" ;;   # the page's Stop runs wbq stop
   statusline) exec python3 "$WEB/resources.py" statusline "$ROOT/claude-limits.json" ;;
   show) [ $# -gt 0 ] && shift; show "$@" ;;
   -f) shift; while :; do out=$(show "$@"); clear; date '+%H:%M:%S'; printf '%s\n' "$out"; sleep 5; done ;;

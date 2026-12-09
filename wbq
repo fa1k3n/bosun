@@ -242,7 +242,7 @@ bot() { GH_TOKEN=$(gh auth token --user "$BOT") gh "$@"; }
 log() { if [ "$dry" = 1 ]; then echo "would: $*"; else echo "$(date -Is) $*" >> "$W/watch.log"; fi; }
 epoch() { date -d "$1" +%s 2>/dev/null || echo 0; }
 active() { jobs "${2:-$S}" | awk -v n="[$1]" '($2 == "running" || $2 == "queued") && index($0, n)' | grep -q .; }
-pr_of() { awk -v n="$1" -F '\t' 'index($2, "issue-" n "-") == 1 { print; exit }' "$W/prs.tsv"; }
+pr_of() { awk -v n="$1" -F '\t' 'index($2, "issue-" n "-") == 1 { print; exit }' "$PRS"; }
 after() { # $1 jq list of times, from gh api; true when the last is after $2 (epoch)
   t=$(gh api "$1" -q "$2" 2>/dev/null | tail -n 1); [ -n "$t" ] && [ "$(epoch "$t")" -gt "$3" ]; }
 finished() { # $1 issue, $2 session start (epoch): its last step is on GitHub, or its report is written
@@ -272,10 +272,17 @@ watch() {
   done
   # The issues' labels and assignees, for the ETA of wbq, which asks no network itself.
   gh issue list -R "$R" --state all --limit 1000 --json number,state,assignees,labels \
-    -q ".[]|\"\(.number) \(.state) \(any(.assignees[]; .login == \"$BOT\")) \([.labels[].name]|join(\" \"))\"" > "$W/issues.new" &&
-    if [ "$dry" = 1 ]; then rm -f "$W/issues.new"; else mv "$W/issues.new" "$W/issues"; fi
-  gh pr list -R "$R" --state all --limit 200 --json number,headRefName,headRefOid,state,mergedAt,closedAt \
-    -q '.[]|[.number, .headRefName, .headRefOid, .state, (.mergedAt // ""), (.closedAt // "")]|@tsv' > "$W/prs.tsv" || return 1
+    -q ".[]|\"\(.number) \(.state) \(any(.assignees[]; .login == \"$BOT\")) \([.labels[].name]|join(\" \"))\"" > "$W/issues.new" ||
+    rm -f "$W/issues.new"
+  if [ -f "$W/issues.new" ] && [ "$dry" != 1 ]; then mv "$W/issues.new" "$W/issues"; else rm -f "$W/issues.new"; fi
+  # The pull requests, into a file of their own first: a failed call keeps the last list, and with -n the list is
+  # read from outside $W, so a dry pass changes nothing there.
+  if [ "$dry" = 1 ]; then PRS=$(mktemp "${TMPDIR:-/tmp}/wbq-prs.XXXXXX"); else PRS=$(mktemp "$W/prs.tsv.XXXXXX"); fi
+  if ! gh pr list -R "$R" --state all --limit 200 --json number,headRefName,headRefOid,state,mergedAt,closedAt \
+    -q '.[]|[.number, .headRefName, .headRefOid, .state, (.mergedAt // ""), (.closedAt // "")]|@tsv' > "$PRS"; then
+    rm -f "$PRS"; return 1
+  fi
+  if [ "$dry" = 1 ]; then trap 'rm -f "$PRS"' EXIT; else mv "$PRS" "$W/prs.tsv"; PRS=$W/prs.tsv; fi
   # The figures of the dashboard's charts of quality (#45), kept in $W/kpi: the issues' milestones and titles, the
   # defects' "Found in" of the project (asked at most every 15 minutes), and the marks of the comments that stop a piece.
   # web/kpi.py has what it reads and keeps; a failure there is said on standard error and stops nothing.
@@ -415,7 +422,7 @@ watch() {
       log "#$n: PR #$pr merged; $f is left over, to remove by hand"
     done
     [ "$dry" = 1 ] || echo "$n" >> "$W/cleaned"
-  done < "$W/prs.tsv"
+  done < "$PRS"
 }
 
 case "${1:-show}" in

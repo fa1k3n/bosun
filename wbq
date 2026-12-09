@@ -29,7 +29,7 @@
 # wbq clear                           forget the finished jobs of the three queues
 # wbq move <name> [before|after <name>]
 #                                     a waiting job to the front of its queue, or just before or after another;
-#                                     the jobs between keep their order
+#                                     the jobs between keep their order; each move is a line in the watcher's log
 # wbq build <label> <command...>      queue a heavy build; prints its id. A build queued from inside a
 #                                     session is labelled <session>/<label>, so `wbq <session>` shows both.
 #                                     A build's declared memory (builds_memory_gb) is its cap: it runs in a
@@ -105,6 +105,7 @@ find_job() {
 init() { [ -S "$B" ] || q "$B" -S 2; [ -S "$S" ] || q "$S" -S 2; [ -S "$P" ] || q "$P" -S 1; }
 sock_of() { case $1 in builds) echo "$B" ;; sessions) echo "$S" ;; plans) echo "$P" ;; esac; }
 word_of() { case $1 in "$B") echo builds ;; "$S") echo sessions ;; "$P") echo plans ;; esac; }
+id_of() { case $1 in "$B") echo b ;; "$S") echo s ;; "$P") echo p ;; esac; }
 init
 
 # One line a job: queue, id, state, exit, label, time running or waited; the command with -v.
@@ -165,8 +166,11 @@ show() {
 # The waiting jobs of a queue, in their order, as "id label".
 waiting() { jobs "$1" | awk '$2 == "queued"' | while read -r id _ rest; do
   printf '%s %s\n' "$id" "$(label_of queued "$rest")"; done; }
-# Move a waiting job up or down one place at a time with tsp's swap, so the jobs between keep their order.
+# Move a waiting job up or down one place at a time with tsp's swap, so the jobs between keep their order. The page's
+# drag runs this too, with WBQ_MOVE_FROM saying from which address. Each move is a line in the watcher's log: the job,
+# where to, where it came from, and the time; a job already where it is asked to go is not moved, and nothing is logged.
 move() { # $1 name, $2 the other name, or empty for the front, $3 before or after
+  dry=0; swaps=0
   for sock in "$B" "$S" "$P"; do waiting "$sock" | awk -v n="$1" '$2 == n' | grep -q . && break; sock=""; done
   [ -n "$sock" ] || { echo "wbq move: no waiting job $1" >&2; return 1; }
   [ "${2:-}" != "$1" ] || { echo "wbq move: a job cannot go $3 itself" >&2; return 1; }
@@ -185,8 +189,19 @@ move() { # $1 name, $2 the other name, or empty for the front, $3 before or afte
     [ "$me" -gt "$to" ] && other=$((me - 1)) || other=$((me + 1))
     a=$(printf '%s\n' "$order" | sed -n "${me}p" | cut -d' ' -f1)
     b=$(printf '%s\n' "$order" | sed -n "${other}p" | cut -d' ' -f1)
-    q "$sock" -U "$b-$a" || return 1
+    q "$sock" -U "$b-$a" || { [ $swaps = 0 ] || log "$1: moved $swaps places, then tsp -U failed"; return 1; }
+    swaps=$((swaps + 1))
   done
+  if [ $swaps -gt 0 ]; then
+    who="by the owner, from ${WBQ_MOVE_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
+    me=$(waiting "$sock" | awk -v n="$1" '$2 == n { print $1; exit }')
+    if [ -n "${2:-}" ]; then
+      them=$(waiting "$sock" | awk -v n="$2" '$2 == n { print $1; exit }')
+      log "$1: $(id_of "$sock")$me moved $3 $2 $(id_of "$sock")$them in $(word_of "$sock"), $who"
+    else
+      log "$1: $(id_of "$sock")$me moved to the front of $(word_of "$sock"), $who"
+    fi
+  fi
   show "$(word_of "$sock")" queued
 }
 

@@ -186,10 +186,10 @@ sudo firewall-cmd --permanent --add-port=8642/tcp && sudo firewall-cmd --reload
 ```
 
 There is no login: whoever the firewall lets in sees the issues' titles, the token figures and the heads of the reports.
-The page changes no job but by its Stop. Its settings of the resources change `~/.config/wbq/resources` and nothing
+The page changes no job but by its Stop and its drag of a waiting job. Its settings of the resources change `~/.config/wbq/resources` and nothing
 else, and only with the token `WBQ_WEB_TOKEN` of `~/.config/wbq/web.env` (asked once, kept in the browser, compared in
 constant time); without a token set, the settings are shown and cannot be changed. A Stop needs the same token, and
-without one set there is no Stop button. The page speaks plain HTTP: on the LAN, the token
+without one set there is no Stop button; so does a move, and without one set no row has a grip. The page speaks plain HTTP: on the LAN, the token
 crosses it in the clear.
 
 On the left, small charts with their current values: the **resources** (memory and cores held by the needs the jobs
@@ -250,6 +250,14 @@ its pane; a planner round has none. A dialog says what is lost ("s55 issue-660 h
 lost") and asks the token once, as the settings do. The page runs `wbq stop` (see above), and the watcher's log has the
 address it came from.
 
+**Moving a waiting job** (#72). Where a token is set, each waiting job in Queued has a grip: drag it up or down among
+the waiting jobs of its own queue, or focus the grip and press Alt+↑ or Alt+↓. A running job, a build under a session
+and a job with no name (or a name another waiting job has: `wbq move` takes jobs by name) have none. The drop runs `wbq
+move <name> before|after <name>`, with the token (asked once, as Stop asks it), and the watcher's log has a line for
+each move: the job, where to, the address it came from and when. `wbq move` from the command line logs its moves too.
+The page shows the new order at once and holds it until the queue shows it (at most 30 seconds); a refused move puts
+the row back and says why above the group. The ETAs follow on the next push.
+
 **The left column is the person's own** (#56). Each card has a handle on its heading: drag it to move the card, or
 focus it and press Alt+↑ or Alt+↓. The menu "Cards" at the top of the column lists every card with a check to show or
 hide it, and "Reset" shows them all in the default order. The order and what is hidden are kept in the browser
@@ -258,7 +266,9 @@ hide it, and "Reset" shows them all in the default order. The order and what is 
 **Motion** (#56). A live update patches the page rather than drawing it anew, keeping each row, card and slot box by
 its key, so the page can move: a row that comes, goes or changes group glides (FLIP); a slot box's fill moves smoothly,
 and a box fades in; the right pane slides; a group and a session's builds fold with a short animation, the chevron
-turning; a figure that changes eases to its new value; a new warning badge pulses once; the charts draw in and ease
+turning; a dragged card or job lifts and follows the pointer, a faint outline of it opens the gap where it would land,
+the others slide aside, and it settles into the gap on the drop (Alt+↑ and Alt+↓ glide the same way; under reduced
+motion the gap and the outline show, with no sliding); a figure that changes eases to its new value; a new warning badge pulses once; the charts draw in and ease
 between updates. All of it takes 150–300 ms, takes no click, and none of it plays where the browser asks for reduced
 motion (`prefers-reduced-motion`).
 

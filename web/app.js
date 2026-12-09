@@ -301,64 +301,190 @@ function renderCardMenu() {
 const GRIP = '<svg viewBox="0 0 16 16" class="h-3.5 w-3.5" aria-hidden="true" fill="currentColor"><circle cx="6" cy="4" r="1.2"/><circle cx="10" cy="4" r="1.2"/><circle cx="6" cy="8" r="1.2"/><circle cx="10" cy="8" r="1.2"/><circle cx="6" cy="12" r="1.2"/><circle cx="10" cy="12" r="1.2"/></svg>';
 // A card's handle: dragged, it moves the card; focused, Alt+↑ and Alt+↓ move it.
 function handle(id) {
-  return `<button type="button" draggable="true" data-card-handle="${id}" title="Drag to move the card; or Alt+↑, Alt+↓" aria-label="Move the card ${esc(cardTitle(id))}: drag it, or Alt+Up and Alt+Down"
-    class="-ml-1 mr-1 shrink-0 cursor-grab rounded p-0.5 text-slate-600 hover:bg-slate-800 hover:text-slate-300 focus:outline-none focus-visible:text-slate-300 focus-visible:ring-1 focus-visible:ring-sky-500 active:cursor-grabbing">${GRIP}</button>`;
+  return `<button type="button" data-card-handle="${id}" title="Drag to move the card; or Alt+↑, Alt+↓" aria-label="Move the card ${esc(cardTitle(id))}: drag it, or Alt+Up and Alt+Down"
+    class="-ml-1 mr-1 shrink-0 cursor-grab touch-none rounded p-0.5 text-slate-600 hover:bg-slate-800 hover:text-slate-300 focus:outline-none focus-visible:text-slate-300 focus-visible:ring-1 focus-visible:ring-sky-500 active:cursor-grabbing">${GRIP}</button>`;
 }
-let dragId = null, dropBefore;   // the card dragged, and the card it would go before (null: last)
-const cardAttrs = (id) => `data-card="${id}" class="card-in rounded-lg border border-slate-800 bg-slate-900 p-3${dragId === id ? ' opacity-40' : ''}"`;
+const cardAttrs = (id) => `data-card="${id}" class="card-in rounded-lg border border-slate-800 bg-slate-900 p-3"`;
 const shownIds = () => [...$('cards').querySelectorAll(':scope > [data-card]')].map((e) => e.dataset.card);
 function moveCard(id, before) {
   if (!layout.order.includes(id)) return;
   setLayout({ order: placeBefore(layout.order, id, before), hidden: layout.hidden });
 }
-document.addEventListener('dragstart', (e) => {
-  const h = e.target.closest && e.target.closest('[data-card-handle]');
-  if (!h) return;
-  dragId = h.dataset.cardHandle;
-  dropBefore = undefined;
-  e.dataTransfer.effectAllowed = 'move';
-  e.dataTransfer.setData('text/plain', dragId);
-  const c = h.closest('[data-card]');
-  if (c) { const r = c.getBoundingClientRect(), hr = h.getBoundingClientRect(); e.dataTransfer.setDragImage(c, hr.left - r.left + 8, hr.top - r.top + 8); }
-  requestAnimationFrame(() => { if (state && dragId) renderCharts(); });   // the card dragged dims in its place
+
+// ---- the drag of a card (#56) or of a waiting job in Queued (#72) ----
+// The item lifts and follows the pointer; the item itself stays in the list as the gap where it would land, a faint
+// outline of it (.drag-gap), and the others slide aside (flip) as the gap moves; on the drop the lifted copy settles
+// into the gap. Alt+↑ and Alt+↓ on a focused grip glide it one place. Under reduced motion the gap and the outline show,
+// with no sliding. While a list is dragged, the live updates leave it as it is (held), and patch it after the drop.
+// A job is moved by the server (wbq move); until the queue shows the order the drop made, the page holds that order.
+let drag = null;      // the drag: list ('cards' or 'rows'), queue, el (the gap), lift, where it began, the order then
+let press = null;     // a press on a grip, a drag once the pointer has moved
+let pending = null;   // the order of a queue a drop made, held until the queue shows it: { queue, order, until }
+const held = (list) => !!drag && drag.list === list;
+// Where a drop lands: the index, among the others, of the first whose middle is below the pointer.
+function landing(mids, y) {
+  let i = 0;
+  while (i < mids.length && mids[i] < y) i++;
+  return i;
+}
+// The move of id when it lands at index at among the others of order: before the next of them, or after the last;
+// null where it was.
+function dropOf(order, id, at) {
+  const i = order.indexOf(id), others = order.filter((x) => x !== id);
+  if (i < 0 || at === i || !others.length) return null;
+  return at < others.length ? { where: 'before', other: others[at] } : { where: 'after', other: others[others.length - 1] };
+}
+// The move of Alt+↑ (up) or Alt+↓: one place, before the one above or after the one below; null at an end.
+function stepOf(order, id, up) {
+  const i = order.indexOf(id), j = i + (up ? -1 : 1);
+  if (i < 0 || j < 0 || j >= order.length) return null;
+  return { where: up ? 'before' : 'after', other: order[j] };
+}
+// The keys of a list, with those that order names put in its order in the places they hold; the others stay.
+function heldOrder(keys, order) {
+  const want = order.filter((k) => keys.includes(k)), mine = new Set(want);
+  let n = 0;
+  return keys.map((k) => mine.has(k) ? want[n++] : k);
+}
+// The order after a move.
+function afterMove(order, id, mv) {
+  const out = order.filter((x) => x !== id);
+  out.splice(out.indexOf(mv.other) + (mv.where === 'after' ? 1 : 0), 0, id);
+  return out;
+}
+// The items a drag moves among, in the page's order: the cards shown, or the waiting jobs with a grip of one queue.
+function dragItems(list, queue) {
+  if (list === 'cards') return [...$('cards').querySelectorAll(':scope > [data-card]')];
+  return [...$('queued').querySelectorAll('tr[data-job]')].filter((r) => r.dataset.job.startsWith(queue + '/') && r.querySelector('[data-row-grip]'));
+}
+const itemId = (e) => e.dataset.card ?? e.dataset.job;
+const boxOf = (d) => d.list === 'cards' ? $('cards') : d.el.closest('table');
+// The top of an element where the layout has it, not where an animation shows it: offsetTop leaves transforms out.
+function layoutTop(e, box) {
+  return box.getBoundingClientRect().top + e.offsetTop - (e.offsetParent === box ? 0 : box.offsetTop);
+}
+// The lifted copy: fixed where the item is, raised (input.css, .drag-up), taking no click.
+function liftOf(el, r) {
+  const c = el.cloneNode(true);
+  for (const a of ['data-card', 'data-job', 'data-key']) c.removeAttribute(a);
+  let inner = c;
+  if (el.tagName === 'TR') {   // a row needs a table, and its cells their widths
+    [...c.cells].forEach((td, i) => { td.style.width = el.cells[i].getBoundingClientRect().width + 'px'; });
+    inner = document.createElement('table');
+    inner.style.cssText = `width:${r.width}px;border-collapse:collapse;table-layout:fixed`;
+    inner.createTBody().append(c);
+  }
+  const w = document.createElement('div'), skin = document.createElement('div');
+  w.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;pointer-events:none;z-index:50`;
+  skin.className = `drag-lift${el.tagName === 'TR' ? ' drag-row' : ''}`;
+  skin.append(inner);
+  w.append(skin);
+  document.body.append(w);
+  c.getAnimations({ subtree: true }).forEach((a) => a.finish());   // no entry plays again
+  skin.getBoundingClientRect();
+  skin.classList.add('drag-up');
+  return w;
+}
+function startDrag(p) {
+  const g = p.g, list = g.dataset.cardHandle ? 'cards' : 'rows';
+  const el = g.closest(list === 'cards' ? '[data-card]' : 'tr[data-job]');
+  if (!el) return;
+  const queue = list === 'rows' ? el.dataset.job.split('/')[0] : null;
+  el.getAnimations().forEach((a) => a.finish());
+  const r = el.getBoundingClientRect();
+  drag = { list, queue, el, pointer: p.id, y0: p.y, y: p.y, top0: r.top, lift: liftOf(el, r), start: dragItems(list, queue).map(itemId) };
+  el.classList.add('drag-gap');
+  drag.raf = requestAnimationFrame(scrollStep);
+}
+// The copy follows the pointer, and the gap moves to where a drop would land; the others slide aside.
+function follow(y) {
+  const d = drag;
+  d.y = y;
+  d.lift.style.transform = `translate(0px,${y - d.y0}px)`;
+  const items = dragItems(d.list, d.queue), others = items.filter((x) => x !== d.el), box = boxOf(d);
+  const at = landing(others.map((o) => layoutTop(o, box) + o.offsetHeight / 2), y);
+  if (at === items.indexOf(d.el)) return;
+  placeGap(d, at < others.length ? others[at] : others[others.length - 1].nextSibling);
+}
+function placeGap(d, ref) {
+  flip(d.list === 'cards' ? $('cards') : d.el.parentNode, [d.list === 'cards' ? 'data-card' : 'data-job'], () => d.el.parentNode.insertBefore(d.el, ref));
+}
+// Near the top or the bottom of its column, the list scrolls under the pointer.
+function scrollStep() {
+  const d = drag;
+  if (!d || d.settling) return;
+  const s = d.list === 'cards' ? $('charts') : $('main'), r = s.getBoundingClientRect(), edge = 40;
+  const v = d.y < r.top + edge ? -(r.top + edge - d.y) / 3 : d.y > r.bottom - edge ? (d.y - r.bottom + edge) / 3 : 0;
+  if (v) { const was = s.scrollTop; s.scrollTop += v; if (s.scrollTop !== was) follow(d.y); }
+  d.raf = requestAnimationFrame(scrollStep);
+}
+// The drop (or, cancelled, the way back): the copy settles into the gap, and then the move is made.
+function endDrag(drop) {
+  const d = drag, id = itemId(d.el);
+  d.settling = true;
+  cancelAnimationFrame(d.raf);
+  if (!drop) {   // back where it began
+    const i = d.start.indexOf(id), items = dragItems(d.list, d.queue), find = (k) => items.find((x) => itemId(x) === k);
+    const next = find(d.start[i + 1]), prev = find(d.start[i - 1]);
+    if (next || prev) placeGap(d, next || prev.nextSibling);
+  }
+  const mv = drop ? dropOf(d.start, id, dragItems(d.list, d.queue).indexOf(d.el)) : null;
+  const order = dragItems(d.list, d.queue).map(itemId);
+  const dy = layoutTop(d.el, boxOf(d)) - d.top0;
+  d.lift.firstChild.classList.remove('drag-up');
+  const a = anim(d.lift, [{ transform: d.lift.style.transform }, { transform: `translate(0px,${dy}px)` }], 200);
+  const done = () => {
+    d.lift.remove();
+    d.el.classList.remove('drag-gap');
+    drag = null;
+    if (d.list === 'cards') {
+      if (mv) moveCard(id, mv.where === 'before' ? mv.other : (shownIds()[shownIds().indexOf(mv.other) + 1] ?? null));
+      else if (state) renderCharts();
+    } else if (mv) rowMove(id, mv, order);
+    else if (state) renderTables();
+  };
+  if (a) a.onfinish = done; else done();
+}
+document.addEventListener('pointerdown', (e) => {
+  const g = e.button === 0 && e.target.closest && e.target.closest('[data-card-handle],[data-row-grip]');
+  if (!g || drag) return;
+  e.preventDefault();   // no text is selected; the grip takes the focus, for the keys
+  g.focus({ preventScroll: true });
+  press = { g, id: e.pointerId, x: e.clientX, y: e.clientY };
+  g.setPointerCapture(e.pointerId);
 });
-$('charts').addEventListener('dragover', (e) => {
-  if (!dragId) return;
-  e.preventDefault();
-  e.dataTransfer.dropEffect = 'move';
-  // the place: before the first card (but the one dragged) whose middle is below the pointer; a line marks it
-  const cs = [...$('cards').querySelectorAll(':scope > [data-card]')].filter((c) => c.dataset.card !== dragId);
-  const next = cs.find((c) => { const r = c.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
-  dropBefore = next ? next.dataset.card : null;
-  const box = $('cards').getBoundingClientRect();
-  const y = next ? next.getBoundingClientRect().top - 7 : cs.length ? cs.at(-1).getBoundingClientRect().bottom + 5 : box.top;
-  const line = $('card-drop');
-  line.style.cssText = `left:${box.left}px;width:${box.width}px;top:${y}px`;
-  line.hidden = false;
+document.addEventListener('pointermove', (e) => {
+  if (!press || e.pointerId !== press.id) return;
+  if (!drag && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4) startDrag(press);
+  if (drag && !drag.settling) follow(e.clientY);
 });
-$('charts').addEventListener('drop', (e) => {
-  if (!dragId) return;
-  e.preventDefault();
-  const id = dragId;
-  dragId = null;
-  $('card-drop').hidden = true;
-  if (dropBefore !== undefined) moveCard(id, dropBefore); else if (state) renderCharts();
+document.addEventListener('pointerup', (e) => {
+  if (!press || e.pointerId !== press.id) return;
+  press = null;
+  if (drag && !drag.settling) endDrag(true);
 });
-document.addEventListener('dragend', () => {
-  if (!dragId) return;   // dropped: done
-  dragId = null;
-  $('card-drop').hidden = true;
-  if (state) renderCharts();
+document.addEventListener('pointercancel', (e) => {
+  if (!press || e.pointerId !== press.id) return;
+  press = null;
+  if (drag && !drag.settling) endDrag(false);
 });
 document.addEventListener('keydown', (e) => {
-  const h = e.target.closest && e.target.closest('[data-card-handle]');
-  if (!h || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+  const g = e.target.closest && e.target.closest('[data-card-handle],[data-row-grip]');
+  if (!g || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
   e.preventDefault();
-  const id = h.dataset.cardHandle, vis = shownIds(), i = vis.indexOf(id), j = i + (e.key === 'ArrowUp' ? -1 : 1);
-  if (i < 0 || j < 0 || j >= vis.length) return;
-  moveCard(id, e.key === 'ArrowUp' ? vis[j] : (vis[j + 1] ?? null));
-  const back = document.querySelector(`[data-card-handle="${id}"]`);   // a node moved in the page loses the focus
-  if (back) back.focus();
+  if (drag) return;
+  const up = e.key === 'ArrowUp';
+  if (g.dataset.cardHandle) {
+    const id = g.dataset.cardHandle, vis = shownIds(), mv = stepOf(vis, id, up);
+    if (!mv) return;
+    moveCard(id, up ? mv.other : (vis[vis.indexOf(mv.other) + 1] ?? null));
+  } else {
+    const key = g.dataset.rowGrip, order = dragItems('rows', key.split('/')[0]).map(itemId), mv = stepOf(order, key, up);
+    if (!mv) return;
+    rowMove(key, mv, afterMove(order, key, mv));
+  }
+  const back = document.querySelector(g.dataset.cardHandle ? `[data-card-handle="${g.dataset.cardHandle}"]` : `[data-row-grip="${g.dataset.rowGrip}"]`);
+  if (back) back.focus();   // a node moved in the page loses the focus
 });
 document.addEventListener('change', (e) => {
   const c = e.target.closest('[data-card-show]');
@@ -416,6 +542,7 @@ function renderCharts() {
   cards.stops = stopsCard(c.quality);
   $('charts-host').textContent = state.host;
   const shown = layout.order.filter((id) => !layout.hidden.has(id) && cards[id]);
+  if (held('cards')) return;   // a card is dragged: the column is patched after the drop
   flip($('cards'), ['data-card', 'data-job'], () => {
     morph($('cards'), shown.map((id) => cards[id]).join('') ||
       '<p data-key="none" class="anim-in px-1 text-[11px] text-slate-500">Every card is hidden: the menu above shows them again.</p>');
@@ -733,7 +860,7 @@ function runningCells(x) {
     j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : '')]);
 }
 function queuedCells(x) {
-  const j = x.j, head = [kindTag(j.queue), activity(x), icons(j)];
+  const j = x.j, head = [`<span class="inline-flex items-center whitespace-nowrap">${rowGrip(x)}${kindTag(j.queue)}</span>`, activity(x), icons(j)];
   if (x.where === 'running') return head.concat([`running ${since(j.start)}`, '']);
   if (x.where === 'history') return head.concat([outcomePill(j), '']);
   return head.concat([`waited ${since(j.enqueued)}`, j.eta ? `~${at(j.eta_start)} → ~${at(j.eta)}` : '']);
@@ -759,8 +886,10 @@ function drawTables() {
   const h = hel.map((j) => tr(`held/${j.issue}`, [
     kindTag('held'), `<span class="inline-block w-4"></span><span class="text-slate-100">${esc(j.label)}</span>`, icons({ icons: ['claude'] }),
     pill('held', 'bg-slate-800 text-slate-400') + ' after ' + j.blockers.map((b) => '#' + b).join(', '), j.start ? `~${at(j.start)} → ~${at(j.end)}` : '']));
-  morph($('queued'), table(['Kind', 'Activity', 'Needs', 'Waits', 'ETA', ''], que.rows.map((x) => tr(x.key, queuedCells(x).concat(stopButton(x.key, x.j.queue, x.where)), x.parent)).concat(h),
-    empty('Nothing waits.', que.all + s.held.length)));
+  if (!held('rows')) {   // a job is dragged: Queued is patched after the drop
+    morph($('queued'), table(['Kind', 'Activity', 'Needs', 'Waits', 'ETA', ''], pendingRows(que.rows).map((x) => tr(x.key, queuedCells(x).concat(stopButton(x.key, x.j.queue, x.where)), x.parent)).concat(h),
+      empty('Nothing waits.', que.all + s.held.length)));
+  }
 
   const his = arrange('history', byKey);
   morph($('history-rows'), table(['Kind', 'Activity', 'Needs', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'],
@@ -774,6 +903,71 @@ function drawTables() {
   const sl = s.slots;
   morph($('slots'), Object.keys(QUEUE).map((k) => `<span><span style="color:${QUEUE[k]}">●</span> ${k} <span class="tabular-nums">${sl[k].used}/${sl[k].total ?? '?'}</span>${sl[k].outside ? ` <span title="Sessions running on the host outside the queues" class="text-slate-500">+${sl[k].outside} outside</span>` : ''}</span>`).join(''));
   $('host').textContent = `${s.host} · ${s.repo}`;
+}
+// The rows of Queued in the order a drop made, until the queue shows it (or 30 seconds have passed).
+function pendingRows(rows) {
+  if (!pending) return rows;
+  const keys = rows.map((x) => x.key), now_ = keys.filter((k) => pending.order.includes(k));
+  if (now() > pending.until || now_.join() === pending.order.filter((k) => keys.includes(k)).join()) { pending = null; return rows; }
+  const by = new Map(rows.map((x) => [x.key, x]));
+  return heldOrder(keys, pending.order).map((k) => by.get(k));
+}
+
+// ---- moving a waiting job (#72): only where the server has a token set; the server runs wbq move ----
+// A grip on each waiting job of Queued that is not under a session; the drag or the keys (above) move it among the
+// waiting jobs of its queue. A row without a grip keeps its place for one, so that the kinds line up.
+function rowGrip(x) {
+  if (!(state && state.stop) || x.where !== 'queued') return '';
+  if (x.parent || x.kids || !x.j.label) return '<span class="-ml-1 mr-1 inline-block w-4.5 align-middle"></span>';
+  return `<button type="button" data-row-grip="${esc(x.key)}" title="Drag to move it in its queue; or Alt+↑, Alt+↓" aria-label="Move ${esc(x.j.label)} in its queue: drag it, or Alt+Up and Alt+Down"
+    class="-ml-1 mr-1 inline-flex shrink-0 cursor-grab touch-none rounded p-0.5 align-middle text-slate-600 hover:bg-slate-700 hover:text-slate-300 focus:outline-none focus-visible:text-slate-300 focus-visible:ring-1 focus-visible:ring-sky-500 active:cursor-grabbing">${GRIP}</button>`;
+}
+// A move of a job: its queue shows the new order at once, and the server is asked; a refusal puts the order back.
+function rowMove(key, mv, order) {
+  pending = { queue: key.split('/')[0], order, until: now() + 30 };
+  if (state) renderTables();
+  const t = storedToken();
+  if (t) sendMove(key, mv, t); else askMove(key, mv);
+}
+async function sendMove(key, mv, t) {
+  try {
+    const r = await fetch('/api/move/' + key + '/' + mv.where + '/' + mv.other.split('/')[1], { method: 'POST', headers: { Authorization: 'Bearer ' + t } });
+    const a = await r.json();
+    if (r.ok) { try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ } return; }
+    if (r.status === 401) forgetToken();
+    moveFailed('Not moved: ' + (a.error || r.status));
+  } catch (e) { moveFailed('Not moved: the server did not answer.'); }
+}
+let noteTimer = 0;
+function moveFailed(text) {
+  pending = null;
+  if (state) renderTables();
+  const n = $('move-note');
+  n.textContent = text;
+  n.hidden = false;
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => { n.hidden = true; }, 10000);
+}
+// No token kept in this browser: it is asked once, as Stop asks it.
+let asking = null;   // the move waiting for the token
+function askMove(key, mv) {
+  asking = { key, mv };
+  const row = state && rowsByKey(state).get(key), what = row ? `${ID[row.j.queue]}${row.j.id} ${row.j.label}` : key;
+  const dlg = $('stop-dialog');
+  dlg.innerHTML = `<h2 class="text-base font-semibold text-slate-100">Move ${esc(what)}?</h2>
+    <p class="mt-2 text-slate-300">Moving a job needs the token; it is asked once, and kept in this browser.</p>
+    <label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="move-token" type="password" autocomplete="off" placeholder="WBQ_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>
+    <div class="mt-3 flex justify-end gap-2"><button type="button" id="move-cancel" class="rounded px-3 py-1 text-slate-300 hover:bg-slate-800">Cancel</button><button type="button" id="move-go" class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Move it</button></div>`;
+  dlg.showModal();
+}
+$('stop-dialog').addEventListener('close', () => { if (asking) { asking = null; pending = null; if (state) renderTables(); } });
+function answerMove(go) {
+  const a = asking, t = $('move-token') ? $('move-token').value.trim() : '';
+  if (go && !t) return;
+  asking = null;
+  $('stop-dialog').close();
+  if (go) sendMove(a.key, a.mv, t);
+  else { pending = null; if (state) renderTables(); }
 }
 const empty = (none, total) => total && filtering() ? 'Nothing matches the filter.' : none;
 // The last cell of a row, with its Stop where it has one.
@@ -1416,7 +1610,10 @@ document.addEventListener('click', (e) => {
   if (sb) { openStop(sb.dataset.stop, sb.dataset.where); return; }
   if (e.target.closest('#stop-go')) { doStop(); return; }
   if (e.target.closest('#stop-cancel')) { closeStop(); return; }
+  if (e.target.closest('#move-go')) { answerMove(true); return; }
+  if (e.target.closest('#move-cancel')) { answerMove(false); return; }
   if (e.target.closest('#stop-dialog')) return;
+  if (e.target.closest('[data-row-grip],[data-card-handle]')) return;   // a grip moves; it opens nothing
   const eb = e.target.closest('[data-earlier]');
   if (eb) { const k = eb.dataset.earlier; if (earlierOpen.has(k)) earlierOpen.delete(k); else earlierOpen.add(k); renderTables(); return; }
   const v = e.target.closest('[data-view]');
@@ -1478,6 +1675,7 @@ function slide(el, open) {
 showFolds();
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  if (drag && !drag.settling) { press = null; endDrag(false); return; }   // the drag is cancelled: it goes back
   if ($('stop-dialog').open) { stopping = null; return; }   // the dialog closes itself
   if ($('cards-menu').open) { $('cards-menu').open = false; return; }
   if (paneKey() && !e.target.closest('input')) closePane();

@@ -1,0 +1,80 @@
+"""What the tests share: the samples, a fixed "now", and the dashboard's module read with its inputs on the samples.
+Every time is UTC, so that the times printed are the same on any machine."""
+import os
+import sys
+import time
+
+os.environ['TZ'] = 'UTC'
+time.tzset()
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WEB = os.path.join(REPO, 'web')
+SAMPLES = os.path.join(REPO, 'tests', 'samples')
+NOW = 1796810400   # Wed 9 Dec 2026 10:00:00 UTC
+sys.path.insert(0, WEB)
+
+import eta  # noqa: E402
+import server  # noqa: E402
+
+
+def sample(*path):
+    with open(os.path.join(SAMPLES, *path), encoding='utf-8') as f:
+        return f.read()
+
+
+def fake_tsp(queue, *args):
+    """task-spooler as the samples have it: -l, -i <id> and -S of each queue."""
+    if args == ('-l',):
+        return sample('tsp', f'{queue}-l.txt')
+    if args[0] == '-i':
+        try:
+            return sample('tsp', f'{queue}-i-{args[1]}.txt')
+        except OSError:
+            return ''
+    if args == ('-S',):
+        return sample('tsp', f'{queue}-S.txt')
+    raise AssertionError(f'tsp asked {args}: the dashboard asks only -l, -i and -S')
+
+
+def fake_git(*args):
+    if args[0] == 'rev-parse':
+        return '5555555555555555555555555555555555555555\n'
+    if args[0] == 'log':
+        return sample('plan-log.txt')
+    return ''
+
+
+class Stub:
+    def series(self, hours):
+        return {'hours': hours, 'step': 30, 'points': [], 'last': None}
+
+
+def on_samples():
+    """Point the dashboard at the samples. Returns a function that puts it back."""
+    saved = {k: getattr(server, k) for k in ('W', 'LOG', 'ISSUES', 'PRS', 'ORG', 'TOKENS', 'SAMPLES', 'tsp', 'git',
+                                             'windows')}
+    w = os.path.join(SAMPLES, 'watch')
+    server.W = w
+    server.LOG = server.Reread(w + '/watch.log', eta.parse_log)
+    server.ISSUES = server.Reread(w + '/issues', eta.parse_issues)
+    server.PRS = server.Reread(w + '/prs.tsv', server.parse_prs)
+    server.ORG = os.path.join(SAMPLES, 'organisation.yml')
+    server.ORG_CACHE.update(sig='read again')
+    server.TOKENS = server.Tokens(os.path.join(SAMPLES, 'transcripts'))
+    server.TOKENS.scan()
+    server.SAMPLES = Stub()
+    server.tsp = fake_tsp
+    server.git = fake_git
+    server.windows = lambda: {'issue-11'}
+    server._info_cache.clear()
+    server._slots.update(t=0)
+    server._plan_cache.clear()
+
+    def back():
+        for k, v in saved.items():
+            setattr(server, k, v)
+        server._info_cache.clear()
+        server._slots.update(t=0)
+        server._plan_cache.clear()
+        server.ORG_CACHE.update(sig='read again')
+    return back

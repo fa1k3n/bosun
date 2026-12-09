@@ -25,9 +25,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import eta  # noqa: E402  the ETA's rule, kept in one place, beside this file; wbq runs it too
+
 PORT = int(os.environ.get('WBQ_WEB_PORT', '8642'))
 BIND = os.environ.get('WBQ_WEB_BIND', '127.0.0.1')
-ROOT = '/var/tmp/wbq'
+ROOT = os.environ.get('WBQ_ROOT', '/var/tmp/wbq')   # as wbq's
 W = ROOT + '/watch'
 STATE_DIR = os.environ.get('WBQ_WEB_STATE', ROOT + '/web')  # a trial may point it elsewhere
 SOCKS = {q: f'{ROOT}/{q}.sock' for q in ('builds', 'sessions', 'plans')}
@@ -53,11 +56,7 @@ def day_of(t):
     return datetime.fromtimestamp(t).date().isoformat()
 
 
-def iso_epoch(s):
-    try:
-        return datetime.fromisoformat(s.replace('Z', '+00:00')).timestamp()
-    except ValueError:
-        return None
+iso_epoch = eta.iso_epoch
 
 
 def issue_of(label):
@@ -82,8 +81,11 @@ def tsp(queue, *args):
 
 def tsp_jobs(queue):
     out = tsp(queue, '-l')
-    if out is None:
-        return None
+    return None if out is None else parse_tsp_list(out, queue)
+
+
+def parse_tsp_list(out, queue):
+    """The jobs of tsp -l: id, state, label and command; a finished one's exit and time run."""
     jobs = []
     for line in out.splitlines()[1:]:
         m = JOB_RE.match(line)
@@ -116,20 +118,24 @@ def tsp_time(s):
         return None
 
 
+def parse_tsp_info(out):
+    """tsp -i of a job: when it was queued, started and ended, and its exit status."""
+    info = {}
+    for line in out.splitlines():
+        k, sep, v = line.partition(': ')
+        if sep and k in ('Command', 'Enqueue time', 'Start time', 'End time', 'Exit status'):
+            info.setdefault(k, v.strip())
+    return {'enqueued': tsp_time(info.get('Enqueue time', '')), 'start': tsp_time(info.get('Start time', '')),
+            'end': tsp_time(info.get('End time', '')), 'exit_status': info.get('Exit status')}
+
+
 def tsp_info(j):
     """tsp -i of a job, kept while the job stays in the same state."""
     key = (j['queue'], j['id'], j['state'], j['label'], j['cmd'])
     with _info_lock:
         if key in _info_cache:
             return _info_cache[key]
-    out = tsp(j['queue'], '-i', str(j['id'])) or ''
-    info = {}
-    for line in out.splitlines():
-        k, sep, v = line.partition(': ')
-        if sep and k in ('Command', 'Enqueue time', 'Start time', 'End time', 'Exit status'):
-            info.setdefault(k, v.strip())
-    res = {'enqueued': tsp_time(info.get('Enqueue time', '')), 'start': tsp_time(info.get('Start time', '')),
-           'end': tsp_time(info.get('End time', '')), 'exit_status': info.get('Exit status')}
+    res = parse_tsp_info(tsp(j['queue'], '-i', str(j['id'])) or '')
     with _info_lock:
         if len(_info_cache) > 2000:
             _info_cache.clear()
@@ -187,27 +193,6 @@ class Reread:
             return self.value
 
 
-def parse_log(text):
-    lines = []
-    for line in text.splitlines():
-        ts, _, rest = line.partition(' ')
-        t = iso_epoch(ts)
-        if t is None:
-            continue
-        name = rest.split(':', 1)[0] if ':' in rest else ''
-        lines.append({'t': t, 'name': name, 'text': rest})
-    return lines
-
-
-def parse_issues(text):
-    issues = {}
-    for line in text.splitlines():
-        f = line.split()
-        if len(f) >= 3:
-            issues[f[0]] = {'state': f[1], 'bot': f[2] == 'true', 'labels': f[3:]}
-    return issues
-
-
 def parse_prs(text):
     prs = []
     for line in text.splitlines():
@@ -218,8 +203,8 @@ def parse_prs(text):
     return prs
 
 
-LOG = Reread(W + '/watch.log', parse_log)
-ISSUES = Reread(W + '/issues', parse_issues)
+LOG = Reread(W + '/watch.log', eta.parse_log)
+ISSUES = Reread(W + '/issues', eta.parse_issues)
 PRS = Reread(W + '/prs.tsv', parse_prs)
 
 
@@ -247,27 +232,7 @@ def blocked():
     return out
 
 
-# ---- the forecast: wbq's eta(), in Python ----
-# This follows eta() in wbq; a change to its rule is made in both. A session runs from its "started as" line to
-# its "finished" line in the watcher's log; one under 5 minutes did no work and is left out. A piece is sized by the
-# first of WBQ_SIZES among its issue's labels, else "other"; a label with under 3 sessions takes the median of all,
-# and with no history at all 2 hours.
-
-def history(log):
-    st, hist = {}, []
-    for ln in log:
-        m = re.match(r'^(\S+): (started as s\d+|finished)(?: \((.*)\))?', ln['text'])
-        if not m:
-            continue
-        name = m.group(1)
-        if m.group(2).startswith('started'):
-            st[name] = ln['t']
-        elif name in st:
-            d = int(ln['t'] - st.pop(name))
-            if d >= 300:
-                hist.append({'name': name, 'start': ln['t'] - d, 'end': ln['t'], 'len': d, 'why': m.group(3)})
-    return hist
-
+# ---- the sessions of the log (the forecast's rule is in eta.py) ----
 
 def logged_sessions(log):
     """Every session the watcher's log saw end: its id (from "started as s<id>"), label, start, end and what ended it.
@@ -283,92 +248,6 @@ def logged_sessions(log):
             t, ident = st.pop(m.group(1))
             out.append({'id': ident, 'label': m.group(1), 'start': t, 'end': ln['t'], 'why': m.group(3)})
     return out
-
-
-def size_of(issues, name):
-    n = name[6:] if name.startswith('issue-') else name
-    labels = issues.get(n, {}).get('labels', [])
-    for s in SIZES:
-        if s in labels:
-            return s
-    return 'other'
-
-
-def median(xs):
-    xs = sorted(xs)
-    n = len(xs)
-    if not n:
-        return None
-    return xs[(n - 1) // 2] if n % 2 else int((xs[n // 2 - 1] + xs[n // 2]) / 2)
-
-
-def medians(hist, issues):
-    by = {'all': []}
-    for h in hist:
-        by.setdefault(size_of(issues, h['name']), []).append(h['len'])
-        by['all'].append(h['len'])
-    return by
-
-
-def med_for(by, group):
-    xs = by.get(group, [])
-    if len(xs) < 3:
-        xs = by['all']
-    return median(xs) if xs else 7200
-
-
-def forecast(now, sessions, nslots, hist, issues, blk):
-    by = medians(hist, issues)
-    free = [now] * max(nslots, 1)
-    end, eta, held = {}, {}, []
-    k = 0
-    for j in sessions:
-        if j['state'] != 'running':
-            continue
-        med = med_for(by, size_of(issues, j['label']))
-        left = med - (now - (j.get('start') or now))
-        e = now + left if left > 0 else now
-        if k < len(free):
-            free[k] = e
-        k += 1
-        end[j['label']] = e
-        eta[j['label']] = {'end': e, 'over': left <= 0, 'median': med}
-    for j in sessions:
-        if j['state'] != 'queued':
-            continue
-        med = med_for(by, size_of(issues, j['label']))
-        i = min(range(len(free)), key=lambda x: free[x])
-        start = free[i]
-        free[i] = end[j['label']] = start + med
-        eta[j['label']] = {'start': start, 'end': free[i], 'median': med}
-    active = {j['label'] for j in sessions if j['state'] in ('running', 'queued')}
-    waiting = {n: b for n, b in blk.items() if f'issue-{n}' not in active
-               and issues.get(str(n), {}).get('state') == 'OPEN' and issues.get(str(n), {}).get('bot')}
-    done = set()
-    while True:   # a blocked piece follows its blockers, the earliest ready first
-        best, bready = None, None
-        for n, b in sorted(waiting.items()):
-            if n in done:
-                continue
-            if all(f'issue-{x}' in end for x in b):
-                ready = max([now] + [end[f'issue-{x}'] for x in b])
-                if best is None or ready < bready:
-                    best, bready = n, ready
-        if best is None:
-            break
-        done.add(best)
-        i = min(range(len(free)), key=lambda x: free[x])
-        start = max(free[i], bready)
-        med = med_for(by, size_of(issues, f'issue-{best}'))
-        free[i] = end[f'issue-{best}'] = start + med
-        held.append({'issue': best, 'label': f'issue-{best}', 'blockers': waiting[best], 'start': start, 'end': free[i]})
-    for n, b in sorted(waiting.items()):
-        if n not in done:
-            held.append({'issue': n, 'label': f'issue-{n}', 'blockers': b, 'start': None, 'end': None})
-    meds = {g: {'median': med_for(by, g) if len(by.get(g, [])) >= 3 else None, 'count': len(by.get(g, []))}
-            for g in SIZES + ['other', 'all']}
-    meds['all']['median'] = median(by['all'])
-    return eta, held, meds
 
 
 # ---- tokens ----
@@ -775,8 +654,9 @@ def collect():
             if j['state'] in ('running', 'finished', 'queued'):
                 info = tsp_info(j)
                 j.update(start=info['start'], end=info['end'], enqueued=info['enqueued'])
-    hist = history(log)
-    eta, held, meds = forecast(int(now // 60 * 60), queues['sessions'], sl.get('sessions', 2), hist, issues, blocked())
+    hist = eta.history(log)
+    etas, held, meds = eta.forecast(int(now // 60 * 60), queues['sessions'], sl.get('sessions', 2), hist, issues,
+                                    blocked(), SIZES)
     days, sessions = TOKENS.summary()
     # Sessions the watcher saw end whose job the queue no longer keeps (past WBQ_KEEP): history from its log alone.
     in_tsp = {j['id'] for j in queues['sessions']}
@@ -805,13 +685,13 @@ def collect():
                 stalled = os.path.exists(f"{W}/{j['label']}-s{j['id']}.stalled")
                 r = {**base(j), 'state': 'stalled' if stalled else 'running', 'start': j.get('start'),
                      'window': j['label'] in wins if q != 'builds' else None}
-                if q == 'sessions' and j['label'] in eta:
-                    r.update(median=eta[j['label']]['median'], eta=eta[j['label']]['end'], over=eta[j['label']]['over'])
+                if q == 'sessions' and j['label'] in etas:
+                    r.update(median=etas[j['label']]['median'], eta=etas[j['label']]['end'], over=etas[j['label']]['over'])
                 running.append(r)
             elif j['state'] == 'queued':
                 r = {**base(j), 'enqueued': j.get('enqueued')}
-                if q == 'sessions' and j['label'] in eta:
-                    r.update(eta_start=eta[j['label']]['start'], eta=eta[j['label']]['end'])
+                if q == 'sessions' and j['label'] in etas:
+                    r.update(eta_start=etas[j['label']]['start'], eta=etas[j['label']]['end'])
                 queued.append(r)
             elif j['state'] == 'finished':
                 done.append({**base(j), 'start': j.get('start'), 'end': j.get('end'), 'run': j.get('run'),
@@ -851,12 +731,12 @@ def collect():
         for o in range(max(first, last - 59), last + 1):
             d = datetime.fromordinal(o).date().isoformat()
             upto = [h for h in hs if day_of(h['end']) <= d]
-            by = medians(upto, issues)
+            by = eta.medians(upto, issues, SIZES)
             over_time['days'].append(d)
             for g in SIZES + ['other', 'all']:
-                over_time['groups'].setdefault(g, []).append(median(by.get(g, [])) if by.get(g) else None)
-    by = medians(hist, issues)
-    lengths = [{'label': g, 'median': median(by.get(g, [])), 'count': len(by.get(g, [])), 'total': sum(by.get(g, []))}
+                over_time['groups'].setdefault(g, []).append(eta.median(by.get(g, [])) if by.get(g) else None)
+    by = eta.medians(hist, issues, SIZES)
+    lengths = [{'label': g, 'median': eta.median(by.get(g, [])), 'count': len(by.get(g, [])), 'total': sum(by.get(g, []))}
                for g in SIZES + ['other']]
     wdone, wopen = waits(log)
     wdays = [day_of(now - 86400 * i) for i in range(29, -1, -1)]

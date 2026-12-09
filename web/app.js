@@ -33,6 +33,9 @@ function tok(n) {
   return String(n);
 }
 const gib = (b) => (b / 2 ** 30).toFixed(1);
+// Token figures are estimates, and say so: "≈", and a tooltip with why.
+const ESTIMATE = 'An estimate: a transcript is matched to a job by its start, and a repeated usage line is counted once.';
+const est = (n, more) => n == null ? '' : `<span title="${esc(ESTIMATE + (more ? ' ' + more : ''))}">≈${tok(n)}</span>`;
 
 // ---- colours: data colours are set as attributes, so they hold in any stylesheet ----
 const QUEUE = { builds: '#f59e0b', sessions: '#38bdf8', plans: '#a78bfa' };
@@ -141,10 +144,10 @@ function renderCharts() {
 
   const t = c.tokens, models = Object.keys(t.models);
   const today = t.days.length ? models.reduce((a, m) => a + t.models[m][t.days.length - 1], 0) : 0;
-  html += card('Tokens a day', t.ready ? tok(today) + ' <span class="text-xs font-normal text-slate-500">today</span>' : 'reading…',
-    barChart({ labels: t.days, stacks: models.map((m) => ({ label: m, values: t.models[m], colour: modelColour(m) })), titles: tok }) +
+  html += card('Tokens a day', t.ready ? est(today) + ' <span class="text-xs font-normal text-slate-500">today</span>' : 'reading…',
+    barChart({ labels: t.days, stacks: models.map((m) => ({ label: m, values: t.models[m], colour: modelColour(m) })), titles: (v) => '≈' + tok(v) }) +
     legend(models.map((m) => [modelColour(m), m])) +
-    `<div class="mt-1 text-[11px] text-slate-500">input, cache writes and output; cache reads apart (${tok(t.cache_read.at(-1) || 0)} today)</div>`);
+    `<div class="mt-1 text-[11px] text-slate-500">input, cache writes and output; cache reads apart (${est(t.cache_read.at(-1) || 0)} today)</div>`);
 
   const mg = c.merged;
   html += card('Merged a day', `${mg.counts.at(-1)} <span class="text-xs font-normal text-slate-500">today</span>`,
@@ -262,7 +265,7 @@ function renderTables() {
   const his = s.history.filter((j) => shows(j, true));
   $('history-rows').innerHTML = table(['Kind', 'Activity', 'Needs', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'], his.map((j) => tr(`${j.queue}/${j.id}`, [
     kindTag(j.queue), name(j), icons(j), at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j),
-    j.tokens != null ? `<span class="tabular-nums" title="cache reads ${tok(j.cache_read)}">${tok(j.tokens)}</span>` : '', prLink(j.pr)])), empty('Nothing finished.', s.history.length));
+    j.tokens != null ? `<span class="tabular-nums">${est(j.tokens, `Cache reads ≈${tok(j.cache_read)}.`)}</span>` : '', prLink(j.pr)])), empty('Nothing finished.', s.history.length));
   $('history-note').textContent = historyNote(s.history_from);
 
   for (const [id, n, of] of [['running', run.length, s.running.length], ['queued', que.length + hel.length, s.queued.length + s.held.length],
@@ -379,7 +382,7 @@ function renderDetail(d) {
   ]);
   if (d.tokens) {
     const rows = Object.entries(d.tokens).map(([m, v]) => `<tr><td class="${TD}"><span style="color:${modelColour(m)}">●</span> ${esc(m)}</td>${
-      ['input', 'cache_write', 'cache_read', 'output'].map((k) => `<td class="${TD} text-right tabular-nums">${tok(v[k])}</td>`).join('')}</tr>`);
+      ['input', 'cache_write', 'cache_read', 'output'].map((k) => `<td class="${TD} text-right tabular-nums">${est(v[k])}</td>`).join('')}</tr>`);
     html += h3('Tokens by model') + table(['Model', 'Input', 'Cache write', 'Cache read', 'Output'], rows, '');
   } else if (d.queue === 'sessions' || d.queue === 'plans') {
     html += h3('Tokens by model') + '<p class="text-slate-500">No transcript started within 2 minutes of this job.</p>';

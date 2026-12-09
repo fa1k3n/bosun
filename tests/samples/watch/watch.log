@@ -1,0 +1,21 @@
+2026-12-01T07:58:00+00:00 #1: assigned to the-bot; queued issue-1
+2026-12-01T08:00:00+00:00 issue-1: started as s1; said [started] on #1
+2026-12-01T09:00:00+00:00 issue-1: finished (PR #101 approved at 1a2b3c4); closed its window
+2026-12-02T08:00:00+00:00 issue-2: started as s2; said [started] on #2
+2026-12-02T09:30:00+00:00 issue-2: finished (PR #102 MERGED); closed its window
+2026-12-03T08:00:00+00:00 issue-3: started as s3; said [started] on #3
+2026-12-03T10:00:00+00:00 issue-3: finished (report); closed its window
+2026-12-04T08:00:00+00:00 issue-4: started as s4; said [started] on #4
+2026-12-04T08:30:00+00:00 issue-4: finished (#4 waits for the owner); closed its window
+2026-12-05T08:00:00+00:00 issue-5: started as s5; said [started] on #5
+2026-12-05T08:40:00+00:00 issue-5: finished (PR #105 changes requested); closed its window
+2026-12-06T08:00:00+00:00 issue-6: started as s6; said [started] on #6
+2026-12-06T08:02:00+00:00 issue-6: finished (report); closed its window
+2026-12-07T12:00:00+00:00 #14: assigned to the-bot, blocked by #13; waits
+2026-12-08T20:00:05+00:00 issue-10: started as s48; said [started] on #10
+2026-12-09T07:00:05+00:00 issue-12: started as s50; said [started] on #12
+2026-12-09T08:00:10+00:00 issue-9: started as s47; said [started] on #9
+2026-12-09T08:04:00+00:00 issue-9: finished (PR #109 approved at 9a8b7c6); closed its window
+2026-12-09T09:00:05+00:00 issue-11: started as s49; said [started] on #11
+2026-12-09T09:30:00+00:00 issue-12: stalled, its window unchanged for 30 minutes; left running
+2026-12-09T09:40:00+00:00 #109: PR #109 merged; /var/tmp/wb-9 is left over, to remove by hand

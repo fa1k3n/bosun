@@ -19,7 +19,7 @@ _wbq() {
   local cur=${COMP_WORDS[COMP_CWORD]} first=${COMP_WORDS[1]:-}
   local filters="builds sessions plans running queued done -v -f"
   if [ "$COMP_CWORD" -eq 1 ]; then
-    COMPREPLY=($(compgen -W "show out attach clear move enqueue plan watch build --version buildwait session help $filters" -- "$cur")); return
+    COMPREPLY=($(compgen -W "show out attach clear move enqueue plan watch web build --version buildwait session help $filters" -- "$cur")); return
   fi
   case $first in
     move) if [ "$COMP_CWORD" -eq 3 ]; then COMPREPLY=($(compgen -W "before after" -- "$cur"))
@@ -28,7 +28,7 @@ _wbq() {
     out) COMPREPLY=($(compgen -W "-f $(_wbq_jobs)" -- "$cur")) ;;
     session) [ "$COMP_CWORD" -eq 3 ] && COMPREPLY=($(compgen -f -- "$cur")) ;;
     enqueue|watch|plan) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "-n" -- "$cur")) ;;
-    build|buildwait|clear|help) ;;
+    build|buildwait|clear|help|web) ;;
     *) COMPREPLY=($(compgen -W "$filters $(_wbq_labels)" -- "$cur")) ;;
   esac
 }

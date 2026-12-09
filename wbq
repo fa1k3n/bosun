@@ -9,7 +9,10 @@
 # wbq [show] [builds|sessions|plans] [running|queued|done] [<word>]
 #                                     one line a job: queue, id, state, label, time, and for a session its ETA:
 #                                     the end of a running one, the start and end of a queued one, and a line
-#                                     "held" for a blocked piece assigned to the bot; filters combine
+#                                     "held" for a blocked piece assigned to the bot; filters combine. Under
+#                                     "outside the queues", a line for each wb start, claude or Ollama runner running
+#                                     on the host that no queue started: its command, running or suspended, since when,
+#                                     its memory, its terminal (a tmux session:window, an ssh terminal) and its pid
 # wbq -v ...                          the same, with each job's command and the medians the ETA comes from
 # wbq -f ...                          the same, kept up to date every 5 seconds (Ctrl-c to stop)
 # wbq out [-f] <b|s|p><id>            the last lines of a job's output (b3 = build 3, s7 = session 7, p2 = plan 2):
@@ -149,6 +152,11 @@ show() {
       if ($1 == "sessions" && ($4 in eta)) { printf "%-57s %s\n", substr($0, 1, 57), eta[$4]; next }
       print }'
   [ "$verbose" = 1 ] && [ -n "$e" ] && printf '\nmedians: %s\nThe ETA leaves out the time a person takes to answer or merge.\n' "$(printf '%s\n' "$e" | sed -n 's/^M //p')"
+  # The sessions running on the host outside the queues (#66), a line each, found in /proc by web/outside.py.
+  if [ "$queues" != builds ] && { [ -z "$states" ] || [ "$states" = running ]; }; then
+    o=$(python3 "$WEB/outside.py" list | { if [ -n "$word" ]; then grep -F -- "$word"; else cat; fi; })
+    [ -n "$o" ] && { echo; echo "outside the queues:"; printf '%s\n' "$o"; }
+  fi
   [ "$queues" != builds ] && [ -z "$states" ] && [ -z "$word" ] && {
     echo; echo "windows:"; tmux list-windows -t watchbill -F "  #{window_name}" 2>/dev/null; }
   return 0
@@ -564,6 +572,13 @@ case "${1:-show}" in
     if tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$n"; then
       echo "wbq: a window $n is already open; close it first" >&2; exit 1
     fi
+    # Sessions outside the queues (#66) may leave the host no room: the queue keeps at least one slot, so the job waits
+    # here, before its window, until the fit rule has room for it (web/resources.py room); it says so once in the log.
+    dry=0; said=""
+    until why=$(python3 "$WEB/resources.py" room "$(jobs "$S" | awk '$2 == "running"' | wc -l)"); do
+      [ -n "$said" ] || { log "$n: waits for room: $why"; said=1; }
+      sleep 30
+    done
     w=$(tmux new-window -d -P -F '#{window_id}' -e "WBQ_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
     # Its status line keeps the plan's usage for the dashboard (wbq statusline), from settings of its own.
     printf '{"statusLine":{"type":"command","command":"%s statusline"}}\n' "$0" > "$ROOT/claude-settings.json"

@@ -12,8 +12,10 @@ of the job in /var/tmp/wbq, and nothing else: see buildlog.py), a session's wind
 the token counts of Claude Code's transcripts (see Tokens below for what it reads of them), the plan's usage that
 `wbq statusline` keeps (/var/tmp/wbq/claude-limits.json) and the settings of the resources (~/.config/wbq/resources).
 
-It changes no job itself: task-spooler is asked only with -l, -i and -S, and a queue whose socket is not there
-is not asked at all (tsp would start a server for it). A Stop runs `wbq stop`, which does the stopping. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
+It reads the process table, /proc, for the sessions running on the host outside the queues (outside.py): their command
+lines, states, start times, memory, CPU time and terminals, and tmux list-panes for the windows they run in.
+It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py) and -S, and a
+queue whose socket is not there is not asked at all (tsp would start a server for it). A Stop runs `wbq stop`, which does the stopping. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
 keeping 7 days, and, from its settings page with the token, ~/.config/wbq/resources; the watcher applies the slots
 with tsp -S on its next pass. Python's standard library only.
 """
@@ -37,6 +39,7 @@ import eta  # noqa: E402  the ETA's rule, kept in one place, beside this file; w
 import resources as res  # noqa: E402  the resources' rules: needs, what fits, Claude's usage, a box's fill
 import kpi  # noqa: E402  the charts of quality: defects by the release found in, the stops for a person
 import buildlog  # noqa: E402  a build's log: where it may be read from, what failed, its sections (#59)
+import outside  # noqa: E402  the sessions running on the host outside the queues, from /proc (#66)
 
 PORT = int(os.environ.get('WBQ_WEB_PORT', '8642'))
 BIND = os.environ.get('WBQ_WEB_BIND', '127.0.0.1')
@@ -55,6 +58,7 @@ TRANSCRIPTS = os.environ.get('WBQ_TRANSCRIPTS') or os.path.expanduser(
     '~/.claude/projects/' + re.sub(r'[^A-Za-z0-9]', '-', CHECKOUT))
 ORG = '/etc/watchbill/organisation.yml'
 LIMITS = ROOT + '/claude-limits.json'   # the plan's usage, as `wbq statusline` keeps it
+PROC = os.environ.get('WBQ_PROC') or '/proc'   # the process table the sessions outside the queues are found in
 host = res.host   # this host's memory and cores; the tests set their own
 SAMPLE_EVERY = 30
 KEEP_DAYS = 7
@@ -201,6 +205,30 @@ def windows():
         return set(r.stdout.split())
     except (OSError, subprocess.TimeoutExpired):
         return set()
+
+
+def tmux_panes():
+    return outside.panes_default()
+
+
+# ---- the sessions outside the queues (#66) ----
+
+OUTSIDE = outside.Tracker()
+_outside_lock = threading.Lock()
+
+
+def outside_now(now):
+    """The sessions running outside the queues, with what the server has seen of them over time (since when idle, since
+    when suspended). Each pass of the page and of the sampler looks."""
+    e = outside.scan(PROC, tsp=lambda *a: tsp(*a), panes=lambda: tmux_panes())
+    with _outside_lock:
+        OUTSIDE.observe(e, now)
+        return OUTSIDE.add(e)
+
+
+def outside_ref(o):
+    return {'key': f"outside/{o['pid']}", 'queue': 'outside', 'id': o['pid'], 'label': o['cmd'], 'state': o['state'],
+            'icons': ['ollama'] if o['kind'] == 'ollama' else ['claude'], 'rss': o['rss']}
 
 
 # ---- the watcher's files ----
@@ -625,13 +653,15 @@ def box(job, median, now):
             'eta': job['start'] + median if f is not None else None}
 
 
-def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=()):
+def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=(), outs=(), room=None):
     """Each resource: its capacity, what holds it now, what waits for it, and its warning where it is over a
     threshold of the settings (resources.py's warn_*; the host's from the last sample, its 5-minute load, and the
     swap-in rates of the last three samples). The host's
     memory and cores are held by the needs the jobs declare; Claude by the jobs that use it; each queue's slots by its
     running jobs; Ollama, a GPU and a HIL rig, where a job or a runner names them, by the jobs that use them
-    (capacity 1)."""
+    (capacity 1). The sessions outside the queues (outs) hold memory, cores (but a suspended one), Claude, and a slot
+    of the sessions queue each; an Ollama runner outside, its memory and Ollama. room: the sessions' slots that fit beside
+    them."""
     mem_total, cpus = host()
     ref = lambda j: {'key': f"{j['queue']}/{j['id']}", 'queue': j['queue'], 'id': j['id'], 'label': j['label'],
                      'icons': j.get('icons', [])}
@@ -647,10 +677,12 @@ def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=()):
              round(last['mem_used'] / res.GIB, 1) if last.get('mem_used') is not None else None),
             ('cores', 'Cores', 'cores', cpus, 'cores', last.get('load5'))):
         hold = [{**ref(j), 'need': need(j, what)} for j in running]
+        hold += [{**outside_ref(o), 'need': conf[f'sessions_{what}'] if o['slot'] else None} for o in outs
+                 if name == 'memory' or (o['slot'] and o['state'] == 'running')]
         warn = (res.warn_memory(avail, total, rates, conf)
                 if name == 'memory' else res.warn_cores(last.get('load5'), cpus, conf))
         out.append({'name': name, 'title': title, 'kind': 'host', 'unit': unit, 'capacity': cap,
-                    'reserve': conf[f'reserve_{what}'], 'declared': conf[f'reserve_{what}'] + sum(h['need'] for h in hold),
+                    'reserve': conf[f'reserve_{what}'], 'declared': conf[f'reserve_{what}'] + sum(h['need'] or 0 for h in hold),
                     'use': use, 'holders': hold, 'waiters': [{**ref(j), 'need': need(j, what)} for j in queued],
                     'warning': warn})
         if name == 'memory':
@@ -659,7 +691,8 @@ def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=()):
                            warn_swapin_per_s=conf['warn_swapin_per_s'])
     uses = lambda j, n: n in j.get('icons', [])
     out.append({'name': 'claude', 'title': 'Claude', 'kind': 'claude', 'unit': '%', 'capacity': 100, **claude,
-                'warning': res.warn_claude(claude, conf), 'holders': [ref(j) for j in running if uses(j, 'claude')],
+                'warning': res.warn_claude(claude, conf),
+                'holders': [ref(j) for j in running if uses(j, 'claude')] + [outside_ref(o) for o in outs if o['slot']],
                 'waiters': [ref(j) for j in queued if uses(j, 'claude')]})
     for q in SOCKS:
         out.append({'name': q, 'title': f'{q.capitalize()} slots', 'kind': 'slots', 'unit': 'slots', 'capacity': sl.get(q),
@@ -668,14 +701,20 @@ def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=()):
                     'holders': [ref(j) for j in running if j['queue'] == q],
                     'waiters': [ref(j) for j in queued if j['queue'] == q],
                     'warning': res.warn_queue([j for j in queued if j['queue'] == q], conf, now)})
+        if q == 'sessions':
+            ws = [{'level': 'warn', 'text': t} for o in outs for t in o.get('warnings', [])]
+            out[-1].update(outside=[outside_ref(o) for o in outs if o['slot']], room=room,
+                           warning=res.worst(out[-1]['warning'], *ws))
     runners, _ = org()
     named = {u.lower() for r in runners.values() for u in r.get('uses', [])}
-    if any(r.get('local') for r in runners.values()):
+    if any(r.get('local') for r in runners.values()) or any(o['kind'] == 'ollama' for o in outs):
         named.add('ollama')
     named |= {n for j in running + queued for n in j.get('icons', []) if n not in ('claude', 'container')}
     for n in sorted(named):
         out.append({'name': n, 'title': {'ollama': 'Ollama', 'gpu': 'GPU', 'hil': 'HIL rig'}.get(n, n), 'kind': 'use',
-                    'unit': 'jobs', 'capacity': 1, 'warning': None, 'holders': [ref(j) for j in running if uses(j, n)],
+                    'unit': 'jobs', 'capacity': 1, 'warning': None,
+                'holders': [ref(j) for j in running if uses(j, n)] + [outside_ref(o) for o in outs if n == 'ollama' and
+                                                                      o['kind'] == 'ollama'],
                     'waiters': [ref(j) for j in queued if uses(j, n)]})
     return out
 
@@ -996,10 +1035,17 @@ def collect():
                for g in SIZES + ['other']]
     conf = res.read()
     mem_total, cpus = host()
-    fit = res.fits(conf, mem_total, cpus)
+    # The sessions outside the queues: each warned of past the longest session or planner round of the queues' history
+    longest = max([h['len'] for h in hist] + [d['run'] for d in done if d['queue'] != 'builds' and d.get('run')],
+                  default=None)
+    outs = outside_now(now)
+    for o in outs:
+        o['warnings'] = outside.warnings(o, longest, now)
+    holds = outside.held(outs, conf)
+    fit = res.tsp_slots(conf, mem_total, cpus, holds)
     samples = SAMPLES.series(24)
     resources_ = resource_list(running, queued, sl, fit, conf, samples['last'] or {}, claude_use(conf, now), now,
-                               samples.get('recent') or ())
+                               samples.get('recent') or (), outs, res.fits(conf, mem_total, cpus, holds)['sessions'])
     wdone, wopen = waits(log)
     wdays = [day_of(now - 86400 * i) for i in range(29, -1, -1)]
     whours = {d: 0.0 for d in wdays}
@@ -1009,7 +1055,9 @@ def collect():
             whours[d] += (w['to'] - w['from']) / 3600
     return {
         'host': os.uname().nodename.split('.')[0], 'repo': REPO, 'cpus': os.cpu_count(),
-        'slots': {q: {'used': counts[q], 'total': sl.get(q)} for q in SOCKS},
+        'slots': {q: {'used': counts[q], 'total': sl.get(q),
+                      **({'outside': sum(1 for o in outs if o['slot'])} if q == 'sessions' else {})} for q in SOCKS},
+        'outside': outs,
         'stop': res.token() is not None,   # the Stop buttons show only where a token is set
         'running': running, 'queued': queued, 'held': held, 'history': done, 'nest': nest(running, queued, done),
         'history_from': {'keep': KEEP, 'rows': HISTORY_ROWS, 'oldest': oldest,
@@ -1298,6 +1346,7 @@ def sampler():
                 elif r['kind'] == 'use':
                     more.setdefault('uses', {})[r['name']] = len(r['holders'])
             SAMPLES.take(counts, more)
+            outside_now(time.time())   # so that since when one is idle or suspended is seen while no one looks
         except Exception as e:
             print(f'wbq web: sample: {type(e).__name__}: {e}', file=sys.stderr)
         time.sleep(SAMPLE_EVERY)

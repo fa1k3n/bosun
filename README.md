@@ -75,13 +75,25 @@ Each act is a line in `/var/tmp/wbq/watch/watch.log`.
 
 ## The dashboard
 
-`wbq web` serves a live, read-only page of the build server on `http://127.0.0.1:8642/` (`WBQ_WEB_PORT`); the
-service `wbq-web.service` runs it. It listens on the host's own address only, so nothing is open on the network.
+`wbq web` serves a live, read-only page of the build server on `http://127.0.0.1:8642/`; the service
+`wbq-web.service` runs it. By default it listens on the host's own address only, so nothing is open on the network.
 Open it through a forwarded port: VS Code's Remote SSH forwards it by itself (Ports view), or
 
 ```
 ssh -L 8642:localhost:8642 nuc     # then open http://localhost:8642/
 ```
+
+To reach it on the LAN instead, set the address in `~/.config/wbq/web.env` and let in only the machines that may see it:
+
+```
+echo WBQ_WEB_BIND=0.0.0.0 > ~/.config/wbq/web.env           # WBQ_WEB_PORT=8642 may go here too
+systemctl --user restart wbq-web
+sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=<laptop>/32 port port=8642 protocol=tcp accept'
+sudo firewall-cmd --reload
+```
+
+There is no login: whoever the firewall lets in sees the issues' titles, the token figures and the heads of the reports.
+The page changes nothing; a page that edits will need a login first.
 
 On the left, small charts with their current values: the load and the memory of the host (1 hour, 24 hours or 7 days),
 slots in use per queue, tokens a day by model, pull requests merged a day, the median length of a session per label over

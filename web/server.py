@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """wbq web: a live, read-only dashboard of the build server.
 
-It serves on 127.0.0.1 only (port WBQ_WEB_PORT, 8642), and is reached through a forwarded port.
+It serves on WBQ_WEB_BIND (127.0.0.1 by default: reached through a forwarded port) and WBQ_WEB_PORT (8642).
+On another address, the host's firewall decides who reaches it: there is no login, and the page is read-only.
 It reads what wbq reads: the three task-spooler queues, the watcher's files in /var/tmp/wbq/watch,
 the reports /var/tmp/wb-<n>-report.md, the plans' refs in the checkout, /etc/watchbill/organisation.yml,
 and the token counts of Claude Code's transcripts (see Tokens below for what it reads of them).
@@ -25,6 +26,7 @@ from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get('WBQ_WEB_PORT', '8642'))
+BIND = os.environ.get('WBQ_WEB_BIND', '127.0.0.1')
 ROOT = '/var/tmp/wbq'
 W = ROOT + '/watch'
 STATE_DIR = os.environ.get('WBQ_WEB_STATE', ROOT + '/web')  # a trial may point it elsewhere
@@ -1042,8 +1044,8 @@ def main():
     SAMPLES = Samples()
     for f in (HUB.loop, sampler, token_scanner):
         threading.Thread(target=f, daemon=True).start()
-    srv = Server(('127.0.0.1', PORT), Handler)
-    print(f'wbq web: http://127.0.0.1:{PORT}/ (read-only; Ctrl-c to stop)', file=sys.stderr)
+    srv = Server((BIND, PORT), Handler)
+    print(f'wbq web: http://{BIND}:{PORT}/ (read-only; Ctrl-c to stop)', file=sys.stderr)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

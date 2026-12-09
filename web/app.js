@@ -190,16 +190,20 @@ function defectsCard(q) {
 function stopsCard(q) {
   const s = q && q.stops;
   if (!s) return '';
-  const k = s.kpis, r = q.reach, TD2 = 'py-0.5 text-right tabular-nums text-slate-200';
-  const row = (name, tip, good, cells) => `<tr title="${esc(tip)}"><td class="py-0.5 pr-2 text-slate-400">${esc(name)} <span class="text-slate-600">${good}</span></td>${cells.map((c) => `<td class="${TD2}">${c}</td>`).join('')}</tr>`;
+  const k = s.kpis, r = q.reach, TD2 = 'whitespace-nowrap py-0.5 pl-1 text-right tabular-nums text-slate-200';
+  // a cell's figure, with what it counts in its tooltip
+  const fig = (v, of) => `<span title="${esc(of)}">${v}</span>`;
+  const row = (name, tip, good, cells) => `<tr title="${esc(tip)}"><td class="whitespace-nowrap py-0.5 text-slate-400">${esc(name)} <span class="text-slate-600">${good}</span></td>${cells.map((c) => `<td class="${TD2}">${c}</td>`).join('')}</tr>`;
   const table_ = k.length ? `<table class="w-full border-collapse text-[11px]"><thead><tr><th></th>${k.map((x) => `<th class="text-right font-normal text-slate-500">${esc(x.milestone)}</th>`).join('')}</tr></thead><tbody>${
     row('Asked before', 'Questions asked by the planner before the build began, as a share of all questions; a session\'s "waits for the owner" counts as one asked during the build. Good: up.', '↑',
-      k.map((x) => x.questions ? `${Math.round(x.share * 100)} % <span class="text-slate-500">of ${x.questions}</span>` : '–')) +
+      k.map((x) => x.questions ? fig(`${Math.round(x.share * 100)} %`, `${x.before} of ${x.questions} questions`) : '–')) +
     row('Stops a piece', 'Stops for a person during the build, per piece built. Good: down.', '↓', k.map((x) => x.per_piece == null ? '–' : x.per_piece.toFixed(1))) +
-    row('Stopped a piece', 'The time a piece stood stopped during the build: the median of the pieces (a stop still open counts to now). Good: down.', '↓',
-      k.map((x) => x.stopped == null ? '–' : days(x.stopped) + (x.open ? ` <span class="text-amber-400" title="${x.open} still open">·${x.open}</span>` : ''))) +
-    TYPES.map((t) => row('Lead, ' + t, `First start to merge, the median of the ${t} pieces. Good: down.`, '↓',
-      k.map((x) => x.lead[t].count ? `${days(x.lead[t].median)} <span class="text-slate-500">· ${x.lead[t].count}</span>` : '–'))).join('') +
+    row('Stopped', 'The time a piece stood stopped during the build: the median of the pieces that stopped (a stop still open counts to now). Good: down.', '↓',
+      k.map((x) => x.stopped == null ? '–' : fig(days(x.stopped), `${x.stopped_pieces} pieces stopped${x.open ? `, ${x.open} still open` : ''}`) +
+        (x.open ? '<span class="text-amber-400">*</span>' : ''))) +
+    row('Lead', 'First start to merge, the median by label. Good: down.', '↓', k.map(() => '')) +
+    TYPES.map((t) => row('\u2003' + t, `First start to merge, the median of the ${t} pieces. Good: down.`, '',
+      k.map((x) => x.lead[t].count ? fig(days(x.lead[t].median), `${x.lead[t].count} ${t} pieces merged`) : '–'))).join('') +
     row('Pieces', 'The pieces built in the milestone: started, or stopped during the build. A click lists them.', '',
       k.map((x) => x.pieces ? `<button type="button" data-kpi="pieces/${esc(x.milestone)}" class="cursor-pointer text-sky-400 hover:underline">${x.pieces}</button>` : '0'))
   }</tbody></table>` : '<p class="text-[11px] text-slate-500">No piece of a milestone from 0.13.0 on seen yet.</p>';
@@ -214,7 +218,7 @@ function stopsCard(q) {
 function renderKpiPane() {
   const q = state && state.charts.quality, ns = (q && q.lists[kpiKey]) || [];
   const [kind, a, b] = kpiKey.split('/');
-  const title = kind === 'defects' ? `Defects found in ${a}, ${b}` : kind === 'stops' ? `Stops of the ${b} in ${a}` : `Pieces of ${a}`;
+  const title = kind === 'defects' ? `Defects found in ${a}, ${b}` : kind === 'stops' ? `Stops by the ${b}, ${a}` : `Pieces of ${a}`;
   $('pane').innerHTML = closeBar(`<span class="text-base font-semibold text-slate-100">${esc(title)}</span> <span class="text-slate-500">${ns.length}</span>`) +
     (ns.length ? `<ul class="space-y-1">${ns.map((n) => `<li class="flex gap-2"><a href="https://github.com/${esc(state.repo)}/issues/${n}" target="_blank" rel="noopener" class="w-14 shrink-0 text-sky-400 hover:underline">#${n}</a><span class="min-w-0 break-words text-slate-200">${esc(q.titles[n] || '')}</span></li>`).join('')}</ul>`
       : '<p class="text-slate-500">No issue.</p>');

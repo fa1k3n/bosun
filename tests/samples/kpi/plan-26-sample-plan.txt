@@ -12,3 +12,4 @@
 1796722900	[stamp] tester round 2 role: tester model: sample-model effort: medium runner: sample-runner plan: 26-sample-plan round: 2 branch: issue-26-sample-plan
 1796723000	[needs_person] 26-sample-plan.coder plan: 26-sample-plan job: 0a0a base: 1b1b
 1796725000	[stamp] coder round 1 role: coder model: sample-model effort: medium runner: sample-runner plan: 26-sample-plan round: 1 branch: issue-26-sample-plan
+1796740000	plan remove 26-sample-plan

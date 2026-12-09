@@ -161,22 +161,25 @@ count the sessions of 5 minutes or more that the watcher's log saw start and fin
 Under them, two charts of quality (#45). **Defects by release found in**: a bar for each release, in version order, of
 the issues labelled `defect` by the project's field "Found in", closed below and open above. **Stops for a person**:
 per milestone from 0.13.0, a small table of four figures and the stops by role as bars. A stop is a piece waiting for
-a person: a session's `[session] waits for the owner` (the comment, or the watcher's line of it), to the owner's next
-comment on the issue or the next start, whichever comes first; on a plan's ref, a `[questions]` or `[needs_person]`
-record, to the next `[answers]` or round. The role is the record's (`<plan>.tester`; none is the planner), or "session".
-The build of a plan begins at its first round of a role other than the planner's, which comes after its acceptance.
+a person. A session's stop runs from its `[session] waits for the owner` (the comment, also written
+`[session] **Waits for the owner`, or the watcher's line of it) to the owner's next comment on the issue or the next
+start, whichever comes first. On a plan's ref, a stop runs from a `[questions]` or `[needs_person]` record to the next
+`[answers]` or round. A stop that nothing ends before its piece's merge ends at the merge; one still open counts to
+now. The role is the record's (`<plan>.tester`; none is the planner), or "session". The build of a plan begins at its
+first round of a role other than the planner's, which comes after its acceptance.
 
 - **Asked before**: the questions (each `q<n>` of a `[questions]`) asked before the build, of all; a session's wait
   counts as one asked during it.
 - **Stops a piece**: the stops during the build, per piece built (started, or stopped during the build).
-- **Stopped a piece**: the median of the pieces' time stopped during the build; a stop still open counts to now.
+- **Stopped a piece**: the median time stopped during the build of the pieces that stopped, and how many did.
 - **Lead**: the median from a piece's first start (the watcher's `started as`, the bot's `[started]`, or its plan's
   build) to its pull request's merge, by its label `feature`, `enhancement` or `defect`.
 
 Each source reaches back only so far: the watcher's log to the day it began (on the build server, 7 December 2026), the
-comments to 0.13.0, the plans' refs to their first record. The chart says from when, and a start before them is not seen. A click on a bar, or on a count of pieces, lists its issues on the right, with their titles and links.
-The page reads only what the watcher keeps and the plans' refs in the checkout (their subjects and the fields written in
-them), so it asks no network.
+comments to 0.13.0, the plans' refs to their first record. The chart says from when, and a start before them is not
+seen. A click on a bar, or on a count of pieces, lists its issues on the right, with their titles and links. The page
+reads only what the watcher keeps and the plans' refs in the checkout (their subjects and the fields written in them),
+so it asks no network.
 
 In the middle, three groups by when, each holding every kind of activity (session, planner round, build), each row
 tagged with its kind: **Running** (time against the median of its label, orange past it, and the ETA), **Queued**

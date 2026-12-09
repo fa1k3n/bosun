@@ -59,13 +59,14 @@ class Kept(unittest.TestCase):
         self.assertEqual(comments()['25']['marks'], [
             [e('2026-12-08T08:00:10Z'), 'started'], [e('2026-12-08T09:00:00Z'), 'wait'],
             [e('2026-12-08T11:00:00Z'), 'owner'], [e('2026-12-08T12:00:05Z'), 'started']])
+        # as a session of 0.13.0 wrote its wait, and the owner's word given by a session
         self.assertEqual([k for _, k in comments()['31']['marks']], ['wait', 'owner'])
 
     def test_a_plans_records_their_roles_and_questions(self):
         recs = kpi.parse_plan(sample('kpi', 'plan-26-sample-plan.txt'))
         self.assertEqual([(r['kind'], r['role'], r['count']) for r in recs if r['kind'] != 'stamp'], [
             ('questions', 'planner', 3), ('answers', 'planner', 0), ('questions', 'tester', 1),
-            ('needs_person', 'tester', 0), ('answers', 'tester', 0), ('needs_person', 'coder', 0)])
+            ('needs_person', 'tester', 0), ('answers', 'tester', 0), ('needs_person', 'coder', 0), ('removed', None, 0)])
         self.assertEqual(kpi.plan_issue('26-sample-plan', recs), 26)
         self.assertEqual(kpi.parse_plan(sample('kpi', 'plan-issue-26.txt'))[-1]['kind'], 'removed')
 
@@ -102,6 +103,13 @@ class Stops(unittest.TestCase):
         [s] = kpi.session_stops(kpi.session_events(log, late))
         self.assertEqual(s['to'] - s['from'], H)
 
+    def test_a_stop_still_open_ends_at_the_merge(self):
+        issues, f = found()
+        log = eta.parse_log('2026-12-08T08:00:00+00:00 issue-25: started as s30; said [started] on #25\n'
+                            '2026-12-08T13:30:00+00:00 issue-25: finished (#25 waits for the owner); closed its window\n')
+        [k] = kpi.quality(log, issues, f, {}, {}, server.parse_prs(sample('kpi', 'prs.tsv')), NOW)['stops']['kpis']
+        self.assertEqual((k['milestone'], k['stopped'], k['open']), ('0.14.0', 1.5 * H, 0))   # merged at 15:00
+
     def test_a_plans_stops_before_and_during_the_build(self):
         build, stops, questions = kpi.plan_figures(kpi.parse_plan(sample('kpi', 'plan-26-sample-plan.txt')))
         self.assertEqual(build, T0 + 20000)
@@ -119,6 +127,9 @@ class PerMilestone(unittest.TestCase):
         cls.k = {x['milestone']: x for x in q['stops']['kpis']}
         cls.q = q
 
+    def test_a_plan_removed_after_its_build_keeps_its_stops(self):
+        self.assertEqual(self.k['0.15.0']['stops'], 2)   # plan-26-sample-plan ends with "plan remove"
+
     def test_the_milestones_from_0_13_0_in_order(self):
         self.assertEqual(self.s['milestones'], ['0.13.0', '0.14.0', '0.15.0'])
 
@@ -128,8 +139,9 @@ class PerMilestone(unittest.TestCase):
 
     def test_stops_during_the_build_per_piece_and_the_median_time(self):
         k = self.k['0.14.0']
-        self.assertEqual((k['pieces'], k['stops'], k['per_piece'], k['open']), (2, 2, 1.0, 1))
-        self.assertEqual(k['stopped'], (2 * H + 3 * H) / 2)   # 25 stopped 2 hours; 30 has waited 3 hours by now
+        self.assertEqual((k['pieces'], k['stops'], k['per_piece'], k['open']), (3, 2, 2 / 3, 1))
+        # the median of the pieces that stopped (23 did not): 25 stopped 2 hours; 30 has waited 3 hours by now
+        self.assertEqual((k['stopped'], k['stopped_pieces']), ((2 * H + 3 * H) / 2, 2))
         k = self.k['0.15.0']
         self.assertEqual((k['pieces'], k['stops'], k['per_piece'], k['stopped']), (1, 2, 2.0, 1800 + 2000))
         self.assertEqual((self.k['0.13.0']['pieces'], self.k['0.13.0']['stopped']), (1, 2 * H))

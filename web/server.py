@@ -5,7 +5,8 @@ It serves on WBQ_WEB_BIND (127.0.0.1 by default: reached through a forwarded por
 On another address, the host's firewall decides who reaches it: there is no login. The page is read-only, but for
 the settings of the resources, which need the token WBQ_WEB_TOKEN of ~/.config/wbq/web.env; without one set, they are
 shown and cannot be changed.
-It reads what wbq reads: the three task-spooler queues, the watcher's files in /var/tmp/wbq/watch,
+It reads what wbq reads: the three task-spooler queues, the watcher's files in /var/tmp/wbq/watch (with what it keeps
+for the charts of quality in kpi/, see kpi.py),
 the reports /var/tmp/wb-<n>-report.md, the plans' refs in the checkout, /etc/watchbill/organisation.yml,
 the token counts of Claude Code's transcripts (see Tokens below for what it reads of them), the plan's usage that
 `wbq statusline` keeps (/var/tmp/wbq/claude-limits.json) and the settings of the resources (~/.config/wbq/resources).

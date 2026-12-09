@@ -31,6 +31,8 @@ FROM = (0, 13, 0)            # the first milestone whose comments are read
 ROLES = ('planner', 'tester', 'coder', 'reviewer', 'fixer', 'session')
 TYPES = ('feature', 'enhancement', 'defect')
 SAME_WAIT = 600              # a log line of a wait this soon after the comment of it is the same stop
+# "[session] waits for the owner", also as a session of 0.13.0 wrote it: "[session] **Waits for the owner: ...**"
+WAIT = re.compile(r'^\[session\] \**waits for the owner', re.I)
 COMMENT_MARKS = '.[]|[.created_at, .user.login, ((.body // "")|split("\\n")[0])]|@tsv'
 
 
@@ -87,7 +89,7 @@ def marks(text, owner, bot):
         t, who, first = iso_epoch(f[0]), f[1], f[2].strip()
         if t is None:
             continue
-        if first.startswith('[session] waits for the owner'):
+        if WAIT.match(first):
             k = 'wait'
         elif who == bot and first.startswith('[started]'):
             k = 'started'
@@ -327,10 +329,9 @@ def quality(log, issues, found, comments, plans, prs, now):
             start[n] = min(ts)
     plan_from = None
     for name, recs in plans.items():
-        if not recs or recs[-1]['kind'] == 'removed':
-            continue
+        recs = [r for r in recs if r['kind'] != 'removed']   # a plan removed after its build keeps its records
         n = plan_issue(name, recs)
-        if n is None:
+        if not recs or n is None:
             continue
         plan_from = min(plan_from or recs[0]['t'], recs[0]['t'])
         build, ps, qs = plan_figures(recs)
@@ -339,6 +340,10 @@ def quality(log, issues, found, comments, plans, prs, now):
         if build is not None:
             start[n] = min(start.get(n, build), build)
     merged = merges(prs)
+    for s in stops:   # a stop no one answered ends where its piece was merged
+        mt = merged.get(s['issue'])
+        if s['to'] is None and mt and mt > s['from']:
+            s['to'] = mt
 
     ms = {}
     def of(n):
@@ -363,7 +368,7 @@ def quality(log, issues, found, comments, plans, prs, now):
     for m in milestones:
         g = ms[m]
         during = [s for s in g['stops'] if s['during']]
-        stopped = {n: 0 for n in g['pieces']}
+        stopped = {}
         for s in during:
             stopped[s['issue']] = stopped.get(s['issue'], 0) + ((s['to'] or now) - s['from'])
         asked = sum(q['n'] for q in g['questions'])
@@ -376,7 +381,8 @@ def quality(log, issues, found, comments, plans, prs, now):
         kpis.append({'milestone': m, 'pieces': len(g['pieces']), 'questions': asked, 'before': before,
                      'share': before / asked if asked else None, 'stops': len(during),
                      'per_piece': len(during) / len(g['pieces']) if g['pieces'] else None,
-                     'stopped': median(list(stopped.values())), 'open': sum(1 for s in during if s['to'] is None),
+                     'stopped': median(list(stopped.values())), 'stopped_pieces': len(stopped),
+                     'open': sum(1 for s in during if s['to'] is None),
                      'lead': {t: {'median': median(lead.get(t, [])), 'count': len(lead.get(t, []))}
                               for t in TYPES + ('other',)}})
         listed(f'pieces/{m}', g['pieces'])

@@ -199,6 +199,18 @@ time it was queued), else the newest run that began before it, as a build queued
 build of no session is a row of its own. A chevron on the session's row folds its builds: a running session's are open,
 a finished one's folded (open while one of its builds still runs); a click keeps the choice in the browser, per run.
 
+**The left column is the person's own** (#56). Each card has a handle on its heading: drag it to move the card, or
+focus it and press Alt+↑ or Alt+↓. The menu "Cards" at the top of the column lists every card with a check to show or
+hide it, and "Reset" shows them all in the default order. The order and what is hidden are kept in the browser
+(`localStorage`, `wbq-web.cards`).
+
+**Motion** (#56). A live update patches the page rather than drawing it anew, keeping each row, card and slot box by
+its key, so the page can move: a row that comes, goes or changes group glides (FLIP); a slot box's fill moves smoothly,
+and a box fades in; the right pane slides; a group and a session's builds fold with a short animation, the chevron
+turning; a figure that changes eases to its new value; a new warning badge pulses once; the charts draw in and ease
+between updates. All of it takes 150–300 ms, takes no click, and none of it plays where the browser asks for reduced
+motion (`prefers-reduced-motion`).
+
 Above the groups, a filter: by kind, by text (every word must be found in the row: its label, `#<issue>`, its id, a
 word of its command, its issue's labels or its outcome), and for the history by outcome (done, failed: a non-zero exit)
 and time (today, 7 days, all). The filter applies to every row: a build that matches shows with its session above it,

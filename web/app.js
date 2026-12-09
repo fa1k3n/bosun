@@ -37,6 +37,9 @@ const gib = (b) => (b / 2 ** 30).toFixed(1);
 // ---- colours: data colours are set as attributes, so they hold in any stylesheet ----
 const QUEUE = { builds: '#f59e0b', sessions: '#38bdf8', plans: '#a78bfa' };
 const GROUP = { feature: '#38bdf8', enhancement: '#34d399', defect: '#fb7185', other: '#f59e0b', all: '#94a3b8' };
+const MORE = ['#a78bfa', '#f472b6', '#a3e635', '#2dd4bf', '#e879f9'];
+// A label's colour: its own where it has one, else one of MORE by its place among WBQ_SIZES.
+const groupColour = (g, i) => GROUP[g] || MORE[i % MORE.length];
 function modelColour(m) {
   if (/opus/.test(m)) return '#a78bfa';
   if (/sonnet/.test(m)) return '#38bdf8';
@@ -155,6 +158,21 @@ function renderCharts() {
     legend(groups.map((g) => [GROUP[g] || '#94a3b8', `${g} ${meds[g] && meds[g].count ? dur(lastOf(md.groups[g])) + ' (' + meds[g].count + ')' : ''}`])) +
     `<div class="mt-1 text-[11px] text-slate-500">each day, the median of every session up to it, from the watcher's log</div>`);
 
+  const ln = c.lengths || [], counted = ln.filter((x) => x.count);
+  const topMed = Math.max(1, ...counted.map((x) => x.median));
+  html += card('Median length per label', counted.length ? `${counted.reduce((a, x) => a + x.count, 0)} <span class="text-xs font-normal text-slate-500">sessions</span>` : '–',
+    `<div class="space-y-1">${ln.map((x, i) => `<div class="flex items-center gap-2 text-[11px]" title="${esc(x.label)}: median ${esc(dur(x.median) || 'none')} of ${x.count} session${x.count === 1 ? '' : 's'}${x.count && x.count < 3 ? '; the forecast takes the median of all under 3' : ''}">
+      <span class="w-20 shrink-0 truncate text-slate-400">${esc(x.label)}</span>
+      <span class="h-3 min-w-0 flex-1 rounded-sm bg-slate-800"><span class="block h-full rounded-sm" style="width:${x.count ? Math.max(2, (x.median / topMed) * 100).toFixed(1) : 0}%;background:${groupColour(x.label, i)}"></span></span>
+      <span class="w-20 shrink-0 text-right tabular-nums text-slate-300">${x.count ? esc(dur(x.median)) + ' <span class="text-slate-500">· ' + x.count + '</span>' : '<span class="text-slate-600">none</span>'}</span></div>`).join('')}</div>` +
+    `<div class="mt-1 text-[11px] text-slate-500">the median and the number of sessions of each label (5 minutes or more), from the watcher's log</div>`);
+
+  const all = ln.reduce((a, x) => a + x.total, 0);
+  html += card('Session time by label', all ? `${(all / 3600).toFixed(1)} <span class="text-xs font-normal text-slate-500">hours</span>` : '–',
+    `<div class="flex items-center gap-3">${pie(ln.map((x, i) => ({ value: x.total, colour: groupColour(x.label, i), title: `${x.label}: ${pct(x.total, all)}, ${(x.total / 3600).toFixed(1)}h` })))}
+      <div class="space-y-0.5 text-[11px]">${ln.map((x, i) => `<div class="flex items-center gap-1.5"><span class="inline-block h-2 w-2 rounded-sm" style="background:${groupColour(x.label, i)}"></span><span class="text-slate-400">${esc(x.label)}</span><span class="tabular-nums text-slate-300">${all ? pct(x.total, all) : ''}</span><span class="tabular-nums text-slate-500">${x.total ? (x.total / 3600).toFixed(1) + 'h' : ''}</span></div>`).join('')}</div></div>` +
+    `<div class="mt-1 text-[11px] text-slate-500">each label's share of all session time</div>`);
+
   const wt = c.waits, open = wt.open.map((w) => `#${w.issue} ${dur(now() - w.from)}`).join(', ');
   html += card('Waiting for a person', wt.open.length ? `${wt.open.length} <span class="text-xs font-normal text-slate-500">waiting</span>` : '0',
     barChart({ labels: wt.days, stacks: [{ label: 'hours waited', values: wt.hours, colour: '#f59e0b' }], titles: (v) => v.toFixed(1) + 'h' }) +
@@ -175,6 +193,22 @@ function slotBoxes() {
     return `<div><div class="mb-0.5 text-[11px] text-slate-400"><span style="color:${QUEUE[q]}">●</span> ${q} ${jobs.length}/${state.slots[q].total ?? '?'}</div>
       <div class="flex gap-1.5">${boxes.join('') || '<span class="text-[11px] text-slate-600">no slot</span>'}</div></div>`;
   }).join('')}</div>`;
+}
+const pct = (v, all) => all ? Math.round((v / all) * 100) + '%' : '';
+// A pie of the values, from the top, clockwise; a value that is all of it is a full disc.
+function pie(slices, r = 40) {
+  const all = slices.reduce((a, s) => a + s.value, 0), c = r + 1;
+  let out = '', a0 = -Math.PI / 2;
+  if (!all) out = `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="#334155" stroke-dasharray="3 3"/>`;
+  for (const s of slices) {
+    if (!s.value) continue;
+    const f = s.value / all, title = `<title>${esc(s.title)}</title>`;
+    if (f > 0.9999) { out += `<circle cx="${c}" cy="${c}" r="${r}" fill="${s.colour}">${title}</circle>`; continue; }
+    const a1 = a0 + f * 2 * Math.PI, P = (a) => `${(c + r * Math.cos(a)).toFixed(2)},${(c + r * Math.sin(a)).toFixed(2)}`;
+    out += `<path d="M${c},${c}L${P(a0)}A${r},${r} 0 ${f > 0.5 ? 1 : 0} 1 ${P(a1)}Z" fill="${s.colour}" stroke="#0f172a" stroke-width="1">${title}</path>`;
+    a0 = a1;
+  }
+  return `<svg viewBox="0 0 ${2 * c} ${2 * c}" class="h-24 w-24 shrink-0">${out}</svg>`;
 }
 function lastOf(vals) { const v = vals.filter((x) => x != null); return v.length ? v[v.length - 1] : null; }
 
@@ -205,39 +239,108 @@ function progress(j) {
   if (!j.median) return '';
   return `<div class="h-1.5 w-32 overflow-hidden rounded bg-slate-800"><div data-bar="${j.start}" data-median="${j.median}" class="h-full rounded"></div></div>`;
 }
+const KIND = { sessions: 'session', plans: 'plan', builds: 'build', held: 'session' };
+const kindTag = (q) => `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${QUEUE[q === 'held' ? 'sessions' : q]};color:${QUEUE[q === 'held' ? 'sessions' : q]}">${KIND[q]}</span>`;
 function renderTables() {
   const s = state;
-  $('running').innerHTML = table(['Job', 'Needs', 'Queue', 'Time', 'Of its median', 'ETA', ''], s.running.map((j) => tr(`${j.queue}/${j.id}`, [
-    name(j), icons(j), esc(j.queue), `<span data-since="${j.start}" class="tabular-nums"></span>`, progress(j),
+  const run = s.running.filter((j) => shows(j)), runRows = run.map((j) => tr(`${j.queue}/${j.id}`, [
+    kindTag(j.queue), name(j), icons(j), `<span data-since="${j.start}" class="tabular-nums"></span>`, progress(j),
     j.eta ? (j.over ? '<span class="text-orange-400">over its median</span>' : '~' + at(j.eta)) : '',
     j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''),
-  ])), 'Nothing runs.');
+  ]));
+  $('running').innerHTML = table(['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''], runRows, empty('Nothing runs.', s.running.length));
 
-  const q = s.queued.map((j) => tr(`${j.queue}/${j.id}`, [
-    name(j), icons(j), esc(j.queue), `waited <span data-since="${j.enqueued}" class="tabular-nums"></span>`,
+  const que = s.queued.filter((j) => shows(j)), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
+  const q = que.map((j) => tr(`${j.queue}/${j.id}`, [
+    kindTag(j.queue), name(j), icons(j), `waited <span data-since="${j.enqueued}" class="tabular-nums"></span>`,
     j.eta ? `~${at(j.eta_start)} → ~${at(j.eta)}` : '']));
-  const h = s.held.map((j) => tr(`held/${j.issue}`, [
-    `<span class="text-slate-100">${esc(j.label)}</span>`, icons({ icons: ['claude'] }), pill('held', 'bg-slate-800 text-slate-400'),
-    'after ' + j.blockers.map((b) => '#' + b).join(', '), j.start ? `~${at(j.start)} → ~${at(j.end)}` : '']));
-  $('queued').innerHTML = table(['Job', 'Needs', 'Queue', 'Waits', 'ETA'], q.concat(h), 'Nothing waits.');
+  const h = hel.map((j) => tr(`held/${j.issue}`, [
+    kindTag('held'), `<span class="text-slate-100">${esc(j.label)}</span>`, icons({ icons: ['claude'] }),
+    pill('held', 'bg-slate-800 text-slate-400') + ' after ' + j.blockers.map((b) => '#' + b).join(', '), j.start ? `~${at(j.start)} → ~${at(j.end)}` : '']));
+  $('queued').innerHTML = table(['Kind', 'Activity', 'Needs', 'Waits', 'ETA'], q.concat(h), empty('Nothing waits.', s.queued.length + s.held.length));
 
-  $('history').innerHTML = table(['Job', 'Needs', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'], s.history.map((j) => tr(`${j.queue}/${j.id}`, [
-    name(j), icons(j), at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j),
-    j.tokens != null ? `<span class="tabular-nums" title="cache reads ${tok(j.cache_read)}">${tok(j.tokens)}</span>` : '', prLink(j.pr)])), 'No finished job.');
+  const his = s.history.filter((j) => shows(j, true));
+  $('history-rows').innerHTML = table(['Kind', 'Activity', 'Needs', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'], his.map((j) => tr(`${j.queue}/${j.id}`, [
+    kindTag(j.queue), name(j), icons(j), at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j),
+    j.tokens != null ? `<span class="tabular-nums" title="cache reads ${tok(j.cache_read)}">${tok(j.tokens)}</span>` : '', prLink(j.pr)])), empty('Nothing finished.', s.history.length));
+  $('history-note').textContent = historyNote(s.history_from);
 
-  $('builds').innerHTML = table(['Build', 'Needs', 'State', 'Time', 'Exit'], s.builds.map((j) => tr(`builds/${j.id}`, [
-    name(j), icons(j), esc(j.state),
-    j.state === 'running' ? `<span data-since="${j.start}" class="tabular-nums"></span>` : `<span class="tabular-nums">${dur(j.run)}</span>`,
-    j.exit == null ? '' : j.exit === '0' ? '0' : `<span class="text-rose-400">${esc(j.exit)}</span>`])), 'No build.');
-
-  for (const [id, n] of [['running', s.running.length], ['queued', s.queued.length + s.held.length], ['history', s.history.length], ['builds', s.builds.length]]) {
-    $('count-' + id).textContent = n ? `(${n})` : '';
+  for (const [id, n, of] of [['running', run.length, s.running.length], ['queued', que.length + hel.length, s.queued.length + s.held.length],
+    ['history', his.length, s.history.length]]) {
+    $('count-' + id).textContent = n === of ? (n ? `(${n})` : '') : `(${n} of ${of})`;
   }
   const sl = s.slots;
   $('slots').innerHTML = Object.keys(QUEUE).map((k) => `<span><span style="color:${QUEUE[k]}">●</span> ${k} ${sl[k].used}/${sl[k].total ?? '?'}</span>`).join('');
   $('host').textContent = `${s.host} · ${s.repo}`;
   tick();
 }
+const empty = (none, total) => total && filtering() ? 'Nothing matches the filter.' : none;
+// What the history holds, and how far back it goes.
+function historyNote(f) {
+  if (!f) return '';
+  const day = (t) => t ? new Date(t * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' }) : null;
+  const since = Object.entries({ sessions: 'sessions', plans: 'planner rounds', builds: 'builds' })
+    .map(([q, w]) => day(f.oldest[q]) ? `${w} since ${day(f.oldest[q])}` : `no ${w}`).join(', ');
+  return `The newest ${f.keep} finished jobs of each queue, as task-spooler keeps them (WBQ_KEEP): ${since}. ` +
+    (f.log_since ? `Older sessions from the watcher's log, which begins ${day(f.log_since)}; it does not log planner rounds or builds. ` : '') +
+    `At most ${f.rows} rows.`;
+}
+
+// ---- the filter: kind, text, and for the history outcome and time; kept in the page's address ----
+const filter = { kinds: new Set(), q: '', outcome: '', when: '' };
+const WHEN = { '': 'all', today: 'today', '7d': '7 days' }, OUTCOME = { '': 'any', done: 'done', failed: 'failed' };
+function filtering() { return filter.kinds.size || filter.q || filter.outcome || filter.when; }
+function readFilter() {
+  const p = new URLSearchParams(location.search);
+  filter.kinds = new Set((p.get('kind') || '').split(',').filter((k) => ['session', 'plan', 'build'].includes(k)));
+  filter.q = p.get('q') || '';
+  filter.outcome = OUTCOME[p.get('outcome')] && p.get('outcome') ? p.get('outcome') : '';
+  filter.when = WHEN[p.get('when')] && p.get('when') ? p.get('when') : '';
+}
+function writeFilter() {
+  const p = new URLSearchParams();
+  if (filter.kinds.size) p.set('kind', [...filter.kinds].join(','));
+  if (filter.q) p.set('q', filter.q);
+  if (filter.outcome) p.set('outcome', filter.outcome);
+  if (filter.when) p.set('when', filter.when);
+  const qs = p.toString();
+  history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
+}
+// Every word of the text is found in the row: its label, issue (#n), id, command, the issue's labels or the outcome.
+function shows(j, finished) {
+  if (filter.kinds.size && !filter.kinds.has(KIND[j.queue])) return false;
+  if (filter.q) {
+    const hay = [j.label, j.issue ? '#' + j.issue : '', (ID[j.queue] || '') + j.id, j.cmd, ...(j.labels || []), j.outcome, KIND[j.queue]]
+      .join(' ').toLowerCase();
+    if (!filter.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w))) return false;
+  }
+  if (finished) {
+    if (filter.outcome && (filter.outcome === 'failed') !== !!j.failed) return false;
+    if (filter.when === 'today' && !(j.end >= new Date(now() * 1000).setHours(0, 0, 0, 0) / 1000)) return false;
+    if (filter.when === '7d' && !(j.end >= now() - 7 * 86400)) return false;
+  }
+  return true;
+}
+function chip(attr, value, label, on) {
+  return `<button type="button" ${attr}="${esc(value)}" aria-pressed="${on}" class="rounded px-2 py-0.5 ${on ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'}">${esc(label)}</button>`;
+}
+function renderFilter() {
+  const group = (title, inner) => `<span class="flex items-center gap-1"><span class="mr-1 text-slate-500">${title}</span>${inner}</span>`;
+  $('filter').innerHTML =
+    group('Kind', ['session', 'plan', 'build'].map((k) => chip('data-kind', k, k, filter.kinds.has(k))).join('')) +
+    `<input id="filter-q" type="search" value="${esc(filter.q)}" placeholder="issue, label or a word of the command" aria-label="Text" class="w-64 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none">` +
+    group('History', Object.entries(OUTCOME).map(([v, l]) => chip('data-outcome', v, l, filter.outcome === v)).join('') +
+      '<span class="mx-1 text-slate-700">|</span>' + Object.entries(WHEN).map(([v, l]) => chip('data-when', v, l, filter.when === v)).join('')) +
+    `<button type="button" id="filter-clear" ${filtering() ? '' : 'hidden'} class="ml-auto text-slate-500 hover:text-slate-300">clear</button>`;
+}
+function setFilter(change, typed) {
+  change();
+  writeFilter();
+  if (typed) $('filter-clear').hidden = !filtering();   // the text box is left as it is, under the cursor
+  else renderFilter();
+  if (state) renderTables();
+}
+document.addEventListener('input', (e) => { if (e.target.id === 'filter-q') setFilter(() => { filter.q = e.target.value.trim(); }, true); });
 
 // The times and bars move every second between pushes.
 function tick() {
@@ -263,7 +366,7 @@ function renderDetail(d) {
   let html = closeBar(`${icons(d)} <span class="text-base font-semibold text-slate-100">${esc(d.label)}</span> <span class="text-slate-500">${esc(d.queue)} ${d.queue === 'held' ? '' : (ID[d.queue] || '') + d.id}</span>`);
   const len = d.end && d.start ? d.end - d.start : d.start ? now() - d.start : null;
   html += dl([
-    ['State', esc(d.state)],
+    ['State', esc(d.state) + (d.source === 'log' ? ' <span class="text-xs text-slate-500">(from the watcher\'s log: the queue no longer keeps this job)</span>' : '')],
     ['Issue', d.issue ? `<a href="${esc(d.issue_url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${d.issue}</a>` : ''],
     ['Pull request', d.pr ? `${prLink(d.pr)} <span class="text-xs text-slate-500">${esc(d.pr.branch)}</span>` : ''],
     ['Window', d.window ? `<code class="text-xs">${esc(d.window)}</code> ${d.window_open ? pill('open', 'bg-emerald-950 text-emerald-300') : pill('closed', 'bg-slate-800 text-slate-400')}` : ''],
@@ -327,7 +430,14 @@ function fromHash() {
 window.addEventListener('hashchange', fromHash);
 document.addEventListener('click', (e) => {
   if (e.target.closest('a')) return;
-  if (e.target.closest('#close')) { history.replaceState(null, '', location.pathname); fromHash(); return; }
+  if (e.target.closest('#close')) { history.replaceState(null, '', location.pathname + location.search); fromHash(); return; }
+  const k = e.target.closest('[data-kind]');
+  if (k) { setFilter(() => { const v = k.dataset.kind; if (filter.kinds.has(v)) filter.kinds.delete(v); else filter.kinds.add(v); }); return; }
+  const o = e.target.closest('[data-outcome]');
+  if (o) { setFilter(() => { filter.outcome = o.dataset.outcome; }); return; }
+  const w = e.target.closest('[data-when]');
+  if (w) { setFilter(() => { filter.when = w.dataset.when; }); return; }
+  if (e.target.closest('#filter-clear')) { setFilter(() => { filter.kinds.clear(); filter.q = ''; filter.outcome = ''; filter.when = ''; }); return; }
   const b = e.target.closest('[data-range]');
   if (b) { range = +b.dataset.range; loadRange(); return; }
   const f = e.target.closest('[data-fold]');
@@ -353,7 +463,7 @@ function showFolds() {
   });
 }
 showFolds();
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && detailKey) { history.replaceState(null, '', location.pathname); fromHash(); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && detailKey) { history.replaceState(null, '', location.pathname + location.search); fromHash(); } });
 
 async function loadRange() {
   if (range !== 24) {
@@ -380,5 +490,7 @@ function connect() {
     if (es.readyState === EventSource.CLOSED) { es.close(); setTimeout(connect, 3000); }
   };
 }
+readFilter();
+renderFilter();
 fromHash();
 connect();

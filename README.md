@@ -1,11 +1,12 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/wbq-dark.svg">
-  <img src="docs/wbq-light.svg" alt="" width="64" height="64">
-</picture>
+<img src="docs/bosun.svg" alt="" width="72" height="72">
 
-# wbq
+# Bosun
 
-The queues of a build server where agent sessions build a repository: three queues of
+The build server's crew: queues, a watcher and a dashboard, for building Watchbill with agents. An internal tool for
+the development of Watchbill, not a product. Bosun calls `wb` and holds no rule of its own about the work: who may
+start what, and what passes, stays in `wb`; Bosun decides only when and where. Its command is `wbq`.
+
+Its queues: three queues of
 [task-spooler](https://viric.name/soft/ts/), and a watcher of GitHub.
 
 - **builds** (2 slots): the heavy builds, cargo, containers, packaging.

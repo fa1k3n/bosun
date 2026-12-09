@@ -34,6 +34,8 @@ SOCKS = {q: f'{ROOT}/{q}.sock' for q in ('builds', 'sessions', 'plans')}
 REPO = os.environ.get('WBQ_REPO', 'fa1k3n/watchbill')
 CHECKOUT = os.environ.get('WBQ_CHECKOUT', os.path.expanduser('~/Documents/github/watchbill'))
 SIZES = os.environ.get('WBQ_SIZES', 'feature enhancement defect').split()
+KEEP = int(os.environ.get('WBQ_KEEP', '50') or 50)   # finished jobs a queue keeps, as wbq's
+HISTORY_ROWS = 300   # the newest finished activities the page is sent
 # Claude Code keeps a project's transcripts in a folder named after the project's path.
 TRANSCRIPTS = os.environ.get('WBQ_TRANSCRIPTS') or os.path.expanduser(
     '~/.claude/projects/' + re.sub(r'[^A-Za-z0-9]', '-', CHECKOUT))
@@ -265,6 +267,22 @@ def history(log):
             if d >= 300:
                 hist.append({'name': name, 'start': ln['t'] - d, 'end': ln['t'], 'len': d, 'why': m.group(3)})
     return hist
+
+
+def logged_sessions(log):
+    """Every session the watcher's log saw end: its id (from "started as s<id>"), label, start, end and what ended it.
+    Unlike history(), a short one is kept: this is the page's history, not the forecast's."""
+    st, out = {}, []
+    for ln in log:
+        m = re.match(r'^(\S+): (?:started as s(\d+)|finished(?: \((.*)\))?)', ln['text'])
+        if not m:
+            continue
+        if m.group(2):
+            st[m.group(1)] = (ln['t'], int(m.group(2)))
+        elif m.group(1) in st:
+            t, ident = st.pop(m.group(1))
+            out.append({'id': ident, 'label': m.group(1), 'start': t, 'end': ln['t'], 'why': m.group(3)})
+    return out
 
 
 def size_of(issues, name):
@@ -760,29 +778,29 @@ def collect():
     hist = history(log)
     eta, held, meds = forecast(int(now // 60 * 60), queues['sessions'], sl.get('sessions', 2), hist, issues, blocked())
     days, sessions = TOKENS.summary()
+    # Sessions the watcher saw end whose job the queue no longer keeps (past WBQ_KEEP): history from its log alone.
+    in_tsp = {j['id'] for j in queues['sessions']}
+    logged = [dict(x, queue='sessions', state='finished', cmd='', source='log')
+              for x in logged_sessions(log) if x['id'] not in in_tsp]
     keyed = [((j['queue'], j['id']), j.get('start')) for q in ('sessions', 'plans') for j in queues[q]
-             if j['state'] in ('running', 'finished')]
+             if j['state'] in ('running', 'finished')] + [(('sessions', x['id']), x['start']) for x in logged]
     matched = match_sessions(keyed, sessions)
     wins = windows()
 
     def base(j):
         n = issue_of(j['label'])
         ms = sessions[matched[(j['queue'], j['id'])]]['models'] if (j['queue'], j['id']) in matched else None
-        b = {'queue': j['queue'], 'id': j['id'], 'label': j['label'], 'issue': n, **resources(j, by_use(ms or {}))}
+        b = {'queue': j['queue'], 'id': j['id'], 'label': j['label'], 'issue': n, 'cmd': j.get('cmd', ''),
+             'labels': issues.get(str(n), {}).get('labels', []) if n else [], **resources(j, by_use(ms or {}))}
         if ms is not None:
             b['tokens'] = sum(billed(v) for v in ms.values())
             b['cache_read'] = sum(v[2] for v in ms.values())
         return b
 
-    running, queued, done, builds = [], [], [], []
+    # Every kind of activity (session, planner round, build) in each group: running, queued, finished.
+    running, queued, done = [], [], []
     for q in ('sessions', 'plans', 'builds'):
         for j in queues[q]:
-            if q == 'builds':
-                b = {**base(j), 'state': j['state'], 'start': j.get('start'), 'end': j.get('end'),
-                     'exit': j.get('exit'), 'run': j.get('run'), 'session': j['label'].split('/')[0] if '/' in j['label'] else None}
-                builds.append(b)
-                if j['state'] != 'running':
-                    continue
             if j['state'] == 'running':
                 stalled = os.path.exists(f"{W}/{j['label']}-s{j['id']}.stalled")
                 r = {**base(j), 'state': 'stalled' if stalled else 'running', 'start': j.get('start'),
@@ -790,19 +808,27 @@ def collect():
                 if q == 'sessions' and j['label'] in eta:
                     r.update(median=eta[j['label']]['median'], eta=eta[j['label']]['end'], over=eta[j['label']]['over'])
                 running.append(r)
-            elif j['state'] == 'queued' and q != 'builds':
+            elif j['state'] == 'queued':
                 r = {**base(j), 'enqueued': j.get('enqueued')}
                 if q == 'sessions' and j['label'] in eta:
                     r.update(eta_start=eta[j['label']]['start'], eta=eta[j['label']]['end'])
                 queued.append(r)
             elif j['state'] == 'finished':
-                pr = pr_of(base(j)['issue']) if base(j)['issue'] else None
                 done.append({**base(j), 'start': j.get('start'), 'end': j.get('end'), 'run': j.get('run'),
-                             'exit': j.get('exit'), 'outcome': outcome(j, log),
-                             'pr': {'number': pr['number'], 'state': pr['state'], 'url': pr['url']} if pr else None})
-    done.sort(key=lambda x: x.get('end') or 0, reverse=True)
-    builds.sort(key=lambda x: ({'running': 0, 'queued': 1}.get(x['state'], 2), -(x.get('end') or x.get('start') or 0), -x['id']))
+                             'exit': j.get('exit'), 'outcome': outcome(j, log) if q != 'builds' else None})
+    for x in logged:
+        done.append({**base(x), 'start': x['start'], 'end': x['end'], 'run': int(x['end'] - x['start']),
+                     'exit': None, 'outcome': x['why'], 'source': 'log'})
+    done.sort(key=lambda x: (x.get('end') or 0, x['id']), reverse=True)
+    done = done[:HISTORY_ROWS]
+    for d in done:
+        d['failed'] = d['exit'] is not None and d['exit'] != '0'   # the log tells no exit: a session it saw end is done
+        pr = pr_of(d['issue']) if d['issue'] and d['queue'] != 'builds' else None
+        d['pr'] = {'number': pr['number'], 'state': pr['state'], 'url': pr['url']} if pr else None
+    oldest = {q: min((j.get('end') or j.get('start') or now for j in queues[q] if j['state'] == 'finished'), default=None)
+              for q in SOCKS}
     for h in held:
+        h['labels'] = issues.get(str(h['issue']), {}).get('labels', [])
         pr = pr_of(h['issue'])
         h['pr'] = {'number': pr['number'], 'state': pr['state'], 'url': pr['url']} if pr else None
     counts = {q: sum(1 for j in queues[q] if j['state'] == 'running') for q in SOCKS}
@@ -829,6 +855,9 @@ def collect():
             over_time['days'].append(d)
             for g in SIZES + ['other', 'all']:
                 over_time['groups'].setdefault(g, []).append(median(by.get(g, [])) if by.get(g) else None)
+    by = medians(hist, issues)
+    lengths = [{'label': g, 'median': median(by.get(g, [])), 'count': len(by.get(g, [])), 'total': sum(by.get(g, []))}
+               for g in SIZES + ['other']]
     wdone, wopen = waits(log)
     wdays = [day_of(now - 86400 * i) for i in range(29, -1, -1)]
     whours = {d: 0.0 for d in wdays}
@@ -839,13 +868,16 @@ def collect():
     return {
         'host': os.uname().nodename.split('.')[0], 'repo': REPO, 'cpus': os.cpu_count(),
         'slots': {q: {'used': counts[q], 'total': sl.get(q)} for q in SOCKS},
-        'running': running, 'queued': queued, 'held': held, 'history': done[:60], 'builds': builds[:60],
+        'running': running, 'queued': queued, 'held': held, 'history': done,
+        'history_from': {'keep': KEEP, 'rows': HISTORY_ROWS, 'oldest': oldest,
+                         'log_since': log[0]['t'] if log else None},
         'medians': meds,
         'charts': {
             'samples': SAMPLES.series(24),
             'tokens': tokens,
             'merged': {'days': mdays, 'counts': [merged.get(d, 0) for d in mdays]},
             'medians': over_time,
+            'lengths': lengths,
             'waits': {'days': wdays, 'hours': [round(whours[d], 2) for d in wdays], 'open': wopen,
                       'source': 'watch.log'},
         },
@@ -861,9 +893,16 @@ def detail(queue, ident):
     else:
         jobs = tsp_jobs(queue) or []
         j = next((x for x in jobs if x['id'] == ident), None)
+        if j is None and queue == 'sessions':
+            x = next((x for x in logged_sessions(log) if x['id'] == ident), None)
+            if x:   # a session past WBQ_KEEP: what the watcher's log holds of it
+                j = {'queue': queue, 'id': ident, 'label': x['label'], 'state': 'finished', 'cmd': '', 'logged': x}
         if j is None:
             return None
-        info = tsp_info(j) if j['state'] in ('running', 'finished', 'queued') else {}
+        if 'logged' in j:
+            info = {'start': j['logged']['start'], 'end': j['logged']['end']}
+        else:
+            info = tsp_info(j) if j['state'] in ('running', 'finished', 'queued') else {}
         job = {'queue': queue, 'id': ident, 'label': j['label'], 'state': j['state'], 'cmd': j['cmd'],
                'exit': j.get('exit'), 'run': j.get('run'), 'enqueued': info.get('enqueued'), 'start': info.get('start'),
                'end': info.get('end'), 'issue': issue_of(j['label']), **resources(j)}
@@ -873,6 +912,8 @@ def detail(queue, ident):
             job['window'] = j['label']
             job['window_open'] = j['label'] in windows()
             job['outcome'] = outcome({**j, 'start': info.get('start')}, log) if j['state'] == 'finished' else None
+            if 'logged' in j:
+                job['source'] = 'log'
             job['builds'] = []
             for b in tsp_jobs('builds') or []:
                 if b['label'].startswith(j['label'] + '/'):

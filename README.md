@@ -103,10 +103,24 @@ The page changes nothing; a page that edits will need a login first.
 On the left, small charts with their current values: the load and the memory of the host (1 hour, 24 hours or 7 days),
 the slots in use (a row of boxes per queue, one box per slot: a running job fills one with its id and label, a click opens
 it, an empty box is free), tokens a day by model, pull requests merged a day, the median length of a session per label over
-time, and the time waiting for a person (from the comment `[session] waits for the owner`, as the watcher logs it, to the
-next start of that issue). In the middle, tables of the running jobs, sessions, planner rounds and builds alike (time
-against the median of their label, orange past it, and their ETA), the queued and held ones, the history and the builds.
-A heading folds its table open or shut; the page keeps the choice in the browser. Every job shows what it needs as icons:
+time, the median length per label as bars (one per label of `WBQ_SIZES` and other, with the number of sessions), the
+session time by label as a pie (each label's share of all session time), and the time waiting for a person (from the
+comment `[session] waits for the owner`, as the watcher logs it, to the next start of that issue). The charts of length
+count the sessions of 5 minutes or more that the watcher's log saw start and finish.
+
+In the middle, three groups by when, each holding every kind of activity (session, planner round, build), each row
+tagged with its kind: **Running** (time against the median of its label, orange past it, and the ETA), **Queued**
+(queued and held), and **History** (finished). The history holds the newest `WBQ_KEEP` (50) finished jobs of each queue,
+as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
+and no build); the page says how far back each goes, and shows the newest 300. A heading folds its group open or shut,
+with its count; the page keeps the choice in the browser.
+
+Above the groups, a filter: by kind, by text (every word must be found in the row: its label, `#<issue>`, its id, a
+word of its command, its issue's labels or its outcome), and for the history by outcome (done, failed: a non-zero exit)
+and time (today, 7 days, all). It is kept in the page's address (`?kind=build&outcome=failed&q=659&when=7d`, beside
+`#job/<queue>/<id>` of the open detail), so a filtered view can be bookmarked.
+
+Every job shows what it needs as icons:
 a session Claude, a build a container, a planner round its runner's model (Claude, or Ollama where the runner is
 `local: true`), and a GPU or a HIL rig where the runner's `uses:` in `/etc/watchbill/organisation.yml` names one; the
 tooltip names the model (from the job's tokens, else the plan's stamp, else the runner's planner).

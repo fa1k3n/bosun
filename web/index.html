@@ -19,21 +19,18 @@
 <div class="flex h-[calc(100%-3rem)]">
   <aside id="charts" class="w-80 shrink-0 space-y-3 overflow-y-auto border-r border-slate-800 p-3"></aside>
   <main id="main" class="min-w-0 flex-1 space-y-6 overflow-y-auto p-4">
+    <div id="filter" class="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-xs"></div>
     <section>
       <h2 class="mb-2"><button type="button" data-fold="running" aria-controls="running" class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300"><svg viewBox="0 0 16 16" class="chevron h-3 w-3 transition-transform" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>Running <span id="count-running" class="font-normal normal-case tracking-normal text-slate-600"></span></button></h2>
       <div id="running"></div>
     </section>
     <section>
-      <h2 class="mb-2"><button type="button" data-fold="queued" aria-controls="queued" class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300"><svg viewBox="0 0 16 16" class="chevron h-3 w-3 transition-transform" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>Queued and held <span id="count-queued" class="font-normal normal-case tracking-normal text-slate-600"></span></button></h2>
+      <h2 class="mb-2"><button type="button" data-fold="queued" aria-controls="queued" class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300"><svg viewBox="0 0 16 16" class="chevron h-3 w-3 transition-transform" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>Queued <span id="count-queued" class="font-normal normal-case tracking-normal text-slate-600"></span></button></h2>
       <div id="queued"></div>
     </section>
     <section>
       <h2 class="mb-2"><button type="button" data-fold="history" aria-controls="history" class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300"><svg viewBox="0 0 16 16" class="chevron h-3 w-3 transition-transform" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>History <span id="count-history" class="font-normal normal-case tracking-normal text-slate-600"></span></button></h2>
-      <div id="history"></div>
-    </section>
-    <section>
-      <h2 class="mb-2"><button type="button" data-fold="builds" aria-controls="builds" class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300"><svg viewBox="0 0 16 16" class="chevron h-3 w-3 transition-transform" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>Builds <span id="count-builds" class="font-normal normal-case tracking-normal text-slate-600"></span></button></h2>
-      <div id="builds"></div>
+      <div id="history"><p id="history-note" class="mb-2 text-[11px] text-slate-500"></p><div id="history-rows"></div></div>
     </section>
   </main>
   <aside id="pane" hidden class="w-[36rem] max-w-[50%] shrink-0 overflow-y-auto border-l border-slate-800 bg-slate-900 p-4"></aside>

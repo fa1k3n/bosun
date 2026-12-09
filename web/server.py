@@ -583,9 +583,11 @@ def box(job, median, now):
 
 
 def resource_list(running, queued, sl, fit, conf, last, claude, now):
-    """Each resource: its capacity, what holds it now, what waits for it. The host's memory and cores are held by the
-    needs the jobs declare; Claude by the jobs that use it; each queue's slots by its running jobs; Ollama, a GPU and
-    a HIL rig, where a job or a runner names them, by the jobs that use them (capacity 1)."""
+    """Each resource: its capacity, what holds it now, what waits for it, and its warning where it is over a
+    threshold of the settings (resources.py's warn_*; the host's from the last sample, its 5-minute load). The host's
+    memory and cores are held by the needs the jobs declare; Claude by the jobs that use it; each queue's slots by its
+    running jobs; Ollama, a GPU and a HIL rig, where a job or a runner names them, by the jobs that use them
+    (capacity 1)."""
     mem_total, cpus = host()
     ref = lambda j: {'key': f"{j['queue']}/{j['id']}", 'queue': j['queue'], 'id': j['id'], 'label': j['label'],
                      'icons': j.get('icons', [])}
@@ -596,21 +598,25 @@ def resource_list(running, queued, sl, fit, conf, last, claude, now):
     for name, title, what, cap, unit, use in (
             ('memory', 'Memory', 'memory_gb', round(mem_total / res.GIB, 1), 'GiB',
              round(last['mem_used'] / res.GIB, 1) if last.get('mem_used') is not None else None),
-            ('cores', 'Cores', 'cores', cpus, 'cores', last.get('load1'))):
+            ('cores', 'Cores', 'cores', cpus, 'cores', last.get('load5'))):
         hold = [{**ref(j), 'need': need(j, what)} for j in running]
+        warn = (res.warn_memory(last.get('mem_used'), last.get('mem_total') or mem_total, last.get('swap_used'), conf)
+                if name == 'memory' else res.warn_cores(last.get('load5'), cpus, conf))
         out.append({'name': name, 'title': title, 'kind': 'host', 'unit': unit, 'capacity': cap,
                     'reserve': conf[f'reserve_{what}'], 'declared': conf[f'reserve_{what}'] + sum(h['need'] for h in hold),
-                    'use': use, 'holders': hold, 'waiters': [{**ref(j), 'need': need(j, what)} for j in queued]})
+                    'use': use, 'holders': hold, 'waiters': [{**ref(j), 'need': need(j, what)} for j in queued],
+                    'warning': warn})
     uses = lambda j, n: n in j.get('icons', [])
     out.append({'name': 'claude', 'title': 'Claude', 'kind': 'claude', 'unit': '%', 'capacity': 100, **claude,
-                'holders': [ref(j) for j in running if uses(j, 'claude')],
+                'warning': res.warn_claude(claude, conf), 'holders': [ref(j) for j in running if uses(j, 'claude')],
                 'waiters': [ref(j) for j in queued if uses(j, 'claude')]})
     for q in SOCKS:
         out.append({'name': q, 'title': f'{q.capitalize()} slots', 'kind': 'slots', 'unit': 'slots', 'capacity': sl.get(q),
                     'fits': fit.get(q), 'by_hand': conf[f'{q}_slots'] is not None,
                     'need': {'memory_gb': conf[f'{q}_memory_gb'], 'cores': conf[f'{q}_cores']},
                     'holders': [ref(j) for j in running if j['queue'] == q],
-                    'waiters': [ref(j) for j in queued if j['queue'] == q]})
+                    'waiters': [ref(j) for j in queued if j['queue'] == q],
+                    'warning': res.warn_queue([j for j in queued if j['queue'] == q], conf, now)})
     runners, _ = org()
     named = {u.lower() for r in runners.values() for u in r.get('uses', [])}
     if any(r.get('local') for r in runners.values()):
@@ -618,7 +624,7 @@ def resource_list(running, queued, sl, fit, conf, last, claude, now):
     named |= {n for j in running + queued for n in j.get('icons', []) if n not in ('claude', 'container')}
     for n in sorted(named):
         out.append({'name': n, 'title': {'ollama': 'Ollama', 'gpu': 'GPU', 'hil': 'HIL rig'}.get(n, n), 'kind': 'use',
-                    'unit': 'jobs', 'capacity': 1, 'holders': [ref(j) for j in running if uses(j, n)],
+                    'unit': 'jobs', 'capacity': 1, 'warning': None, 'holders': [ref(j) for j in running if uses(j, n)],
                     'waiters': [ref(j) for j in queued if uses(j, n)]})
     return out
 

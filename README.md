@@ -71,6 +71,13 @@ starts use it (`claude --settings /var/tmp/wbq/claude-settings.json`); any other
 {"type": "command", "command": "wbq statusline"}` in its settings. Until one has, the dashboard counts the tokens of
 the last 5 hours and 7 days from the transcripts against a budget (`claude_budget_5h`, `claude_budget_7d`).
 
+**Warnings.** A resource over its threshold is marked on the dashboard with a "!" in a yellow badge, red at or past
+100 % (the load at or over the cores, memory full, Claude's limit reached), with a tooltip saying what is over and by how
+much. The thresholds are in the same file, with defaults: the cores when the 5-minute load is over 90 % of them
+(`warn_load_pct`); memory when used is over 85 % (`warn_memory_pct`) or swap in use over 1 GiB (`warn_swap_gb`); Claude
+when the 5-hour window or the week is over 80 % (`warn_claude_pct`); a queue when a job has waited longer than 30
+minutes for a slot, from when it was queued (`warn_wait_min`). A warning only shows: it starts and stops nothing.
+
 ## The watcher
 
 `wbq watch`, run by `wbq-watch.timer` every 2 minutes, reads GitHub and the queue:
@@ -134,11 +141,12 @@ the token `WBQ_WEB_TOKEN` of `~/.config/wbq/web.env` (asked once, kept in the br
 without a token set, the settings are shown and cannot be changed. The page speaks plain HTTP: on the LAN, the token
 crosses it in the clear.
 
-On the left, small charts with their current values: the load and the memory of the host (1 hour, 24 hours or 7 days),
-the **resources** (memory and cores held by the needs the jobs declare, Claude's usage, and a row of boxes per queue,
-one box per slot: a running job holds one with its id and label, and its box fills from the left as it runs, against its
-median, full and orange past it, with its ETA in the tooltip; a click opens it, an empty box is free; a click on a
-resource opens it on the right, and again shuts it; the heading leads to the resource page), tokens a day by model,
+On the left, small charts with their current values: the **resources** (memory and cores held by the needs the jobs
+declare, and Claude's usage, a line each; then each queue's slots as boxes, two to a row: a running job holds one with
+its icons, id and label, and its box fills from the left as it runs, against its median, full and orange past it, with
+its ETA in the tooltip; a click opens it, a free slot is a dashed box; a resource over its threshold has its warning
+badge on its line; a click on a resource opens it on the right, and again shuts it; the heading leads to the resource
+page), tokens a day by model,
 pull requests merged a day, the median length per label as bars (one per label of `WBQ_SIZES` and other, with the number of sessions), the
 session time by label as a pie (each label's share of all session time), and the time waiting for a person (from the
 comment `[session] waits for the owner`, as the watcher logs it, to the next start of that issue). The charts of length
@@ -175,8 +183,10 @@ head of its report; for a planner round, the rounds on the plan's ref. The page 
 new state (Server-Sent Events), within a few seconds of a change.
 
 **The resource page** (`#resources`) shows each resource with its capacity, what holds it now (a click opens the job),
-what waits for it, and its use over time (1 hour, 24 hours, 7 days). **The settings** (`#settings`) show the needs, the
-reserve, the slot counts (with what fits) and Claude's budget. A session's median is its label's, as the ETA's; a
+what waits for it, its warning, and its use over time (1 hour, 24 hours, 7 days): for the cores the load, its 5-minute
+average as the kernel gives it with the 1-minute as a thin line, against the cores; for memory, used and swap against
+the total. **The settings** (`#settings`) show the needs, the reserve, the slot counts (with what fits), Claude's budget
+and the thresholds of the warnings. A session's median is its label's, as the ETA's; a
 build's is that of the builds of its kind that ended well (its label's last part, numbers as `#`); a planner round's,
 that of the rounds that ended. A box with no median does not fill.
 
@@ -216,6 +226,6 @@ python3 -m unittest discover -s tests
 Python's own `unittest`, on samples kept in `tests/samples/`, written by hand in the shape of the real files with every
 text made up: `tsp -l` and `tsp -i` of each state, the watcher's files, a plan's log, transcripts. They test the parsers,
 the tokens and the matching of a transcript to a job, the groups of the page, the ETA at a fixed time, and the resources
-(the settings file, the slots that fit, the token, Claude's usage from a status line, a box's fill); `wbq` itself
+(the settings file, the slots that fit, the token, Claude's usage from a status line, a box's fill, the warnings); `wbq` itself
 runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`WBQ_ROOT` points it at a copy of the
 watcher's files). A pull request runs them, and ShellCheck, on Fedora (`.github/workflows/checks.yml`).

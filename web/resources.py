@@ -12,6 +12,13 @@ a key that is missing takes its default:
   builds_slots, sessions_slots, plans_slots
                                        a queue's slots set by hand; empty, the slots are what fits
   claude_budget_5h, claude_budget_7d   tokens: Claude's budget, where Claude Code does not say the plan's own usage
+  warn_load_pct                        a warning when the 5-minute load is over this per cent of the cores (90)
+  warn_memory_pct, warn_swap_gb        a warning when memory used is over this per cent (85), or swap over this (1)
+  warn_claude_pct                      a warning when the 5-hour window or the week is over this per cent (80)
+  warn_wait_min                        a warning when a job has waited longer than this for a slot, minutes (30)
+
+A warning only shows: it starts and stops nothing. It is yellow over its threshold, and red at or past 100 % (the
+load at or over the cores, memory full, Claude's limit reached).
 
 What fits: each queue has one slot, or its count set by hand; then a slot more is given to each queue in turn (builds,
 sessions, plans) while every slot's need still fits in the host less its reserve, in memory and in cores. A queue is
@@ -41,6 +48,8 @@ KEYS = {
     'reserve_memory_gb': (4, 0, False), 'reserve_cores': (1, 0, False),
     'builds_slots': (None, 0, True), 'sessions_slots': (None, 0, True), 'plans_slots': (None, 0, True),
     'claude_budget_5h': (None, 1, True), 'claude_budget_7d': (None, 1, True),
+    'warn_load_pct': (90, 1, False), 'warn_memory_pct': (85, 1, False), 'warn_swap_gb': (1, 0, False),
+    'warn_claude_pct': (80, 1, False), 'warn_wait_min': (30, 1, False),
 }
 WINDOWS = ('five_hour', 'seven_day')
 
@@ -112,7 +121,7 @@ def change(c, new):
 def write(p, c):
     """The settings into the file, whole: written beside it and moved over it, so a reader never sees half."""
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    lines = ['# wbq: what each kind of job needs, what the host keeps back, the slots, Claude\'s budget.',
+    lines = ['# wbq: what each kind of job needs, what the host keeps back, the slots, Claude\'s budget, the warnings.',
              '# Written by the settings of wbq web; see web/resources.py for each key. Empty: the default or none.']
     lines += [f'{k}={"" if c.get(k) is None else c[k]}' for k in KEYS]
     tmp = p + '.new'
@@ -248,6 +257,71 @@ def read_limits(p):
 
 def budget_share(tokens, budget):
     return round(tokens / budget * 100, 1) if budget else None
+
+
+# ---- warnings: a resource over its threshold; they only show ----
+
+def warning(share, limit, text):
+    """A share (per cent) over its limit: red ("over") at or past 100, yellow ("warn") over the limit, else None."""
+    if share is None or (share <= limit and share < 100):
+        return None
+    return {'level': 'over' if share >= 100 else 'warn', 'text': text}
+
+
+def worst(*ws):
+    """The warnings of one resource as one: red where one is red, their texts a line each."""
+    ws = [w for w in ws if w]
+    if not ws:
+        return None
+    return {'level': 'over' if any(w['level'] == 'over' for w in ws) else 'warn', 'text': '\n'.join(w['text'] for w in ws)}
+
+
+def warn_cores(load5, cores, c):
+    """The host's cores, by the 5-minute load against them."""
+    if load5 is None or not cores:
+        return None
+    share = load5 / cores * 100
+    return warning(share, c['warn_load_pct'], f'The 5-minute load {load5:.2f} is {share:.0f} % of the {cores} cores, '
+                                              f'over {c["warn_load_pct"]} %.')
+
+
+def warn_memory(used, total, swap_used, c):
+    """The host's memory: used against the total, and swap in use."""
+    mem = None
+    if used is not None and total:
+        share = used / total * 100
+        mem = warning(share, c['warn_memory_pct'], f'Memory used is {used / GIB:.1f} GiB, {share:.0f} % of '
+                                                   f'{total / GIB:.1f} GiB, over {c["warn_memory_pct"]} %.')
+    swap = None
+    if swap_used is not None and swap_used > c['warn_swap_gb'] * GIB:
+        swap = {'level': 'warn', 'text': f'Swap in use is {swap_used / GIB:.1f} GiB, over {c["warn_swap_gb"]} GiB.'}
+    return worst(mem, swap)
+
+
+def warn_claude(claude, c):
+    """Claude: the 5-hour window or the week, each its per cent used."""
+    out = []
+    for w, name in (('five_hour', '5 hours'), ('seven_day', '7 days')):
+        used = (claude.get(w) or {}).get('used')
+        if used is not None:
+            out.append(warning(used, c['warn_claude_pct'], f'Claude: {name} at {used:.0f} %, over '
+                                                           f'{c["warn_claude_pct"]} %'
+                                                           + (', the limit reached.' if used >= 100 else '.')))
+    return worst(*out)
+
+
+def warn_queue(waiters, c, now):
+    """A queue: a job waiting for a slot longer than warn_wait_min, from when it was queued; the longest is named."""
+    limit = c['warn_wait_min'] * 60
+    late = sorted((j for j in waiters if j.get('enqueued') is not None and now - j['enqueued'] > limit),
+                  key=lambda j: j['enqueued'])
+    if not late:
+        return None
+    waited = int(now - late[0]['enqueued']) // 60
+    h, m = divmod(waited, 60)
+    more = f' ({len(late)} jobs are over it)' if len(late) > 1 else ''
+    return {'level': 'warn', 'text': f'{late[0]["label"]} has waited {f"{h}h{m:02d}m" if h else f"{m}m"} for a slot, '
+                                     f'over {c["warn_wait_min"]} minutes{more}.'}
 
 
 # ---- a job's box ----

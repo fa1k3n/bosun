@@ -148,5 +148,83 @@ class Fill(unittest.TestCase):
         self.assertEqual(res.fill(NOW + 60, 3600, NOW), (0.0, False))   # a clock a little ahead
 
 
+class Warnings(unittest.TestCase):
+    """A resource over its threshold: yellow ("warn"), red ("over") at or past 100 %, else none. Defaults."""
+    C = res.parse('')
+
+    def test_the_defaults(self):
+        c = self.C
+        self.assertEqual((c['warn_load_pct'], c['warn_memory_pct'], c['warn_swap_gb'], c['warn_claude_pct'],
+                          c['warn_wait_min']), (90, 85, 1, 80, 30))
+
+    def test_cores_by_the_5_minute_load(self):
+        self.assertIsNone(res.warn_cores(7.2, 8, self.C))          # 90 %: not over
+        w = res.warn_cores(7.6, 8, self.C)                         # 95 %
+        self.assertEqual(w['level'], 'warn')
+        self.assertIn('95 %', w['text'])
+        self.assertIn('90 %', w['text'])
+        self.assertEqual(res.warn_cores(8.8, 8, self.C)['level'], 'over')   # 110 %
+        self.assertIsNone(res.warn_cores(None, 8, self.C))
+
+    def test_memory_used(self):
+        self.assertIsNone(res.warn_memory(20 * GIB, 32 * GIB, 0, self.C))                 # 62.5 %
+        w = res.warn_memory(28 * GIB, 32 * GIB, 0, self.C)                               # 87.5 %
+        self.assertEqual(w['level'], 'warn')
+        self.assertIn('88 %', w['text'])
+        self.assertEqual(res.warn_memory(32 * GIB, 32 * GIB, 0, self.C)['level'], 'over')   # full
+        self.assertIsNone(res.warn_memory(None, 32 * GIB, None, self.C))
+
+    def test_swap_in_use(self):
+        self.assertIsNone(res.warn_memory(8 * GIB, 32 * GIB, GIB, self.C))               # 1 GiB: not over
+        w = res.warn_memory(8 * GIB, 32 * GIB, 3 * GIB, self.C)
+        self.assertEqual(w['level'], 'warn')
+        self.assertIn('Swap', w['text'])
+        both = res.warn_memory(28 * GIB, 32 * GIB, 3 * GIB, self.C)
+        self.assertIn('Swap', both['text'])
+        self.assertIn('88 %', both['text'])
+
+    def test_claude_either_window(self):
+        u = lambda a, b: {'five_hour': {'used': a}, 'seven_day': {'used': b}}
+        self.assertIsNone(res.warn_claude(u(80, 46), self.C))
+        w = res.warn_claude(u(35, 84), self.C)
+        self.assertEqual(w['level'], 'warn')
+        self.assertIn('7 days', w['text'])
+        self.assertEqual(res.warn_claude(u(100, 46), self.C)['level'], 'over')   # the limit reached
+        self.assertIsNone(res.warn_claude(u(None, None), self.C))
+        self.assertIsNone(res.warn_claude({'five_hour': None, 'seven_day': None}, self.C))
+
+    def test_a_job_waiting_for_a_slot(self):
+        j = lambda i, mins: {'queue': 'sessions', 'id': i, 'label': f'issue-{i}', 'enqueued': NOW - mins * 60}
+        self.assertIsNone(res.warn_queue([j(1, 30), j(2, 5)], self.C, NOW))       # 30 minutes: not over
+        w = res.warn_queue([j(1, 31), j(2, 45), {'queue': 'sessions', 'id': 3, 'label': 'issue-3', 'enqueued': None}], self.C, NOW)
+        self.assertEqual(w['level'], 'warn')
+        self.assertIn('issue-2', w['text'])
+        self.assertIn('45m', w['text'])
+        self.assertIsNone(res.warn_queue([{'queue': 'builds', 'id': 4, 'label': 'x', 'enqueued': None}], self.C, NOW))
+
+    def test_thresholds_of_the_settings(self):
+        c = res.parse('warn_load_pct=50\nwarn_memory_pct=10\nwarn_swap_gb=0\nwarn_claude_pct=30\nwarn_wait_min=1\n')
+        self.assertEqual(res.warn_cores(4.4, 8, c)['level'], 'warn')
+        self.assertEqual(res.warn_memory(4 * GIB, 32 * GIB, 0, c)['level'], 'warn')
+        self.assertEqual(res.warn_memory(GIB, 32 * GIB, 1, c)['level'], 'warn')     # any swap at 0
+        self.assertEqual(res.warn_claude({'five_hour': {'used': 35}}, c)['level'], 'warn')
+        self.assertEqual(res.warn_queue([{'queue': 'plans', 'id': 1, 'label': 'plan-1', 'enqueued': NOW - 120}], c,
+                                        NOW)['level'], 'warn')
+
+    def test_thresholds_written_and_checked(self):
+        c, err = res.change(self.C, {'warn_load_pct': '120', 'warn_swap_gb': '0', 'warn_wait_min': 5})
+        self.assertIsNone(err)
+        self.assertEqual((c['warn_load_pct'], c['warn_swap_gb'], c['warn_wait_min']), (120, 0, 5))
+        for bad in ({'warn_load_pct': '0'}, {'warn_memory_pct': ''}, {'warn_swap_gb': '-1'}, {'warn_wait_min': 'x'}):
+            self.assertIsNotNone(res.change(self.C, bad)[1], bad)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, 'resources')
+            res.write(p, c)
+            with open(p) as f:
+                text = f.read()
+            self.assertIn('warn_load_pct=120\n', text)
+            self.assertEqual(res.read(p), c)
+
+
 if __name__ == '__main__':
     unittest.main()

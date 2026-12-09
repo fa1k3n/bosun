@@ -251,18 +251,20 @@ plan() {
   active "plan-$n" "$P" && { echo "wbq plan: plan-$n is already queued or running" >&2; return 1; }
   job=$(job_of "$n"); [ -n "$job" ] && [ -z "$p" ] && p=$(plan_of "$job")
   [ -n "$p" ] || p=$(plan_name "$n") || return 1
+  # With -n each step is said as git says it, "would:"; without, nothing is said before it is done.
+  w=""; [ $dry = 1 ] && w="would: "
   if [ -n "$job" ]; then echo "job ${job%"${job#????????????}"} holds github $n"
-  else echo "wb add --from github $n"; fi
+  else [ $dry = 1 ] && echo "${w}wb add --from github $n"; fi
   if (cd "$CHECKOUT" && wb plan list 2>/dev/null) | grep -qx "$p"; then echo "plan $p is there"; mk=0
-  else echo "wb plan ${job:-<the new job>} -b $p"; mk=1; fi
-  echo "queue in plans: window plan-$n, wb start planner $p, in $CHECKOUT"
-  [ $dry = 1 ] && return 0
+  else [ $dry = 1 ] && echo "${w}wb plan ${job:-<the new job>} -b $p"; mk=1; fi
+  [ $dry = 1 ] && { echo "${w}queue in plans: window plan-$n, wb start planner $p, in $CHECKOUT"; return 0; }
   if [ -z "$job" ]; then
     (cd "$CHECKOUT" && wb add --from github "$n") || return 1
     job=$(job_of "$n"); [ -n "$job" ] || { echo "wbq plan: wb add made no job of github $n" >&2; return 1; }
   fi
   if [ $mk = 1 ]; then (cd "$CHECKOUT" && wb plan "$job" -b "$p") || return 1; fi
-  q $P -L "plan-$n" "$0" run-plan "plan-$n" "$p"
+  id=$(q $P -L "plan-$n" "$0" run-plan "plan-$n" "$p") || return 1
+  echo "queued in plans as p$id: window plan-$n, wb start planner $p"
 }
 
 # The bot speaks on the issue as itself.
@@ -334,6 +336,18 @@ watch() {
       log "$name: $gone, but it is running (s$id); left running"
       [ "$dry" = 1 ] || : > "$W/$name-s$id.unwanted"
     fi
+  done
+  # A ready pull request that no longer merges with main is brought up to date: its issue is queued, once for
+  # each head. A draft is left to the session that works on it, which brings main in before it is made ready.
+  gh pr list -R "$R" --state open --json number,headRefName,headRefOid,isDraft,mergeable \
+    -q '.[]|select((.isDraft|not) and .mergeable == "CONFLICTING")|"\(.number) \(.headRefName) \(.headRefOid)"' |
+  while read -r pr br head; do
+    n=$(printf '%s\n' "$br" | sed -n 's/^issue-\([0-9]*\)-.*/\1/p'); [ -n "$n" ] || continue
+    [ -e "$W/uplift-$pr-$head" ] && continue
+    active "issue-$n" && continue
+    log "PR #$pr: no longer merges with main; queued issue-$n to bring main in"
+    [ "$dry" = 1 ] && continue
+    "$0" enqueue "$n" > /dev/null && : > "$W/uplift-$pr-$head"
   done
   # A review requested from the bot starts a round, once.
   gh pr list -R "$R" --search "review-requested:$BOT is:open" --json number,headRefName -q '.[]|"\(.number) \(.headRefName)"' |

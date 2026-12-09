@@ -48,6 +48,9 @@ The ETA of a session is a forecast, and changes nothing. A piece takes the media
   assignment; the assignment stays. An issue blocked by an open issue waits, and is queued when the blocker closes.
 - **A review requested from the bot** on an open pull request whose branch is
   `issue-<n>-…` queues `wbq enqueue <n>`, once, and clears the request.
+- **A ready pull request that no longer merges with `main`** (GitHub says `CONFLICTING`) queues
+  `wbq enqueue <n>` for its issue, once for each head, so the session brings `main` in and has the merge looked at.
+  A draft is left to the session working on it.
 - **A finished session** has its window closed, which frees its slot. Finished means its last step is on
   GitHub after it started: the bot's approval at the pull request's head, its review that requests changes, a comment on
   the issue starting `[session] waits for the owner`, the pull request merged or closed; or its report

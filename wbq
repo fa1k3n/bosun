@@ -39,7 +39,9 @@
 #                                     with > copied in at its end; the log goes when the queue forgets the job
 # wbq buildwait <label> <command...>  queue a heavy build and wait for it (for briefs); its exit status. It says the
 #                                     build's id on standard error, to read its log with wbq out b<id>
-# wbq session <name> <brief>          queue a session: a window <name>, claude reading <brief>
+# wbq session <name> <brief>          queue a session: a window <name>, claude reading <brief>. The name is
+#                                     [A-Za-z0-9._-]+, not starting with a dot; the watcher ends the session when
+#                                     /var/tmp/<name>-report.md is written (for issue-<n>, /var/tmp/wb-<n>-report.md)
 # wbq enqueue <issue>                 queue a session that takes the issue from where it stands to ready,
 #                                     from the brief ~/.config/wbq/enqueue.md; -n shows the brief, queues nothing.
 #                                     The bot is assigned to the issue and comments [enqueued], then [started]
@@ -65,7 +67,8 @@
 # WBQ_CHECKOUT (where a session starts), WBQ_STALL (minutes unchanged before stalled, 30),
 # WBQ_SIZES (the labels the ETA sizes a piece by, in order: feature enhancement defect),
 # WBQ_KEEP (finished jobs a queue keeps, the newest, 50), WBQ_WEB_DIR (where the dashboard and eta.py are,
-# ~/.local/share/wbq/web), WBQ_ROOT (the queues' sockets and the watcher's files, /var/tmp/wbq; the tests set it)
+# ~/.local/share/wbq/web), WBQ_ROOT (the queues' sockets and the watcher's files, /var/tmp/wbq; the tests set it),
+# WBQ_REPORTS (where the sessions write their reports, /var/tmp; the tests set it)
 set -u
 VERSION=dev  # install.sh writes the revision here
 ROOT=${WBQ_ROOT:-/var/tmp/wbq}
@@ -74,7 +77,7 @@ W=$ROOT/watch; mkdir -p "$W"
 R=${WBQ_REPO:-fa1k3n/watchbill}; BOT=${WBQ_BOT:-fa1k3n-bot}
 CHECKOUT=${WBQ_CHECKOUT:-$HOME/Documents/github/watchbill}; STALL=${WBQ_STALL:-30}
 SIZES=${WBQ_SIZES:-feature enhancement defect}; KEEP=${WBQ_KEEP:-50}
-WEB=${WBQ_WEB_DIR:-$HOME/.local/share/wbq/web}
+WEB=${WBQ_WEB_DIR:-$HOME/.local/share/wbq/web}; REPORTS=${WBQ_REPORTS:-/var/tmp}
 q() { TS_SOCKET=$1; export TS_SOCKET; shift; tsp "$@"; }
 # The jobs of a queue, one line each: tsp prints a command of several lines over several lines,
 # so only a line that starts with a job's id and its state is a job.
@@ -394,9 +397,22 @@ active() { jobs "${2:-$S}" | awk -v n="[$1]" '($2 == "running" || $2 == "queued"
 pr_of() { awk -v n="$1" -F '\t' 'index($2, "issue-" n "-") == 1 { print; exit }' "$PRS"; }
 after() { # $1 jq list of times, from gh api; true when the last is after $2 (epoch)
   t=$(gh api "$1" -q "$2" 2>/dev/null | tail -n 1); [ -n "$t" ] && [ "$(epoch "$t")" -gt "$3" ]; }
-finished() { # $1 issue, $2 session start (epoch): its last step is on GitHub, or its report is written
-  n=$1; st=$2
-  r=/var/tmp/wb-$n-report.md; [ -f "$r" ] && [ "$(stat -c %Y "$r")" -gt "$st" ] && { why="report"; return 0; }
+# A session's label is a name a person chose, and paths are built from it: only a plain name, [A-Za-z0-9._-]+ not
+# starting with a dot, is one; a session with another label is refused when it is queued, and never read by the watcher.
+plain() { case $1 in ''|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac; }
+# The report of a session: $REPORTS/wb-<n>-report.md for issue-<n>, $REPORTS/<label>-report.md for any other label.
+# The coordinator's window home is never a session's.
+report_of() { plain "$1" && [ "$1" != home ] || return 1
+  case $1 in issue-*) echo "$REPORTS/wb-${1#issue-}-report.md" ;; *) echo "$REPORTS/$1-report.md" ;; esac; }
+finished() { # $1 a session's label, $2 its start (epoch): its report is written after it began, or, for issue-<n>, its
+  # last step is on GitHub. A report whose first 5 lines say it waits for the owner sets $waits.
+  name=$1; st=$2; waits=""
+  r=$(report_of "$name") || return 1
+  if [ -f "$r" ] && [ "$(stat -c %Y "$r")" -gt "$st" ]; then
+    why="report"; head -n 5 "$r" | grep -qi 'waits for the owner' && waits=": waits for the owner"
+    return 0
+  fi
+  n=${name#issue-}; [ "$n" != "$name" ] || return 1
   line=$(pr_of "$n"); [ -n "$line" ] || return 1
   pr=$(printf '%s\n' "$line" | cut -f1); head=$(printf '%s\n' "$line" | cut -f3); state=$(printf '%s\n' "$line" | cut -f4)
   # A pull request merged or closed before the session began is an earlier piece's (#371 had one from 2026-11-29).
@@ -508,13 +524,14 @@ watch() {
   jobs "$S" | while read -r id state rest; do
     [ "$state" = running ] || continue
     name=$(label_of "$state" "$rest"); n=${name#issue-}
+    [ -z "$name" ] || plain "$name" || continue   # a label that is no plain name: no path is built from it
     st=$(epoch "$(info "$S" "$id" | sed -n 's/^Start time: //p')")
     if [ "$n" != "$name" ] && [ ! -e "$W/started-$id" ]; then
       log "$name: started as s$id; said [started] on #$n"
       [ "$dry" = 1 ] || { bot issue comment "$n" -R "$R" --body "[started] issue-$n has a slot on $(hostname -s), session s$id. Watch it with \`wbq attach issue-$n\`." > /dev/null && : > "$W/started-$id"; }
     fi
-    if [ "$n" != "$name" ] && finished "$n" "$st"; then
-      log "$name: finished ($why); closed its window"
+    if [ -n "$name" ] && finished "$name" "$st"; then
+      log "$name: finished ($why)$waits; closed its window"
       [ "$dry" = 1 ] || { tmux kill-window -t "watchbill:$name" 2>/dev/null; rm -f "$W/$name-s$id.hash" "$W/$name-s$id.stalled"; }
       continue
     fi
@@ -580,7 +597,8 @@ case "${1:-show}" in
   build) shift; build "$@" ;;
   buildwait) shift; id=$(build "$@") || exit 1; echo "wbq: build b$id; its log: wbq out b$id" >&2; q "$B" -w "$id" ;;
   run-build) shift; run_build "$@" ;;
-  session) n=$2; brief=$3
+  session) n=${2:-}; brief=${3:-}
+    plain "$n" || { echo "wbq session: a session's name is [A-Za-z0-9._-]+, not starting with a dot; its report is /var/tmp/<name>-report.md" >&2; exit 2; }
     q "$S" -L "$n" "$0" run-session "$n" "$brief" ;;
   run-session) # the job of a session, run by tsp: its window is held by id, never by name
     n=$2; brief=$3

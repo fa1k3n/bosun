@@ -582,9 +582,10 @@ def box(job, median, now):
             'eta': job['start'] + median if f is not None else None}
 
 
-def resource_list(running, queued, sl, fit, conf, last, claude, now):
+def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=()):
     """Each resource: its capacity, what holds it now, what waits for it, and its warning where it is over a
-    threshold of the settings (resources.py's warn_*; the host's from the last sample, its 5-minute load). The host's
+    threshold of the settings (resources.py's warn_*; the host's from the last sample, its 5-minute load, and the
+    swap-in rates of the last three samples). The host's
     memory and cores are held by the needs the jobs declare; Claude by the jobs that use it; each queue's slots by its
     running jobs; Ollama, a GPU and a HIL rig, where a job or a runner names them, by the jobs that use them
     (capacity 1)."""
@@ -595,17 +596,24 @@ def resource_list(running, queued, sl, fit, conf, last, claude, now):
     def need(j, what):
         return conf[f"{j['queue']}_{what}"]
     out = []
+    total = last.get('mem_total') or mem_total
+    avail = last.get('mem_available', total - last['mem_used'] if last.get('mem_used') is not None else None)
+    rates = res.swapin_rates(list(recent))
     for name, title, what, cap, unit, use in (
             ('memory', 'Memory', 'memory_gb', round(mem_total / res.GIB, 1), 'GiB',
              round(last['mem_used'] / res.GIB, 1) if last.get('mem_used') is not None else None),
             ('cores', 'Cores', 'cores', cpus, 'cores', last.get('load5'))):
         hold = [{**ref(j), 'need': need(j, what)} for j in running]
-        warn = (res.warn_memory(last.get('mem_used'), last.get('mem_total') or mem_total, last.get('swap_used'), conf)
+        warn = (res.warn_memory(avail, total, rates, conf)
                 if name == 'memory' else res.warn_cores(last.get('load5'), cpus, conf))
         out.append({'name': name, 'title': title, 'kind': 'host', 'unit': unit, 'capacity': cap,
                     'reserve': conf[f'reserve_{what}'], 'declared': conf[f'reserve_{what}'] + sum(h['need'] for h in hold),
                     'use': use, 'holders': hold, 'waiters': [{**ref(j), 'need': need(j, what)} for j in queued],
                     'warning': warn})
+        if name == 'memory':
+            out[-1].update(available=round(avail / res.GIB, 1) if avail is not None else None,
+                           swapin=round(rates[-1], 1) if rates and rates[-1] is not None else None,
+                           warn_swapin_per_s=conf['warn_swapin_per_s'])
     uses = lambda j, n: n in j.get('icons', [])
     out.append({'name': 'claude', 'title': 'Claude', 'kind': 'claude', 'unit': '%', 'capacity': 100, **claude,
                 'warning': res.warn_claude(claude, conf), 'holders': [ref(j) for j in running if uses(j, 'claude')],
@@ -678,10 +686,19 @@ class Samples:
                     k, _, v = line.partition(':')
                     mem[k] = int(v.split()[0]) * 1024
             s['mem_used'] = mem['MemTotal'] - mem['MemAvailable']
+            s['mem_available'] = mem['MemAvailable']
             s['mem_total'] = mem['MemTotal']
             s['swap_used'] = mem['SwapTotal'] - mem['SwapFree']
             s['swap_total'] = mem['SwapTotal']
         except (OSError, KeyError, ValueError, IndexError):
+            pass
+        try:   # the pages swapped in and out since the host started: their rate is worked out between samples
+            with open('/proc/vmstat') as f:
+                for line in f:
+                    k, _, v = line.partition(' ')
+                    if k in ('pswpin', 'pswpout'):
+                        s[k] = int(v)
+        except (OSError, ValueError):
             pass
         s['slots'] = counts
         os.makedirs(STATE_DIR, exist_ok=True)
@@ -701,14 +718,26 @@ class Samples:
                 self.compacted = time.time()
 
     def series(self, hours):
-        """The samples of the last hours, in at most 300 buckets, each holding the highest value in it."""
+        """The samples of the last hours, in at most 300 buckets, each holding the highest value in it; but memory
+        available, the lowest (a sample of before it was kept: the total less used). The swap-in rate (pages a second,
+        res.swapin_rate) is a sample's against the one before, the highest of the bucket; a sample with no pswpin (of
+        before it was kept) has none, so the chart's line starts at the second sample that has it. Also the last
+        sample, and the last three, of which the memory's warning takes the last two rates."""
         step = max(SAMPLE_EVERY, int(hours * 3600 / 300))
         cut = (time.time() - hours * 3600) // step * step   # buckets on fixed bounds, so a bucket changes only when a sample lands in it
         buckets = {}
         with self.lock:
             rows = [s for s in self.data if s['t'] >= cut]
+        prev = None
         for s in rows:
             b = buckets.setdefault(int((s['t'] - cut) // step), {'t': int(cut + (s['t'] - cut) // step * step)})
+            avail = s.get('mem_available', s['mem_total'] - s['mem_used'] if 'mem_total' in s and 'mem_used' in s else None)
+            if avail is not None:
+                b['mem_available'] = min(b.get('mem_available', avail), avail)
+            rate = res.swapin_rate(prev, s) if prev else None
+            if rate is not None:
+                b['swapin'] = round(max(b.get('swapin', 0), rate), 1)
+            prev = s
             for k in ('load1', 'load5', 'mem_used', 'swap_used', 'claude5', 'claude7'):
                 if k in s:
                     b[k] = max(b.get(k, 0), s[k])
@@ -720,7 +749,7 @@ class Samples:
                     b.setdefault(kind, {})[q] = max(b.get(kind, {}).get(q, 0), n)
         out = [buckets[k] for k in sorted(buckets)]
         last = rows[-1] if rows else None
-        return {'hours': hours, 'step': step, 'points': out, 'last': last}
+        return {'hours': hours, 'step': step, 'points': out, 'last': last, 'recent': rows[-3:]}
 
 
 SAMPLES = None
@@ -905,7 +934,8 @@ def collect():
     mem_total, cpus = host()
     fit = res.fits(conf, mem_total, cpus)
     samples = SAMPLES.series(24)
-    resources_ = resource_list(running, queued, sl, fit, conf, samples['last'] or {}, claude_use(conf, now), now)
+    resources_ = resource_list(running, queued, sl, fit, conf, samples['last'] or {}, claude_use(conf, now), now,
+                               samples.get('recent') or ())
     wdone, wopen = waits(log)
     wdays = [day_of(now - 86400 * i) for i in range(29, -1, -1)]
     whours = {d: 0.0 for d in wdays}

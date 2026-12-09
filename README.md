@@ -72,11 +72,14 @@ starts use it (`claude --settings /var/tmp/wbq/claude-settings.json`); any other
 the last 5 hours and 7 days from the transcripts against a budget (`claude_budget_5h`, `claude_budget_7d`).
 
 **Warnings.** A resource over its threshold is marked on the dashboard with a "!" in a yellow badge, red at or past
-100 % (the load at or over the cores, memory full, Claude's limit reached), with a tooltip saying what is over and by how
-much. The thresholds are in the same file, with defaults: the cores when the 5-minute load is over 90 % of them
-(`warn_load_pct`); memory when used is over 85 % (`warn_memory_pct`) or swap in use over 1 GiB (`warn_swap_gb`); Claude
-when the 5-hour window or the week is over 80 % (`warn_claude_pct`); a queue when a job has waited longer than 30
-minutes for a slot, from when it was queued (`warn_wait_min`). A warning only shows: it starts and stops nothing.
+100 % (the load at or over the cores, memory under 5 % available, Claude's limit reached), with a tooltip saying what is
+over and by how much. The thresholds are in the same file, with defaults: the cores when the 5-minute load is over 90 %
+of them (`warn_load_pct`); memory when available (`MemAvailable`) is under 15 % of the total (`warn_available_pct`), or
+when pages are swapped back in faster than 100 a second over each of the last two samples, so that one spike does not
+warn (`warn_swapin_per_s`, from `pswpin` of `/proc/vmstat`). The amount of swap in use does not warn: on zram it holds
+idle pages, harmless where they sit. `warn_memory_pct` and `warn_swap_gb`, of before, are ignored where a file still has
+them; Claude when the 5-hour window or the week is over 80 % (`warn_claude_pct`); a queue when a job has waited
+longer than 30 minutes for a slot, from when it was queued (`warn_wait_min`). A warning only shows: it starts and stops nothing.
 
 ## The watcher
 
@@ -184,14 +187,15 @@ new state (Server-Sent Events), within a few seconds of a change.
 
 **The resource page** (`#resources`) shows each resource with its capacity, what holds it now (a click opens the job),
 what waits for it, its warning, and its use over time (1 hour, 24 hours, 7 days): for the cores the load, its 5-minute
-average as the kernel gives it with the 1-minute as a thin line, against the cores; for memory, used and swap against
-the total. **The settings** (`#settings`) show the needs, the reserve, the slot counts (with what fits), Claude's budget
+average as the kernel gives it with the 1-minute as a thin line, against the cores; for memory, used and available
+against the total, and under it the pages swapped in a second against the warning's threshold (a sample of before the
+rate was kept has none: the line starts at the second sample that has it). **The settings** (`#settings`) show the needs, the reserve, the slot counts (with what fits), Claude's budget
 and the thresholds of the warnings. A session's median is its label's, as the ETA's; a
 build's is that of the builds of its kind that ended well (its label's last part, numbers as `#`); a planner round's,
 that of the rounds that ended. A box with no median does not fill.
 
 It reads what `wbq` reads, and changes no job: task-spooler is asked only with `-l`, `-i` and `-S`. The ETA follows the
-same rule, from `web/eta.py`; the resources', from `web/resources.py`. It writes its samples of load, memory, slots and
+same rule, from `web/eta.py`; the resources', from `web/resources.py`. It writes its samples of load, memory, swap (with `pswpin` and `pswpout`), slots and
 Claude's usage, every 30 seconds, to `/var/tmp/wbq/web/samples.jsonl`, keeping 7 days, and the settings' file.
 
 **Tokens.** The figures come from Claude Code's transcripts of the checkout (`~/.claude/projects/<the checkout's path>/`,

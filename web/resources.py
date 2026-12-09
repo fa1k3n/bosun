@@ -13,12 +13,19 @@ a key that is missing takes its default:
                                        a queue's slots set by hand; empty, the slots are what fits
   claude_budget_5h, claude_budget_7d   tokens: Claude's budget, where Claude Code does not say the plan's own usage
   warn_load_pct                        a warning when the 5-minute load is over this per cent of the cores (90)
-  warn_memory_pct, warn_swap_gb        a warning when memory used is over this per cent (85), or swap over this (1)
+  warn_available_pct                   a warning when memory available is under this per cent of the total (15);
+                                       red under 5 %
+  warn_swapin_per_s                    a warning when pages are swapped back in faster than this, pages a second,
+                                       over each of the last two samples, so that one spike does not warn (100)
   warn_claude_pct                      a warning when the 5-hour window or the week is over this per cent (80)
   warn_wait_min                        a warning when a job has waited longer than this for a slot, minutes (30)
 
 A warning only shows: it starts and stops nothing. It is yellow over its threshold, and red at or past 100 % (the
-load at or over the cores, memory full, Claude's limit reached).
+load at or over the cores, memory under 5 % available, Claude's limit reached). The amount of swap in use does not warn:
+on zram it holds idle pages, harmless where they sit; what slows the host is pages swapped back in because they are
+needed now (pswpin of /proc/vmstat).
+
+A key the file has that is not one of these, as warn_memory_pct and warn_swap_gb of before, is ignored.
 
 What fits: each queue has one slot, or its count set by hand; then a slot more is given to each queue in turn (builds,
 sessions, plans) while every slot's need still fits in the host less its reserve, in memory and in cores. A queue is
@@ -48,9 +55,11 @@ KEYS = {
     'reserve_memory_gb': (4, 0, False), 'reserve_cores': (1, 0, False),
     'builds_slots': (None, 0, True), 'sessions_slots': (None, 0, True), 'plans_slots': (None, 0, True),
     'claude_budget_5h': (None, 1, True), 'claude_budget_7d': (None, 1, True),
-    'warn_load_pct': (90, 1, False), 'warn_memory_pct': (85, 1, False), 'warn_swap_gb': (1, 0, False),
+    'warn_load_pct': (90, 1, False), 'warn_available_pct': (15, 1, False), 'warn_swapin_per_s': (100, 0, False),
     'warn_claude_pct': (80, 1, False), 'warn_wait_min': (30, 1, False),
 }
+MOST = {'warn_available_pct': 100}   # a key's most allowed, where it has one
+RED_AVAILABLE_PCT = 5
 WINDOWS = ('five_hour', 'seven_day')
 
 
@@ -75,7 +84,7 @@ def value(key, raw):
         n = int(raw)
     except ValueError:
         raise ValueError(f'{key}: a whole number') from None
-    if n < least or (key.endswith('_slots') and n > MAX_SLOTS):
+    if n < least or (key.endswith('_slots') and n > MAX_SLOTS) or n > MOST.get(key, n):
         raise ValueError(f'{key}: {n} is out of range')
     return n
 
@@ -285,16 +294,35 @@ def warn_cores(load5, cores, c):
                                               f'over {c["warn_load_pct"]} %.')
 
 
-def warn_memory(used, total, swap_used, c):
-    """The host's memory: used against the total, and swap in use."""
+def swapin_rate(a, b):
+    """Pages swapped in a second between two samples, from their pswpin; None where one has none (a sample of before
+    it was kept), no time passed, or the counter went back (the host restarted)."""
+    x, y = a.get('pswpin'), b.get('pswpin')
+    if x is None or y is None or b['t'] <= a['t'] or y < x:
+        return None
+    return (y - x) / (b['t'] - a['t'])
+
+
+def swapin_rates(samples):
+    """The swap-in rate between each sample and the next, oldest first."""
+    return [swapin_rate(a, b) for a, b in zip(samples, samples[1:])]
+
+
+def warn_memory(available, total, rates, c):
+    """The host's memory: available against the total, and pages swapped in, over each of the last two rates."""
     mem = None
-    if used is not None and total:
-        share = used / total * 100
-        mem = warning(share, c['warn_memory_pct'], f'Memory used is {used / GIB:.1f} GiB, {share:.0f} % of '
-                                                   f'{total / GIB:.1f} GiB, over {c["warn_memory_pct"]} %.')
+    if available is not None and total:
+        share = available / total * 100
+        red = share < RED_AVAILABLE_PCT
+        if red or share < c['warn_available_pct']:
+            mem = {'level': 'over' if red else 'warn',
+                   'text': f'Memory available is {available / GIB:.1f} GiB, {share:.0f} % of {total / GIB:.1f} GiB, '
+                           f'under {RED_AVAILABLE_PCT if red else c["warn_available_pct"]} %.'}
     swap = None
-    if swap_used is not None and swap_used > c['warn_swap_gb'] * GIB:
-        swap = {'level': 'warn', 'text': f'Swap in use is {swap_used / GIB:.1f} GiB, over {c["warn_swap_gb"]} GiB.'}
+    last = list(rates)[-2:]
+    if len(last) == 2 and all(r is not None and r > c['warn_swapin_per_s'] for r in last):
+        swap = {'level': 'warn', 'text': f'Pages are swapped in at {last[-1]:.0f} pages a second, over '
+                                         f'{c["warn_swapin_per_s"]} for the last two samples.'}
     return worst(mem, swap)
 
 

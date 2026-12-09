@@ -469,14 +469,20 @@ const rangeButtons = () => [[1, '1h'], [24, '24h'], [168, '7d']].map(([h, l]) =>
 function useChart(r) {
   const sm = (range === 24 ? state.charts.samples : ranged) || state.charts.samples, pts = sm.points, xs = pts.map((p) => p.t);
   const c = resColour(r.name);
-  let series, ymax, ref, keys;
+  let series, ymax, ref, keys, under = '';
   const gb = (v) => v != null ? v / 2 ** 30 : null;
-  if (r.name === 'memory') { series = [{ values: pts.map((p) => gb(p.mem_used)), colour: c, fill: true }, { values: pts.map((p) => gb(p.swap_used)), colour: '#fb7185' }]; ymax = r.capacity; ref = r.capacity; keys = [[c, 'used, GiB (peak)'], ['#fb7185', 'swap, GiB (peak)'], ['#475569', 'total']]; }
+  // Memory: used and available against the total; under it, the pages swapped in a second, against the warning's
+  // threshold. A sample of before pswpin was kept has no rate: the line starts at the second sample that has it.
+  if (r.name === 'memory') { series = [{ values: pts.map((p) => gb(p.mem_used)), colour: c, fill: true }, { values: pts.map((p) => gb(p.mem_available)), colour: '#c4b5fd' }]; ymax = r.capacity; ref = r.capacity; keys = [[c, 'used, GiB (peak)'], ['#c4b5fd', 'available, GiB (lowest)'], ['#475569', 'total']];
+    const rate = pts.map((p) => p.swapin ?? null);
+    under = '<div class="mt-2"></div>' + (rate.some((v) => v != null) ? lineChart({ xs, h: 32, ref: r.warn_swapin_per_s, series: [{ values: rate, colour: '#fb7185', fill: true }] })
+      : frame(32, '<text x="4" y="20" fill="#64748b" font-size="11">no swap-in rate yet: it starts with the second sample that keeps it</text>')) +
+      legend([['#fb7185', 'pages swapped in a second (peak)'], ['#475569', `warning, over ${r.warn_swapin_per_s ?? '?'} for two samples`]]); }
   else if (r.name === 'cores') { series = [{ values: pts.map((p) => p.load5), colour: c, fill: true }, { values: pts.map((p) => p.load1), colour: '#94a3b8', thin: true }]; ref = r.capacity; keys = [[c, 'load, 5-minute average (peak)'], ['#94a3b8', 'load, 1 minute (thin)'], ['#475569', 'cores']]; }
   else if (r.kind === 'claude') { series = [{ values: pts.map((p) => p.claude5 ?? null), colour: c, fill: true }, { values: pts.map((p) => p.claude7 ?? null), colour: '#a78bfa' }]; ymax = 100; keys = [[c, '5 hours, %'], ['#a78bfa', '7 days, %']]; }
   else if (r.kind === 'slots') { series = [{ values: pts.map((p) => (p.slots || {})[r.name] ?? null), colour: c, fill: true }]; ref = r.capacity; keys = [[c, 'slots in use (peak)'], ['#475569', 'slots']]; }
   else { series = [{ values: pts.map((p) => (p.uses || {})[r.name] ?? null), colour: c, fill: true }]; ymax = 1; keys = [[c, 'jobs holding it (peak)']]; }
-  return lineChart({ xs, h: 64, ymax, ref, series }) + legend(keys);
+  return lineChart({ xs, h: 64, ymax, ref, series }) + legend(keys) + under;
 }
 const holderRow = (h, extra) => tr(h.key, [kindTag(h.queue), name(h), icons(h), extra ?? '']);
 function resourceBody(r) {
@@ -484,7 +490,8 @@ function resourceBody(r) {
   if (r.kind === 'host') {
     facts = [['Capacity', `${fmtNum(r.capacity)} ${unitOf(r, r.capacity)}`], ['Kept back', `${fmtNum(r.reserve)} ${unitOf(r, r.reserve)}, for the host itself`],
       ['Declared', `${fmtNum(r.declared)} ${unitOf(r, r.declared)}: the reserve and the needs of the jobs that run`],
-      ['Now', r.use != null ? (r.name === 'cores' ? `load ${r.use.toFixed(2)}, the 5-minute average` : `${fmtNum(r.use)} GiB used`) : '']];
+      ['Now', r.use != null ? (r.name === 'cores' ? `load ${r.use.toFixed(2)}, the 5-minute average`
+        : `${fmtNum(r.use)} GiB used, ${fmtNum(r.available)} GiB available` + (r.swapin != null ? `; ${fmtNum(r.swapin)} pages swapped in a second` : '')) : '']];
   } else if (r.kind === 'claude') {
     const w = (k, l) => { const x = r[k] || {};
       return [l, `${pctOf(x)}${x.resets_at ? ` <span class="text-slate-500">resets ${esc(at(x.resets_at))}</span>` : ''}${x.as_of ? ` <span class="text-slate-500">as of ${esc(at(x.as_of))}</span>` : ''}`]; };
@@ -537,9 +544,10 @@ const SETTING_GROUPS = [
   ['Slots', 'A count set by hand holds over what fits; empty, the slots are what fits.', ['builds_slots', 'sessions_slots', 'plans_slots']],
   ['Claude\'s budget', 'Tokens a window, used only while no session has given the plan\'s own usage; empty, none.', ['claude_budget_5h', 'claude_budget_7d']],
   ['Warnings', 'A resource over its threshold gets a yellow "!" (red past 100 %). A warning only shows; it starts and stops nothing.',
-    ['warn_load_pct', 'warn_memory_pct', 'warn_swap_gb', 'warn_claude_pct', 'warn_wait_min']],
+    ['warn_load_pct', 'warn_available_pct', 'warn_swapin_per_s', 'warn_claude_pct', 'warn_wait_min']],
 ];
-const WARN_LABEL = { warn_load_pct: 'the 5-minute load, % of the cores', warn_memory_pct: 'memory used, %', warn_swap_gb: 'swap in use (GiB)',
+const WARN_LABEL = { warn_load_pct: 'the 5-minute load, % of the cores', warn_available_pct: 'memory available under, % (red under 5)',
+  warn_swapin_per_s: 'pages swapped in a second, two samples running',
   warn_claude_pct: 'Claude, 5 hours or 7 days, %', warn_wait_min: 'a job waiting for a slot (minutes)' };
 const SETTING_LABEL = (k) => WARN_LABEL[k] || k.replace(/_gb$/, ' (GiB)').replace(/_5h$/, ', 5 hours').replace(/_7d$/, ', 7 days').replace(/_/g, ' ');
 function renderSettings() {

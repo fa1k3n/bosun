@@ -73,13 +73,46 @@ its place in the queue is `wbq`'s to show, as it changes), and **`[started]`** w
 
 Each act is a line in `/var/tmp/wbq/watch/watch.log`.
 
+## The dashboard
+
+`wbq web` serves a live, read-only page of the build server on `http://127.0.0.1:8642/` (`WBQ_WEB_PORT`); the
+service `wbq-web.service` runs it. It listens on the host's own address only, so nothing is open on the network.
+Open it through a forwarded port: VS Code's Remote SSH forwards it by itself (Ports view), or
+
+```
+ssh -L 8642:localhost:8642 nuc     # then open http://localhost:8642/
+```
+
+On the left, small charts with their current values: the load and the memory of the host (1 hour, 24 hours or 7 days),
+slots in use per queue, tokens a day by model, pull requests merged a day, the median length of a session per label over
+time, and the time waiting for a person (from the comment `[session] waits for the owner`, as the watcher logs it, to the
+next start of that issue). In the middle, tables of the running jobs (time against the median of their label, orange past
+it, and their ETA), the queued and held ones, the history and the builds. A click on a row opens its detail on the right:
+the issue and pull request, the window, its builds, the watcher's lines on it, its tokens by model, its outcome and the
+head of its report; for a planner round, the rounds on the plan's ref. The page updates in place as the server pushes a
+new state (Server-Sent Events), within a few seconds of a change.
+
+It reads what `wbq` reads, and changes no job: task-spooler is asked only with `-l`, `-i` and `-S`. The ETA follows the
+rule of `wbq`'s, written again in Python. It writes only its samples of load, memory and slots, every 30 seconds, to
+`/var/tmp/wbq/web/samples.jsonl`, keeping 7 days.
+
+**Tokens.** The figures come from Claude Code's transcripts of the checkout (`~/.claude/projects/<the checkout's path>/`,
+each session's subagents included). Of each line, the dashboard reads only `timestamp`, `sessionId`, `message.model` and
+`message.usage` (input, cache writes, cache reads, output). It never keeps, logs or serves the content of a message, a
+tool's input or output, or any other field. A transcript is a job's when it began within 2 minutes of the job's start. The
+tables and the chart count input, cache writes and output; cache reads are shown apart, as they are many and cheap.
+
+The page is plain JavaScript and Tailwind's classes, compiled into the committed `web/app.css` by `web/build-css.sh`
+(Tailwind's compiler from npm; run it after changing classes). The page loads nothing from the network.
+
 ## Install
 
-Needs `tsp` (task-spooler), `tmux`, `gh` logged in as the owner and as the bot, `claude`, `jq`, and `wb` for `wbq plan`.
+Needs `tsp` (task-spooler), `tmux`, `gh` logged in as the owner and as the bot, `claude`, `jq`, `wb` for `wbq plan`, and
+`python3` for `wbq web`.
 
 ```
 ./install.sh
 wbq watch -n
-systemctl --user enable --now wbq-watch.timer
+systemctl --user enable --now wbq-watch.timer wbq-web.service
 loginctl enable-linger "$USER"     # so the timer runs with no one logged in
 ```

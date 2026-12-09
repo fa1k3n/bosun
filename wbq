@@ -37,6 +37,9 @@
 #                                     session, mark a stuck one stalled, close a planner's window after its round's [end]
 #                                     and comment [planned], list a merged piece's leftovers (it removes nothing; it never
 #                                     runs wb accept); -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
+# wbq web                             the dashboard: a live, read-only page of the queues, the load and memory, the tokens
+#                                     and each job's detail, on http://127.0.0.1:8642/ (WBQ_WEB_PORT); in the foreground.
+#                                     The service wbq-web.service runs it; reach it through a forwarded port
 #
 # Settings, from the environment: WBQ_REPO (owner/name on GitHub), WBQ_BOT (the agents' account),
 # WBQ_CHECKOUT (where a session starts), WBQ_STALL (minutes unchanged before stalled, 30),
@@ -149,6 +152,7 @@ move() { # $1 name, $2 the other name, or empty for the front, $3 before or afte
 # 5 minutes did no work and is left out. A piece is sized by the first of $SIZES among its issue's labels,
 # else "other"; a label with under 3 sessions takes the median of all, and with no history at all 2 hours.
 # The times are read and printed with gawk's mktime and strftime, Fedora's awk.
+# The dashboard (web/server.py) follows this rule in Python; a change to it is made in both.
 # Out: "E <name> <eta>" for each running or queued session, "W <name> <blockers> <eta>" for each blocked
 # piece assigned to the bot, and "M <medians>".
 eta() {
@@ -492,6 +496,7 @@ case "${1:-show}" in
           3) case $2 in before|after) move "$1" "$3" "$2" ;; *) echo "$usage" >&2; exit 2 ;; esac ;;
           *) echo "$usage" >&2; exit 2 ;; esac ;;
   watch) shift; dry=0; [ "${1:-}" = -n ] && dry=1; watch ;;
+  web) exec python3 "${WBQ_WEB_DIR:-$HOME/.local/share/wbq/web}/server.py" ;;
   show) [ $# -gt 0 ] && shift; show "$@" ;;
   -f) shift; while :; do out=$(show "$@"); clear; date '+%H:%M:%S'; printf '%s\n' "$out"; sleep 5; done ;;
   -v|builds|sessions|plans|running|queued|done) show "$@" ;;

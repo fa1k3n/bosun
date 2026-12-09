@@ -1,0 +1,343 @@
+// wbq web: the page. Plain JavaScript; the state comes from /events (Server-Sent Events) and the right pane
+// from /api/job/<queue>/<id>. Nothing is fetched from anywhere but this server.
+'use strict';
+
+let state = null;      // the last state from the server
+let skew = 0;          // the server's clock less this one, in seconds
+let range = 24;        // hours shown by the load and memory charts
+let ranged = null;     // the samples of a range other than 24 hours
+let detailKey = null;  // "<queue>/<id>" of the job in the right pane
+
+const $ = (id) => document.getElementById(id);
+const now = () => Date.now() / 1000 + skew;
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function dur(s) {
+  if (s == null || isNaN(s)) return '';
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return s + 's';
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h}h${String(m).padStart(2, '0')}m` : `${m}m`;
+}
+function at(t) {
+  if (!t) return '';
+  const d = new Date(t * 1000), today = new Date(now() * 1000);
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  return d.toDateString() === today.toDateString() ? hm : d.toLocaleDateString([], { weekday: 'short' }) + ' ' + hm;
+}
+function tok(n) {
+  if (n == null) return '';
+  if (n >= 1e9) return (n / 1e9).toFixed(1) + 'G';
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+  if (n >= 1e3) return Math.round(n / 1e3) + 'k';
+  return String(n);
+}
+const gib = (b) => (b / 2 ** 30).toFixed(1);
+
+// ---- colours: data colours are set as attributes, so they hold in any stylesheet ----
+const QUEUE = { builds: '#f59e0b', sessions: '#38bdf8', plans: '#a78bfa' };
+const GROUP = { feature: '#38bdf8', enhancement: '#34d399', defect: '#fb7185', other: '#f59e0b', all: '#94a3b8' };
+function modelColour(m) {
+  if (/opus/.test(m)) return '#a78bfa';
+  if (/sonnet/.test(m)) return '#38bdf8';
+  if (/haiku/.test(m)) return '#34d399';
+  return '#f59e0b';
+}
+
+// ---- resource icons: simple original glyphs, each with its name as a tooltip ----
+const ICONS = {
+  claude: ['Claude (a hosted model)', '<path d="M3 4h10v6H8l-3 3v-3H3z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>'],
+  ollama: ['Ollama (a model on this machine)', '<rect x="2.5" y="3" width="11" height="7.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 13h4M8 10.5V13" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="6.75" r="1.4" fill="currentColor"/>'],
+  container: ['a container', '<path d="M8 2l5.5 3v6L8 14l-5.5-3V5z M2.5 5L8 8l5.5-3 M8 8v6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>'],
+  gpu: ['a GPU', '<rect x="1.5" y="4" width="13" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="10" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4 7h2M4 9h2" stroke="currentColor" stroke-width="1.3"/>'],
+  hil: ['a HIL rig', '<rect x="4" y="4" width="8" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 1.5v2.5M10 1.5v2.5M6 12v2.5M10 12v2.5M1.5 6h2.5M1.5 10h2.5M12 6h2.5M12 10h2.5" stroke="currentColor" stroke-width="1.3"/>'],
+};
+function icon(name) {
+  const [title, body] = ICONS[name] || [name, '<circle cx="8" cy="8" r="3" fill="currentColor"/>'];
+  return `<svg viewBox="0 0 16 16" class="inline-block h-4 w-4 text-slate-400" role="img"><title>${esc(title)}</title>${body}</svg>`;
+}
+const icons = (list) => `<span class="mr-1.5 inline-flex gap-0.5 align-middle">${(list || []).map(icon).join('')}</span>`;
+
+// ---- charts, drawn as SVG ----
+const CW = 288;
+function frame(h, inner) {
+  return `<svg viewBox="0 0 ${CW} ${h}" class="block w-full" preserveAspectRatio="none">${inner}</svg>`;
+}
+function lineChart({ xs, series, h = 64, ymax, ref }) {
+  if (!xs.length) return frame(h, `<text x="4" y="${h / 2}" fill="#64748b" font-size="11">no samples yet</text>`);
+  const x0 = xs[0], x1 = xs[xs.length - 1] || x0 + 1;
+  const top = Math.max(ymax ?? 0, ref ?? 0, ...series.flatMap((s) => s.values.filter((v) => v != null))) || 1;
+  const X = (x) => ((x - x0) / (x1 - x0 || 1)) * (CW - 2) + 1, Y = (y) => h - 2 - (y / top) * (h - 6);
+  let out = '';
+  if (ref != null) out += `<line x1="0" x2="${CW}" y1="${Y(ref)}" y2="${Y(ref)}" stroke="#475569" stroke-dasharray="3 3"/>`;
+  for (const s of series) {
+    let d = '', pen = false;
+    s.values.forEach((v, i) => { if (v == null) { pen = false; return; } d += `${pen ? 'L' : 'M'}${X(xs[i]).toFixed(1)},${Y(v).toFixed(1)}`; pen = true; });
+    if (s.fill && d) out += `<path d="${d}L${X(xs[xs.length - 1]).toFixed(1)},${h}L${X(xs[0]).toFixed(1)},${h}Z" fill="${s.colour}" fill-opacity="0.15"/>`;
+    out += `<path d="${d}" fill="none" stroke="${s.colour}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
+  }
+  return frame(h, out);
+}
+function barChart({ labels, stacks, h = 56, titles }) {
+  const n = labels.length;
+  if (!n) return frame(h, '');
+  const tot = labels.map((_, i) => stacks.reduce((a, s) => a + (s.values[i] || 0), 0));
+  const top = Math.max(...tot) || 1, bw = CW / n;
+  let out = '';
+  labels.forEach((l, i) => {
+    let y = h;
+    for (const s of stacks) {
+      const v = s.values[i] || 0;
+      if (!v) continue;
+      const bh = (v / top) * (h - 4);
+      y -= bh;
+      out += `<rect x="${(i * bw + 1).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(bw - 2, 1).toFixed(1)}" height="${bh.toFixed(1)}" fill="${s.colour}"><title>${esc(l)} ${esc(s.label)}: ${esc(titles ? titles(v) : v)}</title></rect>`;
+    }
+  });
+  return frame(h, out);
+}
+function legend(items) {
+  return `<div class="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-400">${items.map(([c, l]) =>
+    `<span class="inline-flex items-center gap-1"><span class="inline-block h-2 w-2 rounded-sm" style="background:${c}"></span>${esc(l)}</span>`).join('')}</div>`;
+}
+function card(title, value, body, big = false) {
+  return `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3 ${big ? 'ring-1 ring-sky-900' : ''}">
+    <div class="flex items-baseline justify-between gap-2"><span class="text-xs uppercase tracking-wider text-slate-500">${esc(title)}</span>
+    <span class="${big ? 'text-lg' : 'text-sm'} font-semibold text-slate-100 tabular-nums">${value}</span></div>
+    <div class="mt-2">${body}</div></div>`;
+}
+
+function renderCharts() {
+  const c = state.charts, sm = (range === 24 ? c.samples : ranged) || c.samples;
+  const pts = sm.points, xs = pts.map((p) => p.t), last = c.samples.last || {};
+  const ranges = [[1, '1h'], [24, '24h'], [168, '7d']].map(([h, l]) =>
+    `<button data-range="${h}" class="rounded px-1.5 py-0.5 text-[11px] ${h === range ? 'bg-slate-700 text-slate-100' : 'text-slate-500 hover:text-slate-300'}">${l}</button>`).join('');
+  let html = `<div class="flex items-center justify-between"><span class="text-xs font-semibold text-slate-400">${esc(state.host)}</span><span class="flex gap-1">${ranges}</span></div>`;
+
+  html += card('Load', last.load1 != null ? `${last.load1.toFixed(2)} <span class="text-xs font-normal text-slate-500">/ ${state.cpus} CPUs</span>` : '–',
+    lineChart({ xs, h: 80, ref: state.cpus, series: [
+      { values: pts.map((p) => p.load1), colour: '#38bdf8', fill: true },
+      { values: pts.map((p) => p.load5), colour: '#f59e0b' }] }) +
+    legend([['#38bdf8', 'load 1 min (peak)'], ['#f59e0b', 'load 5 min'], ['#475569', 'CPUs']]), true);
+
+  const mt = last.mem_total || Math.max(0, ...pts.map((p) => p.mem_total || 0));
+  html += card('Memory', last.mem_used != null ? `${gib(last.mem_used)} <span class="text-xs font-normal text-slate-500">/ ${gib(mt)} GiB</span>` : '–',
+    lineChart({ xs, h: 80, ymax: mt, series: [
+      { values: pts.map((p) => p.mem_used), colour: '#34d399', fill: true },
+      { values: pts.map((p) => p.swap_used), colour: '#fb7185' }] }) +
+    legend([['#34d399', 'used (peak)'], ['#fb7185', `swap ${last.swap_used != null ? gib(last.swap_used) : '–'} / ${last.swap_total ? gib(last.swap_total) : '–'} GiB`]]), true);
+
+  const sl = state.slots;
+  html += card('Slots in use', Object.keys(QUEUE).map((q) => `${sl[q].used}/${sl[q].total ?? '?'}`).join(' · '),
+    lineChart({ xs, h: 48, series: Object.keys(QUEUE).map((q) => ({ values: pts.map((p) => (p.slots || {})[q] ?? null), colour: QUEUE[q] })) }) +
+    legend(Object.keys(QUEUE).map((q) => [QUEUE[q], q])));
+
+  const t = c.tokens, models = Object.keys(t.models);
+  const today = t.days.length ? models.reduce((a, m) => a + t.models[m][t.days.length - 1], 0) : 0;
+  html += card('Tokens a day', t.ready ? tok(today) + ' <span class="text-xs font-normal text-slate-500">today</span>' : 'reading…',
+    barChart({ labels: t.days, stacks: models.map((m) => ({ label: m, values: t.models[m], colour: modelColour(m) })), titles: tok }) +
+    legend(models.map((m) => [modelColour(m), m])) +
+    `<div class="mt-1 text-[11px] text-slate-500">input, cache writes and output; cache reads apart (${tok(t.cache_read.at(-1) || 0)} today)</div>`);
+
+  const mg = c.merged;
+  html += card('Merged a day', `${mg.counts.at(-1)} <span class="text-xs font-normal text-slate-500">today</span>`,
+    barChart({ labels: mg.days, stacks: [{ label: 'merged', values: mg.counts, colour: '#34d399' }] }));
+
+  const md = c.medians, groups = Object.keys(md.groups).filter((g) => md.groups[g].some((v) => v != null));
+  const xsd = md.days.map((d) => Date.parse(d) / 1000);
+  const meds = state.medians;
+  html += card('Median length of a session', meds.all.median ? dur(meds.all.median) + ` <span class="text-xs font-normal text-slate-500">all, ${meds.all.count}</span>` : '–',
+    lineChart({ xs: xsd, h: 56, series: groups.map((g) => ({ values: md.groups[g], colour: GROUP[g] || '#94a3b8' })) }) +
+    legend(groups.map((g) => [GROUP[g] || '#94a3b8', `${g} ${meds[g] && meds[g].count ? dur(lastOf(md.groups[g])) + ' (' + meds[g].count + ')' : ''}`])) +
+    `<div class="mt-1 text-[11px] text-slate-500">each day, the median of every session up to it, from the watcher's log</div>`);
+
+  const wt = c.waits, open = wt.open.map((w) => `#${w.issue} ${dur(now() - w.from)}`).join(', ');
+  html += card('Waiting for a person', wt.open.length ? `${wt.open.length} <span class="text-xs font-normal text-slate-500">waiting</span>` : '0',
+    barChart({ labels: wt.days, stacks: [{ label: 'hours waited', values: wt.hours, colour: '#f59e0b' }], titles: (v) => v.toFixed(1) + 'h' }) +
+    `<div class="mt-1 text-[11px] text-slate-500">${open ? 'now: ' + esc(open) : 'hours a day from "waits for the owner" to the next start'}</div>`);
+
+  $('charts').innerHTML = html;
+}
+function lastOf(vals) { const v = vals.filter((x) => x != null); return v.length ? v[v.length - 1] : null; }
+
+// ---- tables ----
+const TH = 'px-2 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500';
+const TD = 'px-2 py-1.5 align-middle';
+function table(head, rows, empty) {
+  if (!rows.length) return `<div class="rounded-lg border border-slate-800 px-3 py-2 text-slate-500">${esc(empty)}</div>`;
+  return `<div class="overflow-hidden rounded-lg border border-slate-800"><table class="w-full border-collapse">
+    <thead class="bg-slate-900"><tr>${head.map((h) => `<th class="${TH}">${esc(h)}</th>`).join('')}</tr></thead>
+    <tbody class="divide-y divide-slate-800">${rows.join('')}</tbody></table></div>`;
+}
+function tr(key, cells) {
+  const sel = key === detailKey ? ' bg-slate-800' : '';
+  return `<tr data-job="${esc(key)}" class="cursor-pointer hover:bg-slate-800/60${sel}">${cells.map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`;
+}
+const ID = { builds: 'b', sessions: 's', plans: 'p' };
+const name = (j) => `${icons(j.icons)}<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>`;
+const pill = (text, cls) => `<span class="rounded px-1.5 py-0.5 text-[11px] ${cls}">${esc(text)}</span>`;
+function outcomePill(j) {
+  const o = j.outcome || (j.exit === '0' ? 'done' : j.exit != null ? `failed(${j.exit})` : '');
+  const bad = j.exit && j.exit !== '0';
+  return o ? pill(o, bad ? 'bg-rose-950 text-rose-300' : 'bg-slate-800 text-slate-300') : '';
+}
+const prLink = (pr) => pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${pr.number}</a> <span class="text-[11px] text-slate-500">${esc(pr.state.toLowerCase())}</span>` : '';
+
+function progress(j) {
+  if (!j.median) return '';
+  return `<div class="h-1.5 w-32 overflow-hidden rounded bg-slate-800"><div data-bar="${j.start}" data-median="${j.median}" class="h-full rounded"></div></div>`;
+}
+function renderTables() {
+  const s = state;
+  $('running').innerHTML = table(['Job', 'Queue', 'Time', 'Of its median', 'ETA', ''], s.running.map((j) => tr(`${j.queue}/${j.id}`, [
+    name(j), esc(j.queue), `<span data-since="${j.start}" class="tabular-nums"></span>`, progress(j),
+    j.eta ? (j.over ? '<span class="text-orange-400">over its median</span>' : '~' + at(j.eta)) : '',
+    j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''),
+  ])), 'Nothing runs.');
+
+  const q = s.queued.map((j) => tr(`${j.queue}/${j.id}`, [
+    name(j), esc(j.queue), `waited <span data-since="${j.enqueued}" class="tabular-nums"></span>`,
+    j.eta ? `~${at(j.eta_start)} → ~${at(j.eta)}` : '']));
+  const h = s.held.map((j) => tr(`held/${j.issue}`, [
+    `${icons(['claude'])}<span class="text-slate-100">${esc(j.label)}</span>`, pill('held', 'bg-slate-800 text-slate-400'),
+    'after ' + j.blockers.map((b) => '#' + b).join(', '), j.start ? `~${at(j.start)} → ~${at(j.end)}` : '']));
+  $('queued').innerHTML = table(['Job', 'Queue', 'Waits', 'ETA'], q.concat(h), 'Nothing waits.');
+
+  $('history').innerHTML = table(['Job', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'], s.history.map((j) => tr(`${j.queue}/${j.id}`, [
+    name(j), at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j),
+    j.tokens != null ? `<span class="tabular-nums" title="cache reads ${tok(j.cache_read)}">${tok(j.tokens)}</span>` : '', prLink(j.pr)])), 'No finished job.');
+
+  $('builds').innerHTML = table(['Build', 'State', 'Time', 'Exit'], s.builds.map((j) => tr(`builds/${j.id}`, [
+    name(j), esc(j.state),
+    j.state === 'running' ? `<span data-since="${j.start}" class="tabular-nums"></span>` : `<span class="tabular-nums">${dur(j.run)}</span>`,
+    j.exit == null ? '' : j.exit === '0' ? '0' : `<span class="text-rose-400">${esc(j.exit)}</span>`])), 'No build.');
+
+  const sl = s.slots;
+  $('slots').innerHTML = Object.keys(QUEUE).map((k) => `<span><span style="color:${QUEUE[k]}">●</span> ${k} ${sl[k].used}/${sl[k].total ?? '?'}</span>`).join('');
+  $('host').textContent = `${s.host} · ${s.repo}`;
+  tick();
+}
+
+// The times and bars move every second between pushes.
+function tick() {
+  const t = now();
+  document.querySelectorAll('[data-since]').forEach((e) => { const s = +e.dataset.since; e.textContent = s ? dur(t - s) : ''; });
+  document.querySelectorAll('[data-bar]').forEach((e) => {
+    const f = (t - e.dataset.bar) / e.dataset.median;
+    e.style.width = Math.min(100, f * 100).toFixed(1) + '%';
+    e.style.background = f > 1 ? '#f97316' : '#38bdf8';
+    e.title = `${Math.round(f * 100)}% of its median, ${dur(+e.dataset.median)}`;
+  });
+}
+setInterval(tick, 1000);
+
+// ---- the right pane ----
+function dl(rows) {
+  return `<dl class="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1">${rows.filter((r) => r[1] !== '' && r[1] != null).map(([k, v]) =>
+    `<dt class="text-slate-500">${esc(k)}</dt><dd class="min-w-0 break-words text-slate-200">${v}</dd>`).join('')}</dl>`;
+}
+const h3 = (t) => `<h3 class="mb-1.5 mt-5 text-xs font-semibold uppercase tracking-wider text-slate-500">${esc(t)}</h3>`;
+function renderDetail(d) {
+  if (!d || d.error) { $('pane').innerHTML = closeBar('') + `<p class="text-slate-500">This job is no longer in its queue.</p>`; return; }
+  let html = closeBar(`${icons(d.icons)}<span class="text-base font-semibold text-slate-100">${esc(d.label)}</span> <span class="text-slate-500">${esc(d.queue)} ${d.queue === 'held' ? '' : (ID[d.queue] || '') + d.id}</span>`);
+  const len = d.end && d.start ? d.end - d.start : d.start ? now() - d.start : null;
+  html += dl([
+    ['State', esc(d.state)],
+    ['Issue', d.issue ? `<a href="${esc(d.issue_url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${d.issue}</a>` : ''],
+    ['Pull request', d.pr ? `${prLink(d.pr)} <span class="text-xs text-slate-500">${esc(d.pr.branch)}</span>` : ''],
+    ['Window', d.window ? `<code class="text-xs">${esc(d.window)}</code> ${d.window_open ? pill('open', 'bg-emerald-950 text-emerald-300') : pill('closed', 'bg-slate-800 text-slate-400')}` : ''],
+    ['Blocked by', d.blockers ? d.blockers.map((b) => '#' + b).join(', ') : ''],
+    ['Queued', at(d.enqueued)], ['Started', at(d.start)], ['Ended', at(d.end)],
+    ['Length', len != null ? dur(len) : ''],
+    ['Outcome', d.outcome ? esc(d.outcome) : d.exit != null ? (d.exit === '0' ? 'done' : `failed (${esc(d.exit)})`) : ''],
+    ['Plan', d.plan ? `<code class="text-xs">${esc(d.plan)}</code>` : ''],
+    ['Command', d.cmd ? `<code class="break-all text-xs text-slate-400">${esc(d.cmd)}</code>` : ''],
+  ]);
+  if (d.tokens) {
+    const rows = Object.entries(d.tokens).map(([m, v]) => `<tr><td class="${TD}"><span style="color:${modelColour(m)}">●</span> ${esc(m)}</td>${
+      ['input', 'cache_write', 'cache_read', 'output'].map((k) => `<td class="${TD} text-right tabular-nums">${tok(v[k])}</td>`).join('')}</tr>`);
+    html += h3('Tokens by model') + table(['Model', 'Input', 'Cache write', 'Cache read', 'Output'], rows, '');
+  } else if (d.queue === 'sessions' || d.queue === 'plans') {
+    html += h3('Tokens by model') + '<p class="text-slate-500">No transcript started within 2 minutes of this job.</p>';
+  }
+  if (d.builds) {
+    html += h3('Builds') + table(['Build', 'State', 'Time', 'Exit'], d.builds.map((b) => tr(`builds/${b.id}`, [
+      `<span class="text-slate-100">${esc(b.label)}</span> <span class="text-xs text-slate-500">b${b.id}</span>`, esc(b.state),
+      b.state === 'running' ? `<span data-since="${b.start}"></span>` : dur(b.run), esc(b.exit ?? '')])), 'No build of this session in the queue.');
+  }
+  if (d.rounds && d.rounds.length) {
+    html += h3('Rounds of the plan') + `<ul class="space-y-0.5">${d.rounds.map((r) => `<li class="flex gap-2"><span class="w-20 shrink-0 text-slate-500 tabular-nums">${at(r.t)}</span><span>${
+      r.kind === 'stamp' ? `${esc(r.role)} round ${r.round} <span class="text-slate-500">${esc(r.runner || '')} ${esc(r.model || '')} ${esc(r.effort || '')}</span>`
+        : r.kind === 'end' ? `<span class="text-slate-400">end: ${esc(r.how || '?')}</span>` : `<span class="text-slate-400">[${esc(r.kind)}]</span>`}</span></li>`).join('')}</ul>`;
+  }
+  if (d.timeline) {
+    html += h3("The watcher's log") + (d.timeline.length ? `<ul class="space-y-0.5">${d.timeline.map((l) =>
+      `<li class="flex gap-2"><span class="w-20 shrink-0 text-slate-500 tabular-nums">${at(l.t)}</span><span class="min-w-0 break-words">${esc(l.text)}</span></li>`).join('')}</ul>` : '<p class="text-slate-500">Nothing yet.</p>') +
+      (d.leftovers ? `<p class="mt-1 text-xs text-slate-500">and ${d.leftovers} leftovers listed after the merge</p>` : '');
+  }
+  if (d.report) {
+    html += h3('Report') + `<div class="mb-1 text-xs text-slate-500">${esc(d.report.path)}, written ${at(d.report.mtime)}</div>
+      <pre class="max-h-96 overflow-auto whitespace-pre-wrap rounded border border-slate-800 bg-slate-950 p-2 text-xs text-slate-300">${esc(d.report.head)}</pre>`;
+  }
+  $('pane').innerHTML = html;
+  tick();
+}
+function closeBar(title) {
+  return `<div class="mb-3 flex items-start justify-between gap-2"><div>${title}</div>
+    <button id="close" title="Close" class="rounded px-2 text-lg leading-none text-slate-500 hover:bg-slate-800 hover:text-slate-200">×</button></div>`;
+}
+let detailBusy = false;
+async function loadDetail() {
+  if (!detailKey || detailBusy) return;
+  detailBusy = true;
+  try {
+    const r = await fetch('/api/job/' + detailKey);
+    renderDetail(await r.json());
+  } catch (e) { /* the next push tries again */ }
+  detailBusy = false;
+}
+function fromHash() {
+  const m = location.hash.match(/^#job\/((?:builds|sessions|plans|held)\/\d+)$/);
+  detailKey = m ? m[1] : null;
+  $('pane').hidden = !detailKey;
+  if (state) renderTables();
+  if (detailKey) { $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; loadDetail(); }
+}
+window.addEventListener('hashchange', fromHash);
+document.addEventListener('click', (e) => {
+  if (e.target.closest('a')) return;
+  if (e.target.closest('#close')) { history.replaceState(null, '', location.pathname); fromHash(); return; }
+  const b = e.target.closest('[data-range]');
+  if (b) { range = +b.dataset.range; loadRange(); return; }
+  const row = e.target.closest('tr[data-job]');
+  if (row) location.hash = 'job/' + row.dataset.job;
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && detailKey) { history.replaceState(null, '', location.pathname); fromHash(); } });
+
+async function loadRange() {
+  if (range !== 24) {
+    try { ranged = await (await fetch('/api/samples?hours=' + range)).json(); } catch (e) { ranged = null; }
+  }
+  if (state) renderCharts();
+}
+
+// ---- live: the stream reconnects by itself, and is opened again if it closes ----
+function connect() {
+  const es = new EventSource('/events');
+  const dot = $('dot');
+  es.onopen = () => { dot.style.background = '#34d399'; dot.title = 'live'; };
+  es.onmessage = (ev) => {
+    state = JSON.parse(ev.data);
+    skew = state.now - Date.now() / 1000;
+    $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour12: false });
+    renderTables();
+    if (range !== 24) loadRange(); else renderCharts();
+    if (detailKey) loadDetail();
+  };
+  es.onerror = () => {
+    dot.style.background = '#f97316'; dot.title = 'reconnecting';
+    if (es.readyState === EventSource.CLOSED) { es.close(); setTimeout(connect, 3000); }
+  };
+}
+fromHash();
+connect();

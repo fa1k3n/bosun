@@ -1,0 +1,5 @@
+/* The page's styles: Tailwind's utility classes, as index.html and app.js use them.
+   web/build-css.sh compiles this into web/app.css, which is committed; the page loads nothing else. */
+@import "tailwindcss" source(none);
+@source "./index.html";
+@source "./app.js";

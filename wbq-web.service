@@ -1,0 +1,10 @@
+[Unit]
+Description=wbq: the dashboard, a live read-only page on 127.0.0.1:8642
+
+[Service]
+ExecStart=%h/.local/bin/wbq web
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

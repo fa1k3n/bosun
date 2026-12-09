@@ -32,6 +32,7 @@ wbq out b12                the last lines of build 12's log
 wbq out -f b12             follow a build's log
 wbq watch -n               what the watcher would do now
 wbq move issue-415         a waiting job to the front (or: before issue-520, after issue-520)
+wbq stop s55               stop session 55 (b12 a build), running or queued
 wbq plan -n 712            what wbq plan 712 would do: the job, the plan, the planner round
 wbq plan 712               queue a planner round for issue 712 (window plan-712)
 ```
@@ -49,6 +50,17 @@ when the build ends, after a line `wbq: the output the command wrote to <file>:`
 as long as task-spooler keeps the job (`WBQ_KEEP`, or until `wbq clear`), and removed with it by the watcher; where a
 queue does not answer, nothing is removed. `buildwait` says the build's id on standard error, and the brief asks
 sessions not to redirect a build and to read its log with `wbq out b<id>`.
+
+**Stopping a job** (#62). `wbq stop <b|s><id>` stops a build or a session, running or queued; the dashboard's Stop
+button runs the same. A running build is stopped at once (`tsp -k`); its log is kept, and its last line says it was
+stopped, by whom and when. A running session is ended cleanly: what it is doing is interrupted (Escape), `/exit` is sent
+to its window, and the window is closed once Claude Code has ended, which ends the job; only where it has not ended
+within a minute (`WBQ_STOP_WAIT`, 60 seconds) is it stopped hard, `tsp -k` of its job and then its window killed. A
+queued job is taken out of the queue (`tsp -r`); a queued issue's session is also unassigned from the bot, so that the
+watcher does not queue it again, and the bot comments `[dequeued] … stopped by the owner` on the issue. A planner round
+(`p<id>`) is refused: it is stopped through `wb stop` (fa1k3n/watchbill#534), which records the round as cancelled and
+takes its work back; until then, end it by hand with `wbq attach plan-<n>`, then `/exit`. Every stop is a line in the
+watcher's log: the job, where it came from (the command line, or the page and its address), and the time.
 
 The ETA of a session is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`WBQ_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log; a label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers, on a line `held`. The labels are those the watcher last read, so `wbq` asks no network. Builds and planner rounds have no ETA. The time a person takes to answer or merge is not in it; `wbq -v` gives the medians.
 The rule is kept in one place, `web/eta.py`, which `wbq` runs and the dashboard imports.
@@ -154,9 +166,10 @@ sudo firewall-cmd --permanent --add-port=8642/tcp && sudo firewall-cmd --reload
 ```
 
 There is no login: whoever the firewall lets in sees the issues' titles, the token figures and the heads of the reports.
-The page changes no job. Its settings of the resources change `~/.config/wbq/resources` and nothing else, and only with
-the token `WBQ_WEB_TOKEN` of `~/.config/wbq/web.env` (asked once, kept in the browser, compared in constant time);
-without a token set, the settings are shown and cannot be changed. The page speaks plain HTTP: on the LAN, the token
+The page changes no job but by its Stop. Its settings of the resources change `~/.config/wbq/resources` and nothing
+else, and only with the token `WBQ_WEB_TOKEN` of `~/.config/wbq/web.env` (asked once, kept in the browser, compared in
+constant time); without a token set, the settings are shown and cannot be changed. A Stop needs the same token, and
+without one set there is no Stop button. The page speaks plain HTTP: on the LAN, the token
 crosses it in the clear.
 
 On the left, small charts with their current values: the **resources** (memory and cores held by the needs the jobs
@@ -207,6 +220,15 @@ where that label ran more than once, it is the run whose start to end holds the 
 time it was queued), else the newest run that began before it, as a build queued in a run may start after it ended. A
 build of no session is a row of its own. A chevron on the session's row folds its builds: a running session's are open,
 a finished one's folded (open while one of its builds still runs); a click keeps the choice in the browser, per run.
+Under a running session, its finished builds but the newest fold into one line, "6 earlier builds, all ok" or "6 earlier
+builds, 2 failed", below the build that runs or waits (or, where none does, the newest finished one), so that many short
+builds do not read as something restarting; a click on the line unfolds them, and a failed build stays in sight folded
+or not. Two or more earlier builds fold; while the filter picks rows, nothing folds.
+
+**Stop** (#62). Where a token is set, each running or queued build and session has a Stop button, on its row and in
+its pane; a planner round has none. A dialog says what is lost ("s55 issue-660 has run 40m; what it has not committed is
+lost") and asks the token once, as the settings do. The page runs `wbq stop` (see above), and the watcher's log has the
+address it came from.
 
 **The left column is the person's own** (#56). Each card has a handle on its heading: drag it to move the card, or
 focus it and press Alt+↑ or Alt+↓. The menu "Cards" at the top of the column lists every card with a check to show or

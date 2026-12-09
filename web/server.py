@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""wbq web: a live dashboard of the build server, read-only but for its settings of the resources.
+"""wbq web: a live dashboard of the build server, read-only but for its settings of the resources and its Stop.
 
 It serves on WBQ_WEB_BIND (127.0.0.1 by default: reached through a forwarded port) and WBQ_WEB_PORT (8642).
 On another address, the host's firewall decides who reaches it: there is no login. The page is read-only, but for
-the settings of the resources, which need the token WBQ_WEB_TOKEN of ~/.config/wbq/web.env; without one set, they are
-shown and cannot be changed.
+the settings of the resources and the Stop of a build or a session, which need the token WBQ_WEB_TOKEN of
+~/.config/wbq/web.env; without one set, the settings are shown and cannot be changed, and there is no Stop.
 It reads what wbq reads: the three task-spooler queues, the watcher's files in /var/tmp/wbq/watch (with what it keeps
 for the charts of quality in kpi/, see kpi.py),
 the reports /var/tmp/wb-<n>-report.md, each build's log (/var/tmp/wbq/logs/b<id>.log, else task-spooler's output file
@@ -12,8 +12,8 @@ of the job in /var/tmp/wbq, and nothing else: see buildlog.py), a session's wind
 the token counts of Claude Code's transcripts (see Tokens below for what it reads of them), the plan's usage that
 `wbq statusline` keeps (/var/tmp/wbq/claude-limits.json) and the settings of the resources (~/.config/wbq/resources).
 
-It changes no job: task-spooler is asked only with -l, -i and -S, and a queue whose socket is not there
-is not asked at all (tsp would start a server for it). It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
+It changes no job itself: task-spooler is asked only with -l, -i and -S, and a queue whose socket is not there
+is not asked at all (tsp would start a server for it). A Stop runs `wbq stop`, which does the stopping. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
 keeping 7 days, and, from its settings page with the token, ~/.config/wbq/resources; the watcher applies the slots
 with tsp -S on its next pass. Python's standard library only.
 """
@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -62,6 +63,9 @@ LOG_TICK = 1   # seconds between two reads of a log that is followed
 KEEPALIVE = 15
 
 ID_OF = {'builds': 'b', 'sessions': 's', 'plans': 'p'}
+# wbq itself, which the page's Stop runs (wbq web says where it is)
+WBQ = os.environ.get('WBQ_BIN') or shutil.which('wbq') or os.path.expanduser('~/.local/bin/wbq')
+STOP_ANSWER = 8   # seconds the page waits for wbq stop; a session's clean end may take up to a minute more
 JOB_RE = re.compile(r'^(\d+)\s+(queued|running|finished|skipped|allocating)\s+(.*)$')
 LABEL_RE = re.compile(r'\[([^\]]*)\]')
 WRAPPER_RE = re.compile(r'^\S*/wbq run-build ')   # wbq build runs a command under wbq run-build, which keeps its log
@@ -106,11 +110,15 @@ def parse_tsp_list(out, queue):
         m = JOB_RE.match(line)
         if not m:
             continue   # a command of several lines spans several; only a line with an id and a state is a job
-        rest = m.group(3)
-        lm = LABEL_RE.search(rest)
+        # The label is the [...] that opens the command column, right after the times column: a finished job has its
+        # output, exit and times before it, a running or queued one only its output. A command may hold [ ... ] of
+        # its own ([ "$i" = 30 ]), and a job queued with no label has none, so it is never looked for further on.
+        n = 3 if m.group(2) == 'finished' else 1
+        f = m.group(3).split(None, n)
+        pre, rest = f[:n], f[n] if len(f) > n else ''
+        lm = LABEL_RE.match(rest)
         label = lm.group(1) if lm else ''
         cmd = WRAPPER_RE.sub('', rest[lm.end():] if lm else rest)
-        pre = rest[:lm.start()].split() if lm else []
         j = {'queue': queue, 'id': int(m.group(1)), 'state': m.group(2), 'label': label, 'cmd': cmd}
         if pre and pre[0].startswith('/'):
             j['out'] = pre[0]   # task-spooler's output file of the job
@@ -819,6 +827,8 @@ def outcome(job, log):
         m = re.match(r'^\S+: round (\S+) of (\S+) ended \((.*?)\)', ln['text'])
         if m:
             return f'round {m.group(1)} {m.group(3)}'
+        if re.match(r'^\S+: [bs]\d+ stopped by the owner', ln['text']) and f"{ID_OF[job['queue']]}{job['id']} " in ln['text']:
+            return 'stopped by the owner'
     return None
 
 
@@ -1000,6 +1010,7 @@ def collect():
     return {
         'host': os.uname().nodename.split('.')[0], 'repo': REPO, 'cpus': os.cpu_count(),
         'slots': {q: {'used': counts[q], 'total': sl.get(q)} for q in SOCKS},
+        'stop': res.token() is not None,   # the Stop buttons show only where a token is set
         'running': running, 'queued': queued, 'held': held, 'history': done, 'nest': nest(running, queued, done),
         'history_from': {'keep': KEEP, 'rows': HISTORY_ROWS, 'oldest': oldest,
                          'log_since': log[0]['t'] if log else None},
@@ -1200,6 +1211,37 @@ def change_settings(auth, body):
     return 200, settings()
 
 
+# ---- stopping a job: the page runs `wbq stop`, the same code as the command line ----
+
+def stop_job(auth, queue, ident, addr):
+    """Stop a build or a session, running or queued, with wbq stop: (HTTP status, answer). It needs the token, as the
+    settings do. wbq stop writes the stop to the watcher's log, with the address it came from; a planner round is
+    refused there. A session's clean end can take up to a minute: past STOP_ANSWER seconds, the page is told it is
+    under way, and wbq stop goes on."""
+    expected = res.token()
+    if expected is None:
+        return 403, {'error': 'stopping needs the token: no WBQ_WEB_TOKEN in ~/.config/wbq/web.env'}
+    given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
+    if not res.token_ok(given, expected):
+        return 401, {'error': 'the token is not right'}
+    job = f'{ID_OF[queue]}{ident}'
+    try:
+        p = subprocess.Popen([WBQ, 'stop', job], env={**os.environ, 'WBQ_STOP_FROM': f'the page at {addr}'},
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             errors='replace', start_new_session=True)
+    except OSError as e:
+        return 500, {'error': f'wbq stop could not run: {e}'}
+    try:
+        out, _ = p.communicate(timeout=STOP_ANSWER)
+    except subprocess.TimeoutExpired:
+        threading.Thread(target=p.communicate, daemon=True).start()   # it goes on, and is reaped when it ends
+        return 202, {'message': f'{job}: /exit was sent to its window; it is stopped hard if it has not ended within a minute.'}
+    out = out.strip()
+    if p.returncode == 0:
+        return 200, {'message': out}
+    return (409 if p.returncode == 1 else 400), {'error': out or f'wbq stop ended with {p.returncode}'}
+
+
 # ---- the server ----
 
 class Hub:
@@ -1340,6 +1382,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, b'not found', 'text/plain')
 
     def do_POST(self):
+        m = re.fullmatch(r'/api/stop/(builds|sessions|plans)/(\d{1,9})', urlparse(self.path).path)
+        if m:
+            code, obj = stop_job(self.headers.get('Authorization'), m.group(1), int(m.group(2)), self.client_address[0])
+            return self.json(obj, code)
         if urlparse(self.path).path != '/api/settings':
             return self.send(404, b'not found', 'text/plain')
         try:

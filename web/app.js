@@ -1081,7 +1081,7 @@ function drawLog() {
     html += h3('Failure') + d.failure.map((b) => {
       const rows = [];
       for (let i = Math.max(b.start, d.first); i < b.end && shown(i); i++) rows.push(`<div class="flex"><a href="#" data-goto="${i + 1}" class="w-12 shrink-0 select-none pr-3 text-right text-slate-600 hover:text-slate-300">${i + 1}</a><span class="min-w-0 flex-1 whitespace-pre-wrap break-all">${ansiHtml(logText(d, i)) || ' '}</span></div>`);
-      return `<div class="mb-2 rounded border border-red-900/60 bg-red-950/30"><div class="border-b border-red-900/60 px-2 py-1 text-xs font-semibold text-red-300">${esc(b.title)}</div><div class="overflow-x-auto p-2 font-mono text-xs leading-5 text-slate-300">${rows.join('')}</div></div>`;
+      return `<div class="mb-2 rounded border border-red-900/60 bg-red-950/30"><div class="break-all border-b border-red-900/60 px-2 py-1 text-xs font-semibold text-red-300">${esc(b.title)}</div><div class="max-h-96 overflow-auto p-2 font-mono text-xs leading-5 text-slate-300">${rows.join('')}</div></div>`;
     }).join('');
   }
   const total = d.first + d.lines.length;
@@ -1195,6 +1195,8 @@ function syncLog(d) {
     return;
   }
   if (logView.el !== el) { logView.el = el; if (logView.d) drawLog(); }
+  const m = location.hash.match(LINE_RE);   // a link to a line, opened on the page already
+  if (m && +m[1] !== logView.line && logView.d) { logView.line = +m[1]; goToLine(logView.line, false); }
   if (logView.d && !logView.es && ['running', 'queued'].includes(d.state) && !['running', 'queued'].includes(logView.d.state)) loadLog();
   else if (logView.d && !logView.es && ['running', 'queued'].includes(logView.d.state)) followLog();
 }

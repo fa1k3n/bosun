@@ -256,9 +256,9 @@ function table(head, rows, empty) {
     <thead class="bg-slate-900"><tr>${head.map((h) => `<th class="${TH}">${esc(h)}</th>`).join('')}</tr></thead>
     <tbody class="divide-y divide-slate-800">${rows.join('')}</tbody></table></div>`;
 }
-function tr(key, cells) {
-  const sel = key === detailKey ? ' bg-slate-800' : '';
-  return `<tr data-job="${esc(key)}" class="cursor-pointer hover:bg-slate-800/60${sel}">${cells.map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`;
+function tr(key, cells, sub) {
+  const sel = key === detailKey ? ' bg-slate-800' : sub ? ' bg-slate-900/50' : '';
+  return `<tr data-job="${esc(key)}"${sub ? ` data-parent="${esc(sub)}"` : ''} class="cursor-pointer hover:bg-slate-800/60${sel}">${cells.map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`;
 }
 const ID = { builds: 'b', sessions: 's', plans: 'p' };
 const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>`;
@@ -276,32 +276,104 @@ function progress(j) {
 }
 const KIND = { sessions: 'session', plans: 'plan', builds: 'build', held: 'session' };
 const kindTag = (q) => `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${QUEUE[q === 'held' ? 'sessions' : q]};color:${QUEUE[q === 'held' ? 'sessions' : q]}">${KIND[q]}</span>`;
-function renderTables() {
-  const s = state;
-  const run = s.running.filter((j) => shows(j)), runRows = run.map((j) => tr(`${j.queue}/${j.id}`, [
-    kindTag(j.queue), name(j), icons(j), `<span data-since="${j.start}" class="tabular-nums"></span>`, progress(j),
+// ---- a session's builds under it: the server nests them (server.py's nest), the page folds them ----
+// A session or planner round is a row, and the builds it started are indented rows under it, in its group whatever
+// their own state; a chevron on its row folds them. A running one's are open, a finished one's folded, until the
+// chevron is clicked: that choice is kept in this browser, per run.
+const NEST_KEY = 'wbq-web.nested';
+const nestChoice = (() => { try { const v = JSON.parse(localStorage.getItem(NEST_KEY)); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch (e) { return {}; } })();
+function toggleNest(k, open) {
+  nestChoice[k] = !open;
+  const live = new Set(['running', 'queued', 'history'].flatMap((g) => (state.nest[g] || []).filter((e) => e.builds.length).map((e) => e.key)));
+  for (const x of Object.keys(nestChoice)) if (!live.has(x)) delete nestChoice[x];   // runs no longer on the page
+  try { localStorage.setItem(NEST_KEY, JSON.stringify(nestChoice)); } catch (e) { /* kept for this page only */ }
+  renderTables();
+}
+// Every row of the page by its key, with the group it came in: a nested build keeps the cells of its own state.
+function rowsByKey(s) {
+  const m = new Map();
+  for (const [where, rows] of [['running', s.running], ['queued', s.queued], ['history', s.history]]) {
+    for (const j of rows) m.set(`${j.queue}/${j.id}`, { j, where });
+  }
+  return m;
+}
+// The rows of a group to show, under the filter: as server.py's shown, a row shows where it matches, and a session
+// also where one of its builds does, above the builds that match. Such a session is open, whatever its fold, so that
+// the build that matched is seen. Gives the rows, how many match, and how many there are.
+function arrange(group, byKey) {
+  const out = [];
+  let hits = 0, all = 0;
+  for (const e of (state.nest || {})[group] || []) {
+    const top = byKey.get(e.key);
+    if (!top) continue;
+    const keep = (x) => shows(x.j, group === 'history');
+    const kids = e.builds.map((k) => byKey.get(k)).filter(Boolean), ks = kids.filter(keep), self = keep(top);
+    all += 1 + kids.length;
+    hits += (self ? 1 : 0) + ks.length;
+    if (!self && !ks.length) continue;
+    const forced = !self, open = forced || (e.key in nestChoice ? nestChoice[e.key] : e.open);
+    out.push({ ...top, key: e.key, kids: kids.length, open, forced });
+    if (open) for (const c of ks) out.push({ ...c, key: `${c.j.queue}/${c.j.id}`, parent: e.key });
+  }
+  return { rows: out, hits, all };
+}
+const CHEVRON = '<svg viewBox="0 0 16 16" class="h-3 w-3 transition-transform" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+// The activity's cell: a session's chevron and how many builds it has, a build indented under its session.
+function activity(x) {
+  const j = x.j;
+  if (x.parent) return `<span class="pl-5 text-slate-600" aria-hidden="true">└ </span>${name(j)}`;
+  if (!x.kids) return `<span class="inline-block w-4"></span>${name(j)}`;
+  const n = `${x.kids} build${x.kids === 1 ? '' : 's'}`;
+  const chev = `<span class="inline-flex" style="${x.open ? '' : 'transform:rotate(-90deg)'}">${CHEVRON}</span>`;
+  const btn = x.forced
+    ? `<span title="Open: a build of it matches the filter" class="mr-1 inline-flex align-middle text-slate-600">${chev}</span>`
+    : `<button type="button" data-nest="${esc(x.key)}" data-open="${x.open}" aria-expanded="${x.open}" title="${x.open ? 'Fold' : 'Show'} its ${n}" class="mr-1 inline-flex align-middle rounded text-slate-500 hover:bg-slate-700 hover:text-slate-200">${chev}</button>`;
+  return `${btn}${name(j)} <span class="whitespace-nowrap text-[11px] text-slate-500">· ${n}</span>`;
+}
+const since = (t) => `<span data-since="${t}" class="tabular-nums"></span>`;
+// The cells of a row in each group. A build under a session is in its session's group, and may be in another state
+// than the group's: it says its own (a finished build in Running, a running one in History).
+function runningCells(x) {
+  const j = x.j, head = [kindTag(j.queue), activity(x), icons(j)];
+  if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', outcomePill(j)]);
+  if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
+  return head.concat([since(j.start), progress(j),
     j.eta ? (j.over ? '<span class="text-orange-400">over its median</span>' : '~' + at(j.eta)) : '',
-    j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''),
-  ]));
-  $('running').innerHTML = table(['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''], runRows, empty('Nothing runs.', s.running.length));
+    j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : '')]);
+}
+function queuedCells(x) {
+  const j = x.j, head = [kindTag(j.queue), activity(x), icons(j)];
+  if (x.where === 'running') return head.concat([`running ${since(j.start)}`, '']);
+  if (x.where === 'history') return head.concat([outcomePill(j), '']);
+  return head.concat([`waited ${since(j.enqueued)}`, j.eta ? `~${at(j.eta_start)} → ~${at(j.eta)}` : '']);
+}
+function historyCells(x) {
+  const j = x.j, head = [kindTag(j.queue), activity(x), icons(j)];
+  if (x.where === 'running') return head.concat(['', since(j.start), pill('running', 'bg-sky-950 text-sky-300'), '', '']);
+  if (x.where === 'queued') return head.concat(['', '', pill('queued', 'bg-slate-800 text-slate-400'), '', '']);
+  return head.concat([at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j),
+    j.tokens != null ? `<span class="tabular-nums">${est(j.tokens, `Cache reads ≈${tok(j.cache_read)}.`)}</span>` : '', prLink(j.pr)]);
+}
+function renderTables() {
+  const s = state, byKey = rowsByKey(s);
+  const run = arrange('running', byKey);
+  $('running').innerHTML = table(['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''],
+    run.rows.map((x) => tr(x.key, runningCells(x), x.parent)), empty('Nothing runs.', run.all));
 
-  const que = s.queued.filter((j) => shows(j)), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
-  const q = que.map((j) => tr(`${j.queue}/${j.id}`, [
-    kindTag(j.queue), name(j), icons(j), `waited <span data-since="${j.enqueued}" class="tabular-nums"></span>`,
-    j.eta ? `~${at(j.eta_start)} → ~${at(j.eta)}` : '']));
+  const que = arrange('queued', byKey), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
   const h = hel.map((j) => tr(`held/${j.issue}`, [
-    kindTag('held'), `<span class="text-slate-100">${esc(j.label)}</span>`, icons({ icons: ['claude'] }),
+    kindTag('held'), `<span class="inline-block w-4"></span><span class="text-slate-100">${esc(j.label)}</span>`, icons({ icons: ['claude'] }),
     pill('held', 'bg-slate-800 text-slate-400') + ' after ' + j.blockers.map((b) => '#' + b).join(', '), j.start ? `~${at(j.start)} → ~${at(j.end)}` : '']));
-  $('queued').innerHTML = table(['Kind', 'Activity', 'Needs', 'Waits', 'ETA'], q.concat(h), empty('Nothing waits.', s.queued.length + s.held.length));
+  $('queued').innerHTML = table(['Kind', 'Activity', 'Needs', 'Waits', 'ETA'], que.rows.map((x) => tr(x.key, queuedCells(x), x.parent)).concat(h),
+    empty('Nothing waits.', que.all + s.held.length));
 
-  const his = s.history.filter((j) => shows(j, true));
-  $('history-rows').innerHTML = table(['Kind', 'Activity', 'Needs', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'], his.map((j) => tr(`${j.queue}/${j.id}`, [
-    kindTag(j.queue), name(j), icons(j), at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j),
-    j.tokens != null ? `<span class="tabular-nums">${est(j.tokens, `Cache reads ≈${tok(j.cache_read)}.`)}</span>` : '', prLink(j.pr)])), empty('Nothing finished.', s.history.length));
+  const his = arrange('history', byKey);
+  $('history-rows').innerHTML = table(['Kind', 'Activity', 'Needs', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'],
+    his.rows.map((x) => tr(x.key, historyCells(x), x.parent)), empty('Nothing finished.', his.all));
   $('history-note').textContent = historyNote(s.history_from);
 
-  for (const [id, n, of] of [['running', run.length, s.running.length], ['queued', que.length + hel.length, s.queued.length + s.held.length],
-    ['history', his.length, s.history.length]]) {
+  for (const [id, n, of] of [['running', run.hits, run.all], ['queued', que.hits + hel.length, que.all + s.held.length],
+    ['history', his.hits, his.all]]) {
     $('count-' + id).textContent = n === of ? (n ? `(${n})` : '') : `(${n} of ${of})`;
   }
   const sl = s.slots;
@@ -623,6 +695,8 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('#filter-clear')) { setFilter(() => { filter.kinds.clear(); filter.q = ''; filter.outcome = ''; filter.when = ''; }); return; }
   const b = e.target.closest('[data-range]');
   if (b) { range = +b.dataset.range; loadRange(); return; }
+  const nb = e.target.closest('[data-nest]');
+  if (nb) { toggleNest(nb.dataset.nest, nb.dataset.open === 'true'); return; }
   const f = e.target.closest('[data-fold]');
   if (f) { fold(f.dataset.fold, !folded.has(f.dataset.fold)); return; }
   const row = e.target.closest('[data-job]');

@@ -752,6 +752,61 @@ def outcome(job, log):
     return None
 
 
+# ---- a session's builds under it ----
+
+def run_of(build, runs):
+    """The session or planner round a build belongs to, as its key, else None. Its label begins with the run's label
+    and a slash (issue-655/issue-655-tB is issue-655's). Of the runs of that label (the same label started more than
+    once), it is the run whose start..end (a running one's has no end) holds the build's start, or, for a queued build,
+    the time it was queued; where none holds it (a build queued in a run and started after it ended), the newest run
+    that began before it. A build that began before every run of its label belongs to none."""
+    head, sep, _ = build['label'].partition('/')
+    t = build.get('start') or build.get('enqueued')
+    if not sep or t is None:
+        return None
+    mine = [r for r in runs if r['label'] == head and r['start'] is not None and r['start'] <= t]
+    inside = [r for r in mine if r['end'] is None or t <= r['end']]
+    pick = inside or mine
+    return max(pick, key=lambda r: r['start'])['key'] if pick else None
+
+
+def nest(running, queued, done):
+    """The rows of each group as the page shows them: each session, planner round, or build of no session, at the top,
+    in the group's order, with the keys of its builds (the newest first). A build sits under its run in the run's
+    group, whatever its own state: a running session's finished build is in Running. Its builds are open where the run
+    is running or one of them is; else folded."""
+    groups = (('running', running), ('queued', queued), ('history', done))
+    key = lambda r: f"{r['queue']}/{r['id']}"
+    runs = [{'key': key(r), 'label': r['label'], 'start': r.get('start'), 'end': r.get('end') if g == 'history' else None,
+             'group': g} for g, rows in groups for r in rows if r['queue'] != 'builds']
+    out, entries, kids = {g: [] for g, _ in groups}, {}, {}
+    for g, rows in groups:
+        for r in rows:
+            p = run_of(r, runs) if r['queue'] == 'builds' else None
+            if p:
+                kids.setdefault(p, []).append((r['id'], key(r), g))
+                continue
+            entries[key(r)] = {'key': key(r), 'builds': [], 'open': False}
+            out[g].append(entries[key(r)])
+    group_of = {r['key']: r['group'] for r in runs}
+    for p, ks in kids.items():
+        ks.sort(reverse=True)
+        entries[p]['builds'] = [k for _, k, _ in ks]
+        entries[p]['open'] = group_of[p] == 'running' or any(g == 'running' for _, _, g in ks)
+    return out
+
+
+def shown(entries, keep):
+    """The filter's rule, as the page (app.js) follows it: a row shows where it matches, and a session or planner
+    round also where one of its builds matches, above the builds that match. As (key, depth)."""
+    out = []
+    for e in entries:
+        ks = [k for k in e['builds'] if keep(k)]
+        if keep(e['key']) or ks:
+            out += [(e['key'], 0)] + [(k, 1) for k in ks]
+    return out
+
+
 def collect():
     """Everything the page shows, but the samples' longer ranges."""
     now = time.time()
@@ -855,7 +910,7 @@ def collect():
     return {
         'host': os.uname().nodename.split('.')[0], 'repo': REPO, 'cpus': os.cpu_count(),
         'slots': {q: {'used': counts[q], 'total': sl.get(q)} for q in SOCKS},
-        'running': running, 'queued': queued, 'held': held, 'history': done,
+        'running': running, 'queued': queued, 'held': held, 'history': done, 'nest': nest(running, queued, done),
         'history_from': {'keep': KEEP, 'rows': HISTORY_ROWS, 'oldest': oldest,
                          'log_since': log[0]['t'] if log else None},
         'medians': meds,

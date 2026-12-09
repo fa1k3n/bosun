@@ -151,9 +151,18 @@ as task-spooler keeps them, and, for sessions older than those, what the watcher
 and no build); the page says how far back each goes, and shows the newest 300. A heading folds its group open or shut,
 with its count; the page keeps the choice in the browser.
 
+A session (or a planner round) is a row, and the builds and test runs it started are indented rows under it, in its
+group whatever their own state (a running session's finished build is under it in Running, and says it ended). A build
+is a session's where its label begins with the session's label and a slash (`issue-655/issue-655-tB`, `plan-20/…`);
+where that label ran more than once, it is the run whose start to end holds the build's start (a queued build's, the
+time it was queued), else the newest run that began before it, as a build queued in a run may start after it ended. A
+build of no session is a row of its own. A chevron on the session's row folds its builds: a running session's are open,
+a finished one's folded (open while one of its builds still runs); a click keeps the choice in the browser, per run.
+
 Above the groups, a filter: by kind, by text (every word must be found in the row: its label, `#<issue>`, its id, a
 word of its command, its issue's labels or its outcome), and for the history by outcome (done, failed: a non-zero exit)
-and time (today, 7 days, all). It is kept in the page's address (`?kind=build&outcome=failed&q=659&when=7d`, beside
+and time (today, 7 days, all). The filter applies to every row: a build that matches shows with its session above it,
+open, even where the session does not match. It is kept in the page's address (`?kind=build&outcome=failed&q=659&when=7d`, beside
 `#job/<queue>/<id>` of the open detail), so a filtered view can be bookmarked.
 
 Every job shows what it needs as icons:

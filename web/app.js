@@ -7,6 +7,8 @@ let skew = 0;          // the server's clock less this one, in seconds
 let range = 24;        // hours shown by the load and memory charts
 let ranged = null;     // the samples of a range other than 24 hours
 let detailKey = null;  // "<queue>/<id>" of the job in the right pane
+let resourceKey = null; // the name of the resource in the right pane
+let view = 'main';     // the page in the middle: main (the jobs), resources or settings
 
 const $ = (id) => document.getElementById(id);
 const now = () => Date.now() / 1000 + skew;
@@ -139,8 +141,7 @@ function renderCharts() {
       { values: pts.map((p) => p.swap_used), colour: '#fb7185' }] }) +
     legend([['#34d399', 'used (peak)'], ['#fb7185', `swap ${last.swap_used != null ? gib(last.swap_used) : '–'} / ${last.swap_total ? gib(last.swap_total) : '–'} GiB`]]), true);
 
-  const sl = state.slots;
-  html += card('Slots in use', Object.keys(QUEUE).map((q) => `${sl[q].used}/${sl[q].total ?? '?'}`).join(' · '), slotBoxes());
+  html += resourcesCard();
 
   const t = c.tokens, models = Object.keys(t.models);
   const today = t.days.length ? models.reduce((a, m) => a + t.models[m][t.days.length - 1], 0) : 0;
@@ -152,14 +153,6 @@ function renderCharts() {
   const mg = c.merged;
   html += card('Merged a day', `${mg.counts.at(-1)} <span class="text-xs font-normal text-slate-500">today</span>`,
     barChart({ labels: mg.days, stacks: [{ label: 'merged', values: mg.counts, colour: '#34d399' }] }));
-
-  const md = c.medians, groups = Object.keys(md.groups).filter((g) => md.groups[g].some((v) => v != null));
-  const xsd = md.days.map((d) => Date.parse(d) / 1000);
-  const meds = state.medians;
-  html += card('Median length of a session', meds.all.median ? dur(meds.all.median) + ` <span class="text-xs font-normal text-slate-500">all, ${meds.all.count}</span>` : '–',
-    lineChart({ xs: xsd, h: 56, series: groups.map((g) => ({ values: md.groups[g], colour: GROUP[g] || '#94a3b8' })) }) +
-    legend(groups.map((g) => [GROUP[g] || '#94a3b8', `${g} ${meds[g] && meds[g].count ? dur(lastOf(md.groups[g])) + ' (' + meds[g].count + ')' : ''}`])) +
-    `<div class="mt-1 text-[11px] text-slate-500">each day, the median of every session up to it, from the watcher's log</div>`);
 
   const ln = c.lengths || [], counted = ln.filter((x) => x.count);
   const topMed = Math.max(1, ...counted.map((x) => x.median));
@@ -183,19 +176,59 @@ function renderCharts() {
 
   $('charts').innerHTML = html;
 }
-// One row per queue, one box per slot (tsp -S): a running job fills one, with its id and label; an empty box is free.
-function slotBoxes() {
-  return `<div class="space-y-2">${Object.keys(QUEUE).map((q) => {
-    const jobs = state.running.filter((j) => j.queue === q), n = Math.max(state.slots[q].total ?? 0, jobs.length);
-    const boxes = Array.from({ length: n }, (_, i) => {
-      const j = jobs[i];
-      if (!j) return `<div class="flex h-9 min-w-0 flex-1 items-center justify-center rounded border border-dashed border-slate-700 text-[11px] text-slate-600">free</div>`;
-      const key = `${j.queue}/${j.id}`, text = `${ID[q]}${j.id} ${j.label}`;
-      return `<div data-job="${esc(key)}" title="${esc(text)}" class="flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-1.5 hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${QUEUE[q]};background:${QUEUE[q]}26">${icons(j)}<span class="min-w-0 truncate">${esc(text)}</span></div>`;
-    });
-    return `<div><div class="mb-0.5 text-[11px] text-slate-400"><span style="color:${QUEUE[q]}">●</span> ${q} ${jobs.length}/${state.slots[q].total ?? '?'}</div>
-      <div class="flex gap-1.5">${boxes.join('') || '<span class="text-[11px] text-slate-600">no slot</span>'}</div></div>`;
-  }).join('')}</div>`;
+// ---- resources ----
+const res = (name) => (state.resources || []).find((r) => r.name === name);
+const RES_COLOUR = { memory: '#34d399', cores: '#38bdf8', claude: '#e8825f', ...QUEUE, gpu: '#a3e635', hil: '#f472b6', ollama: '#e2e8f0' };
+const resColour = (n) => RES_COLOUR[n] || '#94a3b8';
+const resOpen = (n) => `resource/${n}` === paneKey();
+// A resource's one line: what is held of it against its capacity.
+function resLine(r) {
+  if (r.kind === 'host') return `${fmtNum(r.declared)}/${fmtNum(r.capacity)} ${r.unit}` + (r.use != null ? ` <span class="text-slate-500">· ${r.name === 'cores' ? 'load ' + r.use.toFixed(2) : fmtNum(r.use) + ' used'}</span>` : '');
+  if (r.kind === 'claude') return ['five_hour', 'seven_day'].map((w) => `${w === 'five_hour' ? '5h' : '7d'} ${pctOf(r[w])}`).join(' · ');
+  return `${r.holders.length}/${r.capacity ?? '?'}`;
+}
+const unitOf = (r, n) => r.unit === 'cores' && n === 1 ? 'core' : r.unit;
+const fmtNum = (v) => v == null ? '?' : Number.isInteger(v) ? String(v) : v.toFixed(1);
+const pctOf = (w) => w && w.used != null ? `${Math.round(w.used)}%` : w && w.reset ? 'reset' : '–';
+function claudeTitle(r) {
+  const src = r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it" : 'tokens against the budget of the settings';
+  return ['five_hour', 'seven_day'].map((w) => { const x = r[w] || {};
+    return `${w === 'five_hour' ? '5 hours' : '7 days'}: ${pctOf(x)}${x.resets_at ? ', resets ' + at(x.resets_at) : ''}${x.as_of ? ' (as of ' + at(x.as_of) + ')' : ''}`; }).join('\n') + '\nFrom ' + src + '.';
+}
+// The resources of the left column: one line each, and for each queue a box per slot; a click opens the resource.
+function resourcesCard() {
+  const rows = (state.resources || []).map((r) => {
+    const head = `<div data-resource="${esc(r.name)}" title="${esc(r.kind === 'claude' ? claudeTitle(r) : r.title)}" class="flex cursor-pointer items-baseline justify-between gap-2 rounded px-1 text-[11px] hover:bg-slate-800${resOpen(r.name) ? ' bg-slate-800 ring-1 ring-slate-600' : ''}">
+      <span class="text-slate-400"><span style="color:${resColour(r.name)}">●</span> ${esc(r.kind === 'slots' ? r.name : r.title)}</span><span class="tabular-nums text-slate-300">${resLine(r)}</span></div>`;
+    return r.kind === 'slots' ? `<div>${head}<div class="mt-0.5 flex gap-1.5">${slotBoxes(r)}</div></div>` : head;
+  });
+  return `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3">
+    <a href="#resources" title="The resource page" class="text-xs uppercase tracking-wider text-slate-500 hover:text-slate-300 hover:underline">Resources</a>
+    <div class="mt-2 space-y-1.5">${rows.join('')}</div></div>`;
+}
+// A queue's slots, one box per slot (tsp -S): a running job holds one, with its icons, id and label, and the box fills
+// from the left as the job goes on, against its median; past its median it is full and orange. An empty box is free.
+function slotBoxes(r) {
+  const q = r.name, jobs = state.running.filter((j) => j.queue === q), n = Math.max(r.capacity ?? 0, jobs.length);
+  const boxes = Array.from({ length: n }, (_, i) => {
+    const j = jobs[i];
+    if (!j) return `<div class="flex h-9 min-w-0 flex-1 items-center justify-center rounded border border-dashed border-slate-700 text-[11px] text-slate-600">free</div>`;
+    const key = `${j.queue}/${j.id}`, text = `${ID[q]}${j.id} ${j.label}`, b = j.box || {};
+    return `<div data-job="${esc(key)}" data-box="${j.start ?? ''}" data-median="${b.median ?? ''}" data-colour="${QUEUE[q]}" data-text="${esc(text)}" title="${esc(text)}" class="flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-1.5 hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${QUEUE[q]};background:${boxFill(QUEUE[q], b.fill, b.over)}">${icons(j)}<span class="min-w-0 truncate">${esc(text)}</span></div>`;
+  });
+  return boxes.join('') || '<span class="text-[11px] text-slate-600">no slot</span>';
+}
+// The fill of a box: the queue's colour up to how far the job is, the box's own faint colour after; orange when over.
+function boxFill(colour, f, over) {
+  if (f == null) return colour + '26';
+  const p = (Math.min(1, f) * 100).toFixed(1);
+  return over ? '#f9731680' : `linear-gradient(to right, ${colour}66 ${p}%, ${colour}1a ${p}%)`;
+}
+// As resources.py's fill: the time run against the median, at most 1, and past it over.
+function fillOf(start, median, t) {
+  if (!start || !median) return [null, false];
+  const f = Math.max(0, (t - start) / median);
+  return f > 1 ? [1, true] : [f, false];
 }
 const pct = (v, all) => all ? Math.round((v / all) * 100) + '%' : '';
 // A pie of the values, from the top, clockwise; a value that is all of it is a full disc.
@@ -213,7 +246,6 @@ function pie(slices, r = 40) {
   }
   return `<svg viewBox="0 0 ${2 * c} ${2 * c}" class="h-24 w-24 shrink-0">${out}</svg>`;
 }
-function lastOf(vals) { const v = vals.filter((x) => x != null); return v.length ? v[v.length - 1] : null; }
 
 // ---- tables ----
 const TH = 'px-2 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500';
@@ -355,8 +387,130 @@ function tick() {
     e.style.background = f > 1 ? '#f97316' : '#38bdf8';
     e.title = `${Math.round(f * 100)}% of its median, ${dur(+e.dataset.median)}`;
   });
+  document.querySelectorAll('[data-box]').forEach((e) => {
+    const s = +e.dataset.box, m = +e.dataset.median, [f, over] = fillOf(s, m, t);
+    if (f == null) return;
+    e.style.background = boxFill(e.dataset.colour, f, over);
+    e.title = `${e.dataset.text}\n${over ? 'past its median of ' + dur(m) : Math.round(f * 100) + '% of its median of ' + dur(m)}` +
+      `\nETA ~${at(s + m)}${over ? ' (passed)' : ''}`;
+  });
 }
 setInterval(tick, 1000);
+
+// ---- a resource: its capacity, what holds it, what waits, its use over time; in the pane and on the resource page ----
+const rangeButtons = () => [[1, '1h'], [24, '24h'], [168, '7d']].map(([h, l]) =>
+  `<button data-range="${h}" class="rounded px-1.5 py-0.5 text-[11px] ${h === range ? 'bg-slate-700 text-slate-100' : 'text-slate-500 hover:text-slate-300'}">${l}</button>`).join('');
+// The use of a resource over the range, from the samples (the peak of each step).
+function useChart(r) {
+  const sm = (range === 24 ? state.charts.samples : ranged) || state.charts.samples, pts = sm.points, xs = pts.map((p) => p.t);
+  const c = resColour(r.name);
+  let series, ymax, ref, keys;
+  if (r.name === 'memory') { series = [{ values: pts.map((p) => p.mem_used != null ? p.mem_used / 2 ** 30 : null), colour: c, fill: true }]; ymax = r.capacity; ref = r.capacity - r.reserve; keys = [[c, 'used, GiB (peak)'], ['#475569', 'less the reserve']]; }
+  else if (r.name === 'cores') { series = [{ values: pts.map((p) => p.load1), colour: c, fill: true }]; ref = r.capacity; keys = [[c, 'load 1 min (peak)'], ['#475569', 'cores']]; }
+  else if (r.kind === 'claude') { series = [{ values: pts.map((p) => p.claude5 ?? null), colour: c, fill: true }, { values: pts.map((p) => p.claude7 ?? null), colour: '#a78bfa' }]; ymax = 100; keys = [[c, '5 hours, %'], ['#a78bfa', '7 days, %']]; }
+  else if (r.kind === 'slots') { series = [{ values: pts.map((p) => (p.slots || {})[r.name] ?? null), colour: c, fill: true }]; ref = r.capacity; keys = [[c, 'slots in use (peak)'], ['#475569', 'slots']]; }
+  else { series = [{ values: pts.map((p) => (p.uses || {})[r.name] ?? null), colour: c, fill: true }]; ymax = 1; keys = [[c, 'jobs holding it (peak)']]; }
+  return lineChart({ xs, h: 64, ymax, ref, series }) + legend(keys);
+}
+const holderRow = (h, extra) => tr(h.key, [kindTag(h.queue), name(h), icons(h), extra ?? '']);
+function resourceBody(r) {
+  let facts;
+  if (r.kind === 'host') {
+    facts = [['Capacity', `${fmtNum(r.capacity)} ${unitOf(r, r.capacity)}`], ['Kept back', `${fmtNum(r.reserve)} ${unitOf(r, r.reserve)}, for the host itself`],
+      ['Declared', `${fmtNum(r.declared)} ${unitOf(r, r.declared)}: the reserve and the needs of the jobs that run`],
+      ['Now', r.use != null ? (r.name === 'cores' ? `load ${r.use.toFixed(2)}` : `${fmtNum(r.use)} GiB used`) : '']];
+  } else if (r.kind === 'claude') {
+    const w = (k, l) => { const x = r[k] || {};
+      return [l, `${pctOf(x)}${x.resets_at ? ` <span class="text-slate-500">resets ${esc(at(x.resets_at))}</span>` : ''}${x.as_of ? ` <span class="text-slate-500">as of ${esc(at(x.as_of))}</span>` : ''}`]; };
+    const toks = (t) => Object.entries(t || {}).sort((a, b) => b[1] - a[1]).map(([m, n]) => `<span style="color:${modelColour(m)}">●</span> ${esc(m)} ${est(n)}`).join('<br>') || 'none';
+    facts = [w('five_hour', '5 hours'), w('seven_day', '7 days'),
+      ['From', r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it (<code class=\"text-xs\">wbq statusline</code>)"
+        : `tokens against the budget of the settings (${r.budget_5h ? '5h ' + tok(r.budget_5h) : 'no 5h budget'}, ${r.budget_7d ? '7d ' + tok(r.budget_7d) : 'no 7d budget'}): no session has given the plan's usage yet`],
+      ['Tokens, 5 hours', toks(r.tokens_5h)], ['Tokens, 7 days', toks(r.tokens_7d)]];
+  } else if (r.kind === 'slots') {
+    facts = [['Slots', `${r.capacity ?? '?'} <span class="text-slate-500">${r.by_hand ? 'set by hand' : 'what fits'}${r.fits != null && r.fits !== r.capacity ? `; ${r.fits} on the watcher's next pass` : ''}</span>`],
+      ['A job needs', `${r.need.memory_gb} GiB, ${r.need.cores} core${r.need.cores === 1 ? '' : 's'}`]];
+  } else facts = [['Capacity', '1 job at a time']];
+  const needCol = (h) => h.need != null ? `<span class="whitespace-nowrap tabular-nums text-slate-400">${h.need} ${unitOf(r, h.need)}</span>` : '';
+  return dl(facts) +
+    h3(`Held by (${r.holders.length})`) + table(['Kind', 'Activity', 'Needs', ''], r.holders.map((h) => holderRow(h, needCol(h))), 'Nothing holds it.') +
+    h3(`Waiting (${r.waiters.length})`) + table(['Kind', 'Activity', 'Needs', ''], r.waiters.map((h) => holderRow(h, needCol(h))), 'Nothing waits for it.') +
+    `<div class="mb-1.5 mt-5 flex items-center justify-between"><span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Use over time</span><span class="flex gap-1">${rangeButtons()}</span></div>` + useChart(r);
+}
+function renderResourcePane() {
+  const r = state && res(resourceKey);
+  if (!state) return;
+  if (!r) { $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">No such resource.</p>'; return; }
+  $('pane').innerHTML = closeBar(`<span class="text-base font-semibold text-slate-100"><span style="color:${resColour(r.name)}">●</span> ${esc(r.title)}</span> <span class="tabular-nums text-slate-300">${resLine(r)}</span>`) + resourceBody(r);
+}
+// The resource page: every resource, each a card; its title opens it in the pane.
+function renderResources() {
+  if (view !== 'resources' || !state) return;
+  $('view-resources').innerHTML = `<div class="mb-3 flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Resources</h2>
+    <a href="#settings" data-view="settings" class="text-xs text-sky-400 hover:underline">Settings</a></div>
+    <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">${(state.resources || []).map((r) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3">
+      <div data-resource="${esc(r.name)}" class="mb-2 flex cursor-pointer items-baseline justify-between gap-2 hover:brightness-125"><span class="text-sm font-semibold text-slate-100"><span style="color:${resColour(r.name)}">●</span> ${esc(r.title)}</span><span class="text-xs tabular-nums text-slate-300">${resLine(r)}</span></div>
+      ${resourceBody(r)}</div>`).join('')}</div>`;
+  tick();
+}
+
+// ---- the settings: shown to all; changed only with the token, asked once and kept in this browser ----
+const TOKEN_KEY = 'wbq-web.token';
+let settingsData = null, settingsNote = '';
+const storedToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } };
+function forgetToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* nothing kept */ } renderSettings(); }
+async function loadSettings() {
+  try { settingsData = await (await fetch('/api/settings')).json(); } catch (e) { settingsData = null; settingsNote = 'The settings could not be read.'; }
+  renderSettings();
+}
+const SETTING_GROUPS = [
+  ['What a job needs', 'The memory and cores each kind of job declares. A build\'s memory is also its cap.',
+    ['builds_memory_gb', 'builds_cores', 'sessions_memory_gb', 'sessions_cores', 'plans_memory_gb', 'plans_cores']],
+  ['Kept back', 'What the host keeps for itself.', ['reserve_memory_gb', 'reserve_cores']],
+  ['Slots', 'A count set by hand holds over what fits; empty, the slots are what fits.', ['builds_slots', 'sessions_slots', 'plans_slots']],
+  ['Claude\'s budget', 'Tokens a window, used only while no session has given the plan\'s own usage; empty, none.', ['claude_budget_5h', 'claude_budget_7d']],
+];
+const SETTING_LABEL = (k) => k.replace(/_gb$/, ' (GiB)').replace(/_5h$/, ', 5 hours').replace(/_7d$/, ', 7 days').replace(/_/g, ' ');
+function renderSettings() {
+  if (view !== 'settings') return;
+  const d = settingsData;
+  if (!d) { $('view-settings').innerHTML = `<p class="text-slate-500">${esc(settingsNote || 'Loading…')}</p>`; return; }
+  const ro = !d.writable, dis = ro ? 'disabled' : '';
+  const field = (k) => `<label class="flex items-center justify-between gap-3 py-1"><span class="text-slate-400">${esc(SETTING_LABEL(k))}</span>
+    <span class="flex items-center gap-2">${k.endsWith('_slots') ? `<span class="text-[11px] text-slate-500">fits ${d.fits[k.replace('_slots', '')]}</span>` : ''}
+    <input data-setting="${k}" value="${esc(d.values[k] ?? '')}" placeholder="${esc(d.defaults[k] ?? '')}" inputmode="numeric" ${dis}
+      class="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-right tabular-nums text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none disabled:opacity-60"></span></label>`;
+  const tokenRow = ro ? `<p class="rounded border border-slate-800 bg-slate-900 px-3 py-2 text-slate-400">Read-only: there is no <code class="text-xs">WBQ_WEB_TOKEN</code> in <code class="text-xs">~/.config/wbq/web.env</code>. Set one there to change the settings from this page.</p>`
+    : storedToken() ? `<p class="text-[11px] text-slate-500">The token is kept in this browser. <button type="button" id="token-forget" class="text-sky-400 hover:underline">Forget it</button></p>`
+      : `<label class="flex items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="WBQ_WEB_TOKEN of web.env" class="w-64 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
+  $('view-settings').innerHTML = `<div class="max-w-2xl space-y-4">
+    <div class="flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Settings of the resources</h2>
+      <a href="#resources" data-view="resources" class="text-xs text-sky-400 hover:underline">Resources</a></div>
+    <p class="text-[11px] text-slate-500">In <code>${esc(d.path)}</code>. This host: ${fmtNum(d.host.memory_gb)} GiB, ${d.host.cores} cores. The watcher sets the slots with tsp -S on its next pass (every 2 minutes); a running job is never stopped.</p>
+    ${SETTING_GROUPS.map(([title, note, keys]) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">${esc(title)}</div>
+      <div class="mb-1 text-[11px] text-slate-500">${esc(note)}</div>${keys.map(field).join('')}</div>`).join('')}
+    ${tokenRow}
+    ${ro ? '' : '<button type="button" id="settings-save" class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Save</button>'}
+    <p id="settings-note" class="text-[11px] text-slate-400">${esc(settingsNote)}</p></div>`;
+}
+async function saveSettings() {
+  const t = $('token') ? $('token').value.trim() : storedToken();
+  if (!t) { settingsNote = 'The token is needed to change the settings.'; renderSettings(); return; }
+  const body = {};
+  document.querySelectorAll('[data-setting]').forEach((e) => { body[e.dataset.setting] = e.value.trim(); });
+  try {
+    const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify(body) });
+    const a = await r.json();
+    if (r.ok) {
+      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
+      settingsData = a; settingsNote = 'Saved. The watcher sets the slots on its next pass.';
+    } else {
+      if (r.status === 401) forgetToken();
+      settingsNote = 'Not saved: ' + (a.error || r.status);
+    }
+  } catch (e) { settingsNote = 'Not saved: the server did not answer.'; }
+  renderSettings();
+}
 
 // ---- the right pane ----
 function dl(rows) {
@@ -423,17 +577,43 @@ async function loadDetail() {
   } catch (e) { /* the next push tries again */ }
   detailBusy = false;
 }
+// The address's hash: the page in the middle and the pane, as "#<view>;<pane>": #resources, #settings,
+// #job/<queue>/<id>, #resource/<name>, or both, as #resources;resource/memory.
+const VIEWS = ['resources', 'settings'];
+const paneKey = () => detailKey ? 'job/' + detailKey : resourceKey ? 'resource/' + resourceKey : null;
+function setHash(v, pane) {
+  const h = [VIEWS.includes(v) ? v : '', pane || ''].filter(Boolean).join(';');
+  history.replaceState(null, '', location.pathname + location.search + (h ? '#' + h : ''));
+  fromHash();
+}
+const openPane = (pane) => setHash(view, pane);
+const closePane = () => setHash(view, null);
 function fromHash() {
-  const m = location.hash.match(/^#job\/((?:builds|sessions|plans|held)\/\d+)$/);
+  const parts = location.hash.replace(/^#/, '').split(';');
+  const was = view;
+  view = VIEWS.includes(parts[0]) ? parts[0] : 'main';
+  const pane = parts.find((p) => /^(job|resource)\//.test(p)) || '';
+  const m = pane.match(/^job\/((?:builds|sessions|plans|held)\/\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
   detailKey = m ? m[1] : null;
-  $('pane').hidden = !detailKey;
-  if (state) renderTables();
+  resourceKey = r ? r[1] : null;
+  $('pane').hidden = !detailKey && !resourceKey;
+  for (const v of ['main', ...VIEWS]) $('view-' + v).hidden = v !== view;
+  document.querySelectorAll('[data-view]').forEach((a) => a.classList.toggle('text-slate-100', a.dataset.view === view));
+  if (state) { renderTables(); renderCharts(); renderResources(); }
+  if (view === 'settings' && (was !== 'settings' || !settingsData)) loadSettings();
   if (detailKey) { $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; loadDetail(); }
+  else if (resourceKey) renderResourcePane();
 }
 window.addEventListener('hashchange', fromHash);
 document.addEventListener('click', (e) => {
+  const v = e.target.closest('[data-view]');
+  if (v) { e.preventDefault(); setHash(v.dataset.view, paneKey()); return; }
+  if (e.target.closest('#settings-save')) { e.preventDefault(); saveSettings(); return; }
+  if (e.target.closest('#token-forget')) { forgetToken(); return; }
   if (e.target.closest('a')) return;
-  if (e.target.closest('#close')) { history.replaceState(null, '', location.pathname + location.search); fromHash(); return; }
+  if (e.target.closest('#close')) { closePane(); return; }
+  const rs = e.target.closest('[data-resource]');
+  if (rs) { if (resOpen(rs.dataset.resource)) closePane(); else openPane('resource/' + rs.dataset.resource); return; }
   const k = e.target.closest('[data-kind]');
   if (k) { setFilter(() => { const v = k.dataset.kind; if (filter.kinds.has(v)) filter.kinds.delete(v); else filter.kinds.add(v); }); return; }
   const o = e.target.closest('[data-outcome]');
@@ -447,8 +627,8 @@ document.addEventListener('click', (e) => {
   if (f) { fold(f.dataset.fold, !folded.has(f.dataset.fold)); return; }
   const row = e.target.closest('[data-job]');
   if (row) {   // a click on the open row (or box) shuts the pane
-    if (row.dataset.job === detailKey) { history.replaceState(null, '', location.pathname + location.search); fromHash(); }
-    else location.hash = 'job/' + row.dataset.job;
+    if (row.dataset.job === detailKey) closePane();
+    else openPane('job/' + row.dataset.job);
   }
 });
 
@@ -469,13 +649,13 @@ function showFolds() {
   });
 }
 showFolds();
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && detailKey) { history.replaceState(null, '', location.pathname + location.search); fromHash(); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && paneKey() && !e.target.closest('input')) closePane(); });
 
 async function loadRange() {
   if (range !== 24) {
     try { ranged = await (await fetch('/api/samples?hours=' + range)).json(); } catch (e) { ranged = null; }
   }
-  if (state) renderCharts();
+  if (state) { renderCharts(); renderResources(); if (resourceKey) renderResourcePane(); }
 }
 
 // ---- live: the stream reconnects by itself, and is opened again if it closes ----
@@ -488,8 +668,9 @@ function connect() {
     skew = state.now - Date.now() / 1000;
     $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour12: false });
     renderTables();
-    if (range !== 24) loadRange(); else renderCharts();
+    if (range !== 24) loadRange(); else { renderCharts(); renderResources(); }
     if (detailKey) loadDetail();
+    else if (resourceKey) renderResourcePane();
   };
   es.onerror = () => {
     dot.style.background = '#f97316'; dot.title = 'reconnecting';

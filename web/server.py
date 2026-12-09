@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""wbq web: a live, read-only dashboard of the build server.
+"""wbq web: a live dashboard of the build server, read-only but for its settings of the resources.
 
 It serves on WBQ_WEB_BIND (127.0.0.1 by default: reached through a forwarded port) and WBQ_WEB_PORT (8642).
-On another address, the host's firewall decides who reaches it: there is no login, and the page is read-only.
+On another address, the host's firewall decides who reaches it: there is no login. The page is read-only, but for
+the settings of the resources, which need the token WBQ_WEB_TOKEN of ~/.config/wbq/web.env; without one set, they are
+shown and cannot be changed.
 It reads what wbq reads: the three task-spooler queues, the watcher's files in /var/tmp/wbq/watch,
 the reports /var/tmp/wb-<n>-report.md, the plans' refs in the checkout, /etc/watchbill/organisation.yml,
-and the token counts of Claude Code's transcripts (see Tokens below for what it reads of them).
+the token counts of Claude Code's transcripts (see Tokens below for what it reads of them), the plan's usage that
+`wbq statusline` keeps (/var/tmp/wbq/claude-limits.json) and the settings of the resources (~/.config/wbq/resources).
 
 It changes no job: task-spooler is asked only with -l, -i and -S, and a queue whose socket is not there
-is not asked at all (tsp would start a server for it). It writes only its samples, to
-/var/tmp/wbq/web/samples.jsonl, keeping 7 days. Python's standard library only.
+is not asked at all (tsp would start a server for it). It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
+keeping 7 days, and, from its settings page with the token, ~/.config/wbq/resources; the watcher applies the slots
+with tsp -S on its next pass. Python's standard library only.
 """
 import hashlib
 import json
@@ -27,6 +31,7 @@ from urllib.parse import parse_qs, urlparse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import eta  # noqa: E402  the ETA's rule, kept in one place, beside this file; wbq runs it too
+import resources as res  # noqa: E402  the resources' rules: needs, what fits, Claude's usage, a box's fill
 
 PORT = int(os.environ.get('WBQ_WEB_PORT', '8642'))
 BIND = os.environ.get('WBQ_WEB_BIND', '127.0.0.1')
@@ -43,6 +48,8 @@ HISTORY_ROWS = 300   # the newest finished activities the page is sent
 TRANSCRIPTS = os.environ.get('WBQ_TRANSCRIPTS') or os.path.expanduser(
     '~/.claude/projects/' + re.sub(r'[^A-Za-z0-9]', '-', CHECKOUT))
 ORG = '/etc/watchbill/organisation.yml'
+LIMITS = ROOT + '/claude-limits.json'   # the plan's usage, as `wbq statusline` keeps it
+host = res.host   # this host's memory and cores; the tests set their own
 SAMPLE_EVERY = 30
 KEEP_DAYS = 7
 TICK = 3
@@ -283,7 +290,8 @@ def take_fields(raw):
 class Tokens:
     def __init__(self, root):
         self.root = root
-        self.files = {}      # path -> {offset, sid, sub, first, last, days{(day, model): [4]}, models{model: [4]}}
+        self.files = {}      # path -> {offset, sid, sub, first, last, days{(day, model): [4]}, hours{(hour, model): n},
+        #                              models{model: [4]}}
         self.lock = threading.Lock()
         self.ready = False
         self.scanned = 0
@@ -312,13 +320,15 @@ class Tokens:
                 continue
             f = self.files.get(path)
             if f is None or size < f['offset']:
-                f = {'offset': 0, 'sid': sid, 'sub': sub, 'first': None, 'last': None, 'days': {}, 'models': {}}
+                f = {'offset': 0, 'sid': sid, 'sub': sub, 'first': None, 'last': None, 'days': {}, 'hours': {},
+                     'models': {}}
             if size == f['offset']:
                 with self.lock:
                     self.files[path] = f
                 continue
             # Work on a copy, so that summary() never sees a file's counts half added.
-            f = {**f, 'days': {k: v[:] for k, v in f['days'].items()}, 'models': {k: v[:] for k, v in f['models'].items()}}
+            f = {**f, 'days': {k: v[:] for k, v in f['days'].items()}, 'hours': dict(f['hours']),
+                 'models': {k: v[:] for k, v in f['models'].items()}}
             try:
                 with open(path, 'rb') as fh:
                     fh.seek(f['offset'])
@@ -346,6 +356,8 @@ class Tokens:
                                     f['models'].setdefault(x['model'], [0, 0, 0, 0])):
                             for i in range(4):
                                 acc[i] += x['usage'][i]
+                        h = (int(t // 3600 * 3600), x['model'])
+                        f['hours'][h] = f['hours'].get(h, 0) + billed(x['usage'])
             except OSError:
                 continue
             with self.lock:
@@ -353,6 +365,18 @@ class Tokens:
         with self.lock:
             self.ready = True
             self.scanned = len(self.files)
+
+    def window(self, now, seconds):
+        """The tokens (input, cache writes, output) by model of the hours that began within the last seconds: a
+        window of whole hours, so up to an hour more than it says."""
+        cut = (now - seconds) // 3600 * 3600
+        out = {}
+        with self.lock:
+            for f in self.files.values():
+                for (h, m), n in f['hours'].items():
+                    if h >= cut:
+                        out[m] = out.get(m, 0) + n
+        return out
 
     def summary(self):
         """Tokens per day and model, and per session: its first timestamp and its tokens by model."""
@@ -531,6 +555,90 @@ def by_use(ms):
     return sorted(ms, key=lambda m: -billed(ms[m]))
 
 
+# ---- the resources ----
+
+def kind_of(label):
+    """A build's kind: its label's last part, its numbers as # (issue-11/suite is a suite, wb-704-review a wb-#-review)."""
+    return re.sub(r'\d+', '#', label.rsplit('/', 1)[-1])
+
+
+def job_medians(queues):
+    """The median of a build of each kind, from the runs of its kind that ended well, and of a planner round, from
+    every round that ended, of the finished jobs the queues keep. A build of a kind with none has no median: the
+    builds differ too much for the median of all of them to say anything of one."""
+    kinds = {}
+    for j in queues['builds']:
+        if j['state'] == 'finished' and j.get('exit') == '0' and j.get('run'):
+            kinds.setdefault(kind_of(j['label']), []).append(j['run'])
+    rounds = [j['run'] for j in queues['plans'] if j['state'] == 'finished' and j.get('run')]
+    return {k: eta.median(v) for k, v in kinds.items()}, eta.median(rounds) if rounds else None
+
+
+def box(job, median, now):
+    """How far a running job is, for its box: the fill (in steps of 5 per cent, so the state changes only as often:
+    the page moves it on between pushes by the same rule), whether it is past its median, the median and the ETA."""
+    f, over = res.fill(job.get('start'), median, now)
+    return {'fill': None if f is None else round(f * 20) / 20, 'over': over, 'median': median,
+            'eta': job['start'] + median if f is not None else None}
+
+
+def resource_list(running, queued, sl, fit, conf, last, claude, now):
+    """Each resource: its capacity, what holds it now, what waits for it. The host's memory and cores are held by the
+    needs the jobs declare; Claude by the jobs that use it; each queue's slots by its running jobs; Ollama, a GPU and
+    a HIL rig, where a job or a runner names them, by the jobs that use them (capacity 1)."""
+    mem_total, cpus = host()
+    ref = lambda j: {'key': f"{j['queue']}/{j['id']}", 'queue': j['queue'], 'id': j['id'], 'label': j['label'],
+                     'icons': j.get('icons', [])}
+
+    def need(j, what):
+        return conf[f"{j['queue']}_{what}"]
+    out = []
+    for name, title, what, cap, unit, use in (
+            ('memory', 'Memory', 'memory_gb', round(mem_total / res.GIB, 1), 'GiB',
+             round(last['mem_used'] / res.GIB, 1) if last.get('mem_used') is not None else None),
+            ('cores', 'Cores', 'cores', cpus, 'cores', last.get('load1'))):
+        hold = [{**ref(j), 'need': need(j, what)} for j in running]
+        out.append({'name': name, 'title': title, 'kind': 'host', 'unit': unit, 'capacity': cap,
+                    'reserve': conf[f'reserve_{what}'], 'declared': conf[f'reserve_{what}'] + sum(h['need'] for h in hold),
+                    'use': use, 'holders': hold, 'waiters': [{**ref(j), 'need': need(j, what)} for j in queued]})
+    uses = lambda j, n: n in j.get('icons', [])
+    out.append({'name': 'claude', 'title': 'Claude', 'kind': 'claude', 'unit': '%', 'capacity': 100, **claude,
+                'holders': [ref(j) for j in running if uses(j, 'claude')],
+                'waiters': [ref(j) for j in queued if uses(j, 'claude')]})
+    for q in SOCKS:
+        out.append({'name': q, 'title': f'{q.capitalize()} slots', 'kind': 'slots', 'unit': 'slots', 'capacity': sl.get(q),
+                    'fits': fit.get(q), 'by_hand': conf[f'{q}_slots'] is not None,
+                    'need': {'memory_gb': conf[f'{q}_memory_gb'], 'cores': conf[f'{q}_cores']},
+                    'holders': [ref(j) for j in running if j['queue'] == q],
+                    'waiters': [ref(j) for j in queued if j['queue'] == q]})
+    runners, _ = org()
+    named = {u.lower() for r in runners.values() for u in r.get('uses', [])}
+    if any(r.get('local') for r in runners.values()):
+        named.add('ollama')
+    named |= {n for j in running + queued for n in j.get('icons', []) if n not in ('claude', 'container')}
+    for n in sorted(named):
+        out.append({'name': n, 'title': {'ollama': 'Ollama', 'gpu': 'GPU', 'hil': 'HIL rig'}.get(n, n), 'kind': 'use',
+                    'unit': 'jobs', 'capacity': 1, 'holders': [ref(j) for j in running if uses(j, n)],
+                    'waiters': [ref(j) for j in queued if uses(j, n)]})
+    return out
+
+
+def claude_use(conf, now):
+    """Claude's usage: the plan's own per cent of each window where `wbq statusline` kept it, else the tokens of each
+    window against the budget of the settings. The tokens of each window by model are given either way."""
+    t5, t7 = TOKENS.window(now, 5 * 3600), TOKENS.window(now, 7 * 86400)
+    plan = res.limits(res.read_limits(LIMITS), now)
+    out = {'source': 'plan' if plan else 'budget', 'tokens_5h': t5, 'tokens_7d': t7,
+           'budget_5h': conf['claude_budget_5h'], 'budget_7d': conf['claude_budget_7d']}
+    if plan:
+        out['five_hour'] = plan.get('five_hour')
+        out['seven_day'] = plan.get('seven_day')
+    else:
+        out['five_hour'] = {'used': res.budget_share(sum(t5.values()), conf['claude_budget_5h'])}
+        out['seven_day'] = {'used': res.budget_share(sum(t7.values()), conf['claude_budget_7d'])}
+    return out
+
+
 # ---- samples ----
 
 class Samples:
@@ -552,8 +660,8 @@ class Samples:
         except OSError:
             pass
 
-    def take(self, counts):
-        s = {'t': int(time.time())}
+    def take(self, counts, more=None):
+        s = {'t': int(time.time()), **(more or {})}
         try:
             with open('/proc/loadavg') as f:
                 la = f.read().split()
@@ -595,14 +703,15 @@ class Samples:
             rows = [s for s in self.data if s['t'] >= cut]
         for s in rows:
             b = buckets.setdefault(int((s['t'] - cut) // step), {'t': int(cut + (s['t'] - cut) // step * step)})
-            for k in ('load1', 'load5', 'mem_used', 'swap_used'):
+            for k in ('load1', 'load5', 'mem_used', 'swap_used', 'claude5', 'claude7'):
                 if k in s:
                     b[k] = max(b.get(k, 0), s[k])
             for k in ('mem_total', 'swap_total'):
                 if k in s:
                     b[k] = s[k]
-            for q, n in (s.get('slots') or {}).items():
-                b.setdefault('slots', {})[q] = max(b.get('slots', {}).get(q, 0), n)
+            for kind in ('slots', 'uses'):
+                for q, n in (s.get(kind) or {}).items():
+                    b.setdefault(kind, {})[q] = max(b.get(kind, {}).get(q, 0), n)
         out = [buckets[k] for k in sorted(buckets)]
         last = rows[-1] if rows else None
         return {'hours': hours, 'step': step, 'points': out, 'last': last}
@@ -679,6 +788,7 @@ def collect():
 
     # Every kind of activity (session, planner round, build) in each group: running, queued, finished.
     running, queued, done = [], [], []
+    build_kinds, plan_median = job_medians(queues)
     for q in ('sessions', 'plans', 'builds'):
         for j in queues[q]:
             if j['state'] == 'running':
@@ -687,6 +797,10 @@ def collect():
                      'window': j['label'] in wins if q != 'builds' else None}
                 if q == 'sessions' and j['label'] in etas:
                     r.update(median=etas[j['label']]['median'], eta=etas[j['label']]['end'], over=etas[j['label']]['over'])
+                med = (r.get('median') if q == 'sessions' else plan_median if q == 'plans'
+                       else build_kinds.get(kind_of(j['label'])))
+                if r.get('start') is not None:
+                    r['box'] = box(r, med, now)
                 running.append(r)
             elif j['state'] == 'queued':
                 r = {**base(j), 'enqueued': j.get('enqueued')}
@@ -723,21 +837,14 @@ def collect():
         if p['state'] == 'MERGED' and p['merged']:
             merged[day_of(p['merged'])] = merged.get(day_of(p['merged']), 0) + 1
     mdays = [day_of(now - 86400 * i) for i in range(29, -1, -1)]
-    over_time = {'days': [], 'groups': {}}
-    hs = sorted(hist, key=lambda h: h['end'])
-    if hs:
-        first = datetime.fromtimestamp(hs[0]['end']).date().toordinal()
-        last = datetime.fromtimestamp(now).date().toordinal()
-        for o in range(max(first, last - 59), last + 1):
-            d = datetime.fromordinal(o).date().isoformat()
-            upto = [h for h in hs if day_of(h['end']) <= d]
-            by = eta.medians(upto, issues, SIZES)
-            over_time['days'].append(d)
-            for g in SIZES + ['other', 'all']:
-                over_time['groups'].setdefault(g, []).append(eta.median(by.get(g, [])) if by.get(g) else None)
     by = eta.medians(hist, issues, SIZES)
     lengths = [{'label': g, 'median': eta.median(by.get(g, [])), 'count': len(by.get(g, [])), 'total': sum(by.get(g, []))}
                for g in SIZES + ['other']]
+    conf = res.read()
+    mem_total, cpus = host()
+    fit = res.fits(conf, mem_total, cpus)
+    samples = SAMPLES.series(24)
+    resources_ = resource_list(running, queued, sl, fit, conf, samples['last'] or {}, claude_use(conf, now), now)
     wdone, wopen = waits(log)
     wdays = [day_of(now - 86400 * i) for i in range(29, -1, -1)]
     whours = {d: 0.0 for d in wdays}
@@ -752,11 +859,11 @@ def collect():
         'history_from': {'keep': KEEP, 'rows': HISTORY_ROWS, 'oldest': oldest,
                          'log_since': log[0]['t'] if log else None},
         'medians': meds,
+        'resources': resources_,
         'charts': {
-            'samples': SAMPLES.series(24),
+            'samples': samples,
             'tokens': tokens,
             'merged': {'days': mdays, 'counts': [merged.get(d, 0) for d in mdays]},
-            'medians': over_time,
             'lengths': lengths,
             'waits': {'days': wdays, 'hours': [round(whours[d], 2) for d in wdays], 'open': wopen,
                       'source': 'watch.log'},
@@ -836,6 +943,38 @@ def detail(queue, ident):
     return job
 
 
+# ---- the settings of the resources ----
+
+def settings():
+    conf = res.read()
+    mem_total, cpus = host()
+    return {'values': conf, 'defaults': {k: d for k, (d, _, _) in res.KEYS.items()}, 'keys': list(res.KEYS),
+            'fits': res.fits(conf, mem_total, cpus), 'host': {'memory_gb': round(mem_total / res.GIB, 1), 'cores': cpus},
+            'writable': res.token() is not None, 'path': res.path()}
+
+
+def change_settings(auth, body):
+    """A change of the settings: (HTTP status, answer). It needs the token, as "Bearer <token>"; without a token set,
+    nothing is changed. It writes only the resources file."""
+    expected = res.token()
+    if expected is None:
+        return 403, {'error': 'the settings are read-only: no WBQ_WEB_TOKEN in ~/.config/wbq/web.env'}
+    given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
+    if not res.token_ok(given, expected):
+        return 401, {'error': 'the token is not right'}
+    try:
+        new = json.loads(body)
+    except ValueError:
+        return 400, {'error': 'not JSON'}
+    if not isinstance(new, dict):
+        return 400, {'error': 'a JSON object of settings'}
+    conf, err = res.change(res.read(), new)
+    if err:
+        return 400, {'error': err}
+    res.write(res.path(), conf)
+    return 200, settings()
+
+
 # ---- the server ----
 
 class Hub:
@@ -882,7 +1021,16 @@ def sampler():
             for q in SOCKS:
                 js = tsp_jobs(q)
                 counts[q] = sum(1 for j in js if j['state'] == 'running') if js is not None else 0
-            SAMPLES.take(counts)
+            more = {}
+            st = HUB.state
+            for r in (st or {}).get('resources', []):
+                if r['name'] == 'claude':
+                    more['claude5'] = (r.get('five_hour') or {}).get('used')
+                    more['claude7'] = (r.get('seven_day') or {}).get('used')
+                    more = {k: v for k, v in more.items() if v is not None}
+                elif r['kind'] == 'use':
+                    more.setdefault('uses', {})[r['name']] = len(r['holders'])
+            SAMPLES.take(counts, more)
         except Exception as e:
             print(f'wbq web: sample: {type(e).__name__}: {e}', file=sys.stderr)
         time.sleep(SAMPLE_EVERY)
@@ -943,7 +1091,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(d) if d else self.json({'error': 'no such job'}, 404)
         if p == '/events':
             return self.events()
+        if p == '/api/settings':
+            return self.json(settings())
         self.send(404, b'not found', 'text/plain')
+
+    def do_POST(self):
+        if urlparse(self.path).path != '/api/settings':
+            return self.send(404, b'not found', 'text/plain')
+        try:
+            n = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            n = -1
+        if not 0 <= n <= 4096:
+            return self.json({'error': 'too long'}, 413)
+        code, obj = change_settings(self.headers.get('Authorization'), self.rfile.read(n))
+        self.json(obj, code)
 
     def events(self):
         self.send_response(200)
@@ -981,7 +1143,7 @@ def main():
     for f in (HUB.loop, sampler, token_scanner):
         threading.Thread(target=f, daemon=True).start()
     srv = Server((BIND, PORT), Handler)
-    print(f'wbq web: http://{BIND}:{PORT}/ (read-only; Ctrl-c to stop)', file=sys.stderr)
+    print(f'wbq web: http://{BIND}:{PORT}/ (Ctrl-c to stop)', file=sys.stderr)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

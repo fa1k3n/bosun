@@ -1,5 +1,6 @@
 """wbq itself, the shell, on the samples: its reading of tsp -l and tsp -i, its filters, and the ETA column it asks of
 eta.py, at a fixed now. task-spooler, tmux and date are stand-ins that read the samples; nothing real is asked."""
+import json
 import os
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ case $1 in
   -l) cat "$s/$q-l.txt" ;;
   -i) cat "$s/$q-i-$2.txt" 2>/dev/null ;;
   -S) [ $# = 1 ] && cat "$s/$q-S.txt" ;;
+  -L) shift 2; printf '%s\n' "$@" > "$WBQ_ROOT/queued"; echo 9 ;;
   *) echo "the stand-in tsp is not asked $*" >&2; exit 1 ;;
 esac
 ''',
@@ -23,6 +25,8 @@ esac
 exec /usr/bin/date "$@"
 ''',
     'tmux': '#!/bin/sh\nexit 1\n',
+    'gh': '#!/bin/sh\nexit 1\n',
+    'systemd-run': '#!/bin/sh\nexit "${WBQ_TEST_NO_SCOPE:-0}"\n',
 }
 
 HEAD = 'QUEUE    ID   STATE      LABEL                    TIME    ETA'
@@ -38,7 +42,7 @@ B6 = 'builds   6    failed(2)  issue-9/check            0h01m   '
 P3 = 'plans    3    running    plan-20                  0h39m   '
 
 
-class Wbq(unittest.TestCase):
+class Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp()
@@ -51,7 +55,8 @@ class Wbq(unittest.TestCase):
         shutil.copytree(os.path.join(SAMPLES, 'watch'), os.path.join(cls.dir, 'root', 'watch'))
         cls.env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': cls.dir, 'TZ': 'UTC',
                    'LC_ALL': 'C', 'WBQ_ROOT': os.path.join(cls.dir, 'root'), 'WBQ_WEB_DIR': WEB,
-                   'WBQ_TEST_SAMPLES': SAMPLES, 'WBQ_TEST_NOW': str(NOW)}
+                   'WBQ_TEST_SAMPLES': SAMPLES, 'WBQ_TEST_NOW': str(NOW), 'WBQ_CONFIG': os.path.join(cls.dir, 'config')}
+        os.makedirs(os.path.join(cls.dir, 'config'))
 
     @classmethod
     def tearDownClass(cls):
@@ -63,6 +68,9 @@ class Wbq(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ''))
         return [line.rstrip() for line in r.stdout.splitlines()]
 
+
+
+class Wbq(Base):
     def test_sessions(self):
         self.assertEqual(self.wbq('sessions'), [HEAD, S49, S50, S51, H14, H15, '', 'windows:'])
 
@@ -90,6 +98,56 @@ class Wbq(unittest.TestCase):
         self.assertEqual(self.wbq('queued'), [HEAD, S51, H14, H15])
         self.assertEqual(self.wbq('issue-11'), [HEAD, B7.rstrip(), S49])
         self.assertEqual(self.wbq('builds', 'running'), [HEAD, B7.rstrip()])
+
+
+
+class Resources(Base):
+    """A build's cap, the slots the watcher sets, and the status line that keeps Claude's usage."""
+
+    def run_wbq(self, *args, env=None, stdin=None):
+        return subprocess.run([os.path.join(REPO, 'wbq'), *args], env={**self.env, **(env or {})}, capture_output=True,
+                              text=True, timeout=60, input=stdin)
+
+    def settings(self, text):
+        with open(os.path.join(self.env['WBQ_CONFIG'], 'resources'), 'w') as f:
+            f.write(text)
+
+    def queued(self, *command, env=None):
+        r = self.run_wbq('build', 'suite', *command, env=env)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '9\n', ''))
+        with open(os.path.join(self.env['WBQ_ROOT'], 'queued')) as f:
+            return f.read().splitlines()
+
+    def test_a_build_is_capped_at_its_need(self):
+        self.settings('builds_memory_gb=5\n')
+        self.assertEqual(self.queued('sh', '-c', 'make check'),
+                         ['systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=5G', '-p', 'MemorySwapMax=0', '--',
+                          'sh', '-c', 'make check'])
+
+    def test_a_build_with_a_cap_of_its_own_is_not_wrapped_twice(self):
+        self.settings('')
+        own = 'cd /x && systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=0 cargo test'
+        self.assertEqual(self.queued('sh', '-c', own), ['sh', '-c', own])
+        self.assertEqual(self.queued('podman', 'run', '--memory=2g', 'img'), ['podman', 'run', '--memory=2g', 'img'])
+
+    def test_without_user_systemd_a_build_runs_as_it_is(self):
+        self.assertEqual(self.queued('make', env={'WBQ_TEST_NO_SCOPE': '1'}), ['make'])
+
+    def test_the_watcher_sets_the_slots(self):
+        self.settings('builds_slots=3\nsessions_slots=2\nplans_slots=1\n')
+        r = self.run_wbq('watch', '-n')
+        self.assertEqual(r.stdout.splitlines(), ['would: builds: 3 slots (were 2)'])
+
+    def test_the_status_line_keeps_the_plans_usage(self):
+        line = json.dumps({'session_id': 'a1b2', 'cwd': '/home/user', 'transcript_path': '/home/user/t.jsonl',
+                           'rate_limits': {'five_hour': {'used_percentage': 35, 'resets_at': NOW + 1200},
+                                           'seven_day': {'used_percentage': 46, 'resets_at': NOW + 360000}}})
+        r = self.run_wbq('statusline', stdin=line)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'Claude 5h 35% · 7d 46%\n', ''))
+        with open(os.path.join(self.env['WBQ_ROOT'], 'claude-limits.json')) as f:
+            kept = json.load(f)
+        self.assertEqual(sorted(kept), ['five_hour', 'seven_day', 't'])
+        self.assertEqual(kept['five_hour'], {'used_percentage': 35, 'resets_at': NOW + 1200})
 
 
 if __name__ == '__main__':

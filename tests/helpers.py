@@ -2,6 +2,7 @@
 Every time is UTC, so that the times printed are the same on any machine."""
 import os
 import sys
+import tempfile
 import time
 
 os.environ['TZ'] = 'UTC'
@@ -12,6 +13,10 @@ WEB = os.path.join(REPO, 'web')
 SAMPLES = os.path.join(REPO, 'tests', 'samples')
 NOW = 1796810400   # Wed 9 Dec 2026 10:00:00 UTC
 sys.path.insert(0, WEB)
+# The settings of the resources are read from a folder of the tests' own, empty until a test writes one.
+CONFIG = tempfile.mkdtemp(prefix='wbq-test-config-')
+os.environ['WBQ_CONFIG'] = CONFIG
+os.environ.pop('WBQ_WEB_TOKEN', None)
 
 import eta  # noqa: E402
 import server  # noqa: E402
@@ -52,7 +57,7 @@ class Stub:
 def on_samples():
     """Point the dashboard at the samples. Returns a function that puts it back."""
     saved = {k: getattr(server, k) for k in ('W', 'LOG', 'ISSUES', 'PRS', 'ORG', 'TOKENS', 'SAMPLES', 'tsp', 'git',
-                                             'windows')}
+                                             'windows', 'host', 'LIMITS')}
     w = os.path.join(SAMPLES, 'watch')
     server.W = w
     server.LOG = server.Reread(w + '/watch.log', eta.parse_log)
@@ -66,6 +71,8 @@ def on_samples():
     server.tsp = fake_tsp
     server.git = fake_git
     server.windows = lambda: {'issue-11'}
+    server.host = lambda: (31 * 2 ** 30, 8)   # the build server's 31 GiB and 8 cores
+    server.LIMITS = os.path.join(SAMPLES, 'claude-limits.json')
     server._info_cache.clear()
     server._slots.update(t=0)
     server._plan_cache.clear()

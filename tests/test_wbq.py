@@ -13,10 +13,12 @@ FAKES = {
     'tsp': '''#!/bin/sh
 q=$(basename "$TS_SOCKET" .sock); s=$WBQ_TEST_SAMPLES/tsp
 case $1 in
-  -l) cat "$s/$q-l.txt" ;;
+  -l) [ -n "${WBQ_TEST_TSP_DOWN:-}" ] && exit 1; cat "$s/$q-l.txt" ;;
   -i) cat "$s/$q-i-$2.txt" 2>/dev/null ;;
   -S) [ $# = 1 ] && cat "$s/$q-S.txt" ;;
   -L) shift 2; printf '%s\n' "$@" > "$WBQ_ROOT/queued"; echo 9 ;;
+  -p) [ "$2" = 7 ] && echo "${WBQ_TEST_PID:-0}" || echo 1 ;;
+  -w|-C) ;;
   *) echo "the stand-in tsp is not asked $*" >&2; exit 1 ;;
 esac
 ''',
@@ -29,6 +31,7 @@ exec /usr/bin/date "$@"
     'systemd-run': '#!/bin/sh\nexit "${WBQ_TEST_NO_SCOPE:-0}"\n',
 }
 
+WBQ = os.path.join(REPO, 'wbq')
 HEAD = 'QUEUE    ID   STATE      LABEL                    TIME    ETA'
 S49 = 'sessions 49   running    issue-11                 1h00m   ~10:30'
 S50 = 'sessions 50   running    issue-12                 3h00m   over its median'
@@ -121,17 +124,18 @@ class Resources(Base):
     def test_a_build_is_capped_at_its_need(self):
         self.settings('builds_memory_gb=5\n')
         self.assertEqual(self.queued('sh', '-c', 'make check'),
-                         ['systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=5G', '-p', 'MemorySwapMax=0', '--',
+                         [WBQ, 'run-build', 'systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=5G', '-p', 'MemorySwapMax=0', '--',
                           'sh', '-c', 'make check'])
 
     def test_a_build_with_a_cap_of_its_own_is_not_wrapped_twice(self):
         self.settings('')
         own = 'cd /x && systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=0 cargo test'
-        self.assertEqual(self.queued('sh', '-c', own), ['sh', '-c', own])
-        self.assertEqual(self.queued('podman', 'run', '--memory=2g', 'img'), ['podman', 'run', '--memory=2g', 'img'])
+        self.assertEqual(self.queued('sh', '-c', own), [WBQ, 'run-build', 'sh', '-c', own])
+        self.assertEqual(self.queued('podman', 'run', '--memory=2g', 'img'),
+                         [WBQ, 'run-build', 'podman', 'run', '--memory=2g', 'img'])
 
     def test_without_user_systemd_a_build_runs_as_it_is(self):
-        self.assertEqual(self.queued('make', env={'WBQ_TEST_NO_SCOPE': '1'}), ['make'])
+        self.assertEqual(self.queued('make', env={'WBQ_TEST_NO_SCOPE': '1'}), [WBQ, 'run-build', 'make'])
 
     def test_the_watcher_sets_the_slots(self):
         self.settings('builds_slots=3\nsessions_slots=2\nplans_slots=1\n')
@@ -148,6 +152,58 @@ class Resources(Base):
             kept = json.load(f)
         self.assertEqual(sorted(kept), ['five_hour', 'seven_day', 't'])
         self.assertEqual(kept['five_hour'], {'used_percentage': 35, 'resets_at': NOW + 1200})
+
+
+class Logs(Base):
+    """Every build keeps its own log (#59): its output as it runs, and a file its command wrote, copied at its end; the
+    log goes when task-spooler forgets the job."""
+
+    def logs(self):
+        return os.path.join(self.env['WBQ_ROOT'], 'logs')
+
+    def run_build(self, command, env=None):
+        # the job as task-spooler runs it: build 7 of the stand-in, whose pid is the job's
+        return subprocess.run(['sh', '-c', 'WBQ_TEST_PID=$$; export WBQ_TEST_PID; exec "$0" run-build "$@"', WBQ, *command],
+                              env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=60)
+
+    def read(self, name):
+        with open(os.path.join(self.logs(), name)) as f:
+            return f.read()
+
+    def test_a_build_keeps_its_output_in_its_own_log_and_ends_as_its_command(self):
+        r = self.run_build(['sh', '-c', 'echo out; echo err >&2; exit 3'])
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (3, 'out\nerr\n', ''))
+        self.assertEqual(self.read('b7.log'), 'out\nerr\n')
+        self.assertEqual(sorted(os.listdir(self.logs())), ['b7.log'])   # nothing else is left beside it
+
+    def test_a_file_its_command_wrote_is_copied_into_the_log_at_its_end(self):
+        f = os.path.join(self.dir, 'wb-11-test.txt')
+        r = self.run_build(['sh', '-c', f'echo before; echo inside > {f} 2>&1'])
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(self.read('b7.log'), f'before\nwbq: the output the command wrote to {f}:\ninside\n')
+        # a file the command did not write this time is not copied
+        r = self.run_build(['sh', '-c', f'true || echo x > {f}; echo again'])
+        self.assertEqual(self.read('b7.log'), 'again\n')
+
+    def test_out_reads_the_builds_own_log(self):
+        os.makedirs(self.logs(), exist_ok=True)
+        with open(os.path.join(self.logs(), 'b6.log'), 'w') as f:
+            f.write(''.join(f'line {i}\n' for i in range(1, 41)))
+        self.assertEqual(self.wbq('out', 'b6'), [f'line {i}' for i in range(11, 41)])
+
+    def test_buildwait_says_where_the_log_is(self):
+        r = subprocess.run([WBQ, 'buildwait', 'suite', 'true'], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '', 'wbq: build b9; its log: wbq out b9\n'))
+
+    def test_the_log_goes_with_its_job(self):
+        os.makedirs(self.logs(), exist_ok=True)
+        for n in ('b5.log', 'b6.log', 'b7.log', 'b99.log', 'notes.txt'):
+            open(os.path.join(self.logs(), n), 'w').close()
+        # a queue that does not answer removes nothing
+        subprocess.run([WBQ, 'watch'], env={**self.env, 'WBQ_TEST_TSP_DOWN': '1'}, capture_output=True, timeout=60)
+        self.assertIn('b99.log', os.listdir(self.logs()))
+        subprocess.run([WBQ, 'watch'], env=self.env, capture_output=True, timeout=60)
+        self.assertEqual(sorted(os.listdir(self.logs())), ['b5.log', 'b6.log', 'b7.log', 'notes.txt'])
 
 
 if __name__ == '__main__':

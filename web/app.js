@@ -443,7 +443,10 @@ document.addEventListener('click', (e) => {
   const f = e.target.closest('[data-fold]');
   if (f) { fold(f.dataset.fold, !folded.has(f.dataset.fold)); return; }
   const row = e.target.closest('[data-job]');
-  if (row) location.hash = 'job/' + row.dataset.job;
+  if (row) {   // a click on the open row (or box) shuts the pane
+    if (row.dataset.job === detailKey) { history.replaceState(null, '', location.pathname + location.search); fromHash(); }
+    else location.hash = 'job/' + row.dataset.job;
+  }
 });
 
 // ---- the groups fold open and shut from their headings; the choice is kept in this browser ----

@@ -1,0 +1,197 @@
+{
+ "items": [
+  {
+   "id": "PVTI_21",
+   "title": "Sample title 21",
+   "labels": [
+    "defect",
+    "product"
+   ],
+   "status": "Done",
+   "repository": "https://github.com/owner/sample",
+   "content": {
+    "type": "Issue",
+    "number": 21,
+    "repository": "owner/sample",
+    "title": "Sample title 21",
+    "body": "a body that is not kept",
+    "url": "https://github.com/owner/sample/issues/21"
+   },
+   "found in": "0.12.0",
+   "milestone": {
+    "title": "0.13.0",
+    "description": "a description that is not kept",
+    "dueOn": "2026-12-07T00:00:00Z"
+   }
+  },
+  {
+   "id": "PVTI_22",
+   "title": "Sample title 22",
+   "labels": [
+    "product",
+    "defect"
+   ],
+   "status": "Done",
+   "repository": "https://github.com/owner/sample",
+   "content": {
+    "type": "Issue",
+    "number": 22,
+    "repository": "owner/sample",
+    "title": "Sample title 22",
+    "body": "a body that is not kept",
+    "url": "https://github.com/owner/sample/issues/22"
+   },
+   "found in": "0.13.0",
+   "milestone": {
+    "title": "0.14.0",
+    "description": "a description that is not kept",
+    "dueOn": "2026-12-07T00:00:00Z"
+   }
+  },
+  {
+   "id": "PVTI_23",
+   "title": "Sample title 23",
+   "labels": [
+    "defect"
+   ],
+   "status": "Done",
+   "repository": "https://github.com/owner/sample",
+   "content": {
+    "type": "Issue",
+    "number": 23,
+    "repository": "owner/sample",
+    "title": "Sample title 23",
+    "body": "a body that is not kept",
+    "url": "https://github.com/owner/sample/issues/23"
+   },
+   "found in": "0.13.0",
+   "milestone": {
+    "title": "0.14.0",
+    "description": "a description that is not kept",
+    "dueOn": "2026-12-07T00:00:00Z"
+   }
+  },
+  {
+   "id": "PVTI_24",
+   "title": "Sample title 24",
+   "labels": [
+    "defect"
+   ],
+   "status": "Done",
+   "repository": "https://github.com/owner/sample",
+   "content": {
+    "type": "Issue",
+    "number": 24,
+    "repository": "owner/sample",
+    "title": "Sample title 24",
+    "body": "a body that is not kept",
+    "url": "https://github.com/owner/sample/issues/24"
+   }
+  },
+  {
+   "id": "PVTI_25",
+   "title": "Sample title 25",
+   "labels": [
+    "feature"
+   ],
+   "status": "Done",
+   "repository": "https://github.com/owner/sample",
+   "content": {
+    "type": "Issue",
+    "number": 25,
+    "repository": "owner/sample",
+    "title": "Sample title 25",
+    "body": "a body that is not kept",
+    "url": "https://github.com/owner/sample/issues/25"
+   },
+   "milestone": {
+    "title": "0.14.0",
+    "description": "a description that is not kept",
+    "dueOn": "2026-12-07T00:00:00Z"
+   }
+  },
+  {
+   "id": "PVTI_28",
+   "title": "Sample title 28",
+   "labels": [
+    "defect"
+   ],
+   "status": "Done",
+   "repository": "https://github.com/owner/sample",
+   "content": {
+    "type": "Issue",
+    "number": 28,
+    "repository": "owner/sample",
+    "title": "Sample title 28",
+    "body": "a body that is not kept",
+    "url": "https://github.com/owner/sample/issues/28"
+   },
+   "found in": "0.10.0",
+   "milestone": {
+    "title": "0.11.0",
+    "description": "a description that is not kept",
+    "dueOn": "2026-12-07T00:00:00Z"
+   }
+  },
+  {
+   "id": "PVTI_29",
+   "title": "Sample title 29",
+   "labels": [
+    "defect"
+   ],
+   "status": "Done",
+   "repository": "https://github.com/owner/sample",
+   "content": {
+    "type": "Issue",
+    "number": 29,
+    "repository": "owner/sample",
+    "title": "Sample title 29",
+    "body": "a body that is not kept",
+    "url": "https://github.com/owner/sample/issues/29"
+   },
+   "found in": "0.9.1",
+   "milestone": {
+    "title": "0.10.0",
+    "description": "a description that is not kept",
+    "dueOn": "2026-12-07T00:00:00Z"
+   }
+  },
+  {
+   "id": "PVTI_7",
+   "title": "Sample title 7",
+   "labels": [
+    "defect"
+   ],
+   "status": "Done",
+   "repository": "https://github.com/owner/other",
+   "content": {
+    "type": "Issue",
+    "number": 7,
+    "repository": "owner/other",
+    "title": "Sample title 7",
+    "body": "a body that is not kept",
+    "url": "https://github.com/owner/other/issues/7"
+   },
+   "found in": "0.13.0"
+  },
+  {
+   "id": "PVTI_130",
+   "title": "Sample title 130",
+   "labels": [
+    "defect"
+   ],
+   "status": "Done",
+   "repository": "https://github.com/owner/sample",
+   "content": {
+    "type": "PullRequest",
+    "number": 130,
+    "repository": "owner/sample",
+    "title": "Sample title 130",
+    "body": "a body that is not kept",
+    "url": "https://github.com/owner/sample/issues/130"
+   },
+   "found in": "0.13.0"
+  }
+ ],
+ "totalCount": 9
+}

@@ -57,12 +57,15 @@ class Stub:
 def on_samples():
     """Point the dashboard at the samples. Returns a function that puts it back."""
     saved = {k: getattr(server, k) for k in ('W', 'LOG', 'ISSUES', 'PRS', 'ORG', 'TOKENS', 'SAMPLES', 'tsp', 'git',
-                                             'windows', 'host', 'LIMITS')}
+                                             'windows', 'host', 'LIMITS', 'KPI_ISSUES', 'KPI_FOUND', 'KPI_COMMENTS')}
     w = os.path.join(SAMPLES, 'watch')
     server.W = w
     server.LOG = server.Reread(w + '/watch.log', eta.parse_log)
     server.ISSUES = server.Reread(w + '/issues', eta.parse_issues)
     server.PRS = server.Reread(w + '/prs.tsv', server.parse_prs)
+    server.KPI_ISSUES = server.Reread(w + '/kpi/issues.json', server.json_or([]))   # none in the samples
+    server.KPI_FOUND = server.Reread(w + '/kpi/found-in.json', server.json_or({}))
+    server.KPI_COMMENTS = server.Reread(w + '/kpi/comments.json', server.json_or({}))
     server.ORG = os.path.join(SAMPLES, 'organisation.yml')
     server.ORG_CACHE.update(sig='read again')
     server.TOKENS = server.Tokens(os.path.join(SAMPLES, 'transcripts'))
@@ -76,6 +79,7 @@ def on_samples():
     server._info_cache.clear()
     server._slots.update(t=0)
     server._plan_cache.clear()
+    server._plans.update(t=0, refs={})
 
     def back():
         for k, v in saved.items():
@@ -83,5 +87,6 @@ def on_samples():
         server._info_cache.clear()
         server._slots.update(t=0)
         server._plan_cache.clear()
+        server._plans.update(t=0, refs={})
         server.ORG_CACHE.update(sig='read again')
     return back

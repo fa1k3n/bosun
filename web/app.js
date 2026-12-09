@@ -8,6 +8,7 @@ let range = 24;        // hours shown by the load and memory charts
 let ranged = null;     // the samples of a range other than 24 hours
 let detailKey = null;  // "<queue>/<id>" of the job in the right pane
 let resourceKey = null; // the name of the resource in the right pane
+let kpiKey = null;     // the bar of a chart of quality in the right pane: defects/<release>/<open|closed>, stops/<milestone>/<role>, pieces/<milestone>
 let view = 'main';     // the page in the middle: main (the jobs), resources or settings
 
 const $ = (id) => document.getElementById(id);
@@ -157,7 +158,66 @@ function renderCharts() {
     barChart({ labels: wt.days, stacks: [{ label: 'hours waited', values: wt.hours, colour: '#f59e0b' }], titles: (v) => v.toFixed(1) + 'h' }) +
     `<div class="mt-1 text-[11px] text-slate-500">${open ? 'now: ' + esc(open) : 'hours a day from "waits for the owner" to the next start'}</div>`);
 
+  html += defectsCard(c.quality) + stopsCard(c.quality);
   $('charts').innerHTML = html;
+}
+
+// ---- the charts of quality (#45): each bar opens its issues in the right pane ----
+const KPI_COLOUR = { open: '#fb7185', closed: '#64748b', planner: '#a78bfa', tester: '#38bdf8', coder: '#34d399',
+  reviewer: '#f59e0b', fixer: '#f472b6', session: '#94a3b8' };
+const TYPES = ['feature', 'enhancement', 'defect'];
+const day = (t) => t ? new Date(t * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' }) : '';
+const days = (s) => s == null ? '–' : s >= 86400 ? (s / 86400).toFixed(1) + 'd' : dur(s);
+// Vertical bars, a column a label, its stacks from the bottom up, its total on top; key(i, stack) names a bar's list.
+function vbars(labels, stacks, key, h = 72) {
+  const tot = labels.map((_, i) => stacks.reduce((a, s) => a + (s.values[i] || 0), 0)), top = Math.max(1, ...tot);
+  return `<div class="flex items-end gap-1" style="height:${h + 14}px">${labels.map((l, i) => `<div class="flex min-w-0 flex-1 flex-col-reverse">${
+    stacks.map((s) => s.values[i] ? `<button type="button" data-kpi="${esc(key(i, s))}" class="block w-full cursor-pointer hover:opacity-80" style="height:${(s.values[i] / top * h).toFixed(1)}px;background:${s.colour}" title="${esc(l)}, ${esc(s.label)}: ${s.values[i]}"></button>` : '').join('')}
+    <span class="text-center text-[10px] tabular-nums text-slate-400">${tot[i] || ''}</span></div>`).join('')}</div>
+    <div class="mt-0.5 flex gap-1">${labels.map((l) => `<span class="min-w-0 flex-1 truncate text-center text-[10px] text-slate-500" title="${esc(l)}">${esc(l)}</span>`).join('')}</div>`;
+}
+function defectsCard(q) {
+  const d = q && q.defects;
+  if (!d) return '';
+  const sum = (xs) => xs.reduce((a, b) => a + b, 0), n = sum(d.open) + sum(d.closed);
+  const body = d.releases.length
+    ? vbars(d.releases, [{ label: 'closed', values: d.closed, colour: KPI_COLOUR.closed }, { label: 'open', values: d.open, colour: KPI_COLOUR.open }],
+      (i, s) => `defects/${d.releases[i]}/${s.label}`) + legend([[KPI_COLOUR.closed, 'closed'], [KPI_COLOUR.open, 'open']])
+    : '<p class="text-[11px] text-slate-500">No "Found in" read yet: the watcher reads the project every 15 minutes (gh needs the read:project scope).</p>';
+  return card('Defects by release found in', n ? `${n} <span class="text-xs font-normal text-slate-500">defects</span>` : '–', body +
+    `<div class="mt-1 text-[11px] text-slate-500">the project's "Found in" of each defect${d.without ? `; ${d.without} without it` : ''}${d.asked ? `; read ${esc(at(d.asked))}` : ''}</div>`);
+}
+function stopsCard(q) {
+  const s = q && q.stops;
+  if (!s) return '';
+  const k = s.kpis, r = q.reach, TD2 = 'py-0.5 text-right tabular-nums text-slate-200';
+  const row = (name, tip, good, cells) => `<tr title="${esc(tip)}"><td class="py-0.5 pr-2 text-slate-400">${esc(name)} <span class="text-slate-600">${good}</span></td>${cells.map((c) => `<td class="${TD2}">${c}</td>`).join('')}</tr>`;
+  const table_ = k.length ? `<table class="w-full border-collapse text-[11px]"><thead><tr><th></th>${k.map((x) => `<th class="text-right font-normal text-slate-500">${esc(x.milestone)}</th>`).join('')}</tr></thead><tbody>${
+    row('Asked before', 'Questions asked by the planner before the build began, as a share of all questions; a session\'s "waits for the owner" counts as one asked during the build. Good: up.', '↑',
+      k.map((x) => x.questions ? `${Math.round(x.share * 100)} % <span class="text-slate-500">of ${x.questions}</span>` : '–')) +
+    row('Stops a piece', 'Stops for a person during the build, per piece built. Good: down.', '↓', k.map((x) => x.per_piece == null ? '–' : x.per_piece.toFixed(1))) +
+    row('Stopped a piece', 'The time a piece stood stopped during the build: the median of the pieces (a stop still open counts to now). Good: down.', '↓',
+      k.map((x) => x.stopped == null ? '–' : days(x.stopped) + (x.open ? ` <span class="text-amber-400" title="${x.open} still open">·${x.open}</span>` : ''))) +
+    TYPES.map((t) => row('Lead, ' + t, `First start to merge, the median of the ${t} pieces. Good: down.`, '↓',
+      k.map((x) => x.lead[t].count ? `${days(x.lead[t].median)} <span class="text-slate-500">· ${x.lead[t].count}</span>` : '–'))).join('') +
+    row('Pieces', 'The pieces built in the milestone: started, or stopped during the build. A click lists them.', '',
+      k.map((x) => x.pieces ? `<button type="button" data-kpi="pieces/${esc(x.milestone)}" class="cursor-pointer text-sky-400 hover:underline">${x.pieces}</button>` : '0'))
+  }</tbody></table>` : '<p class="text-[11px] text-slate-500">No piece of a milestone from 0.13.0 on seen yet.</p>';
+  const bars = s.roles.length ? '<div class="mt-2 text-[11px] text-slate-500">stops by role</div>' +
+    vbars(s.milestones, s.roles.map((ro) => ({ label: ro, values: s.by_role[ro], colour: KPI_COLOUR[ro] })), (i, st) => `stops/${s.milestones[i]}/${st.label}`, 56) +
+    legend(s.roles.map((ro) => [KPI_COLOUR[ro], ro])) : '';
+  const all = k.reduce((a, x) => a + x.stops, 0);
+  return card('Stops for a person', `${all} <span class="text-xs font-normal text-slate-500">during the build</span>`, table_ + bars +
+    `<div class="mt-1 text-[11px] text-slate-500">from ${esc(day(r.log) || 'now')} in the watcher's log (starts, waits); the comments of ${esc(r.comments_from)} on${
+      r.comments ? ` (from ${esc(day(r.comments))})` : ''}; the plans' records${r.plans ? ` from ${esc(day(r.plans))}` : ''}. A start before those is not seen.</div>`);
+}
+function renderKpiPane() {
+  const q = state && state.charts.quality, ns = (q && q.lists[kpiKey]) || [];
+  const [kind, a, b] = kpiKey.split('/');
+  const title = kind === 'defects' ? `Defects found in ${a}, ${b}` : kind === 'stops' ? `Stops of the ${b} in ${a}` : `Pieces of ${a}`;
+  $('pane').innerHTML = closeBar(`<span class="text-base font-semibold text-slate-100">${esc(title)}</span> <span class="text-slate-500">${ns.length}</span>`) +
+    (ns.length ? `<ul class="space-y-1">${ns.map((n) => `<li class="flex gap-2"><a href="https://github.com/${esc(state.repo)}/issues/${n}" target="_blank" rel="noopener" class="w-14 shrink-0 text-sky-400 hover:underline">#${n}</a><span class="min-w-0 break-words text-slate-200">${esc(q.titles[n] || '')}</span></li>`).join('')}</ul>`
+      : '<p class="text-slate-500">No issue.</p>');
 }
 // ---- resources ----
 const res = (name) => (state.resources || []).find((r) => r.name === name);
@@ -651,7 +711,7 @@ async function loadDetail() {
 // The address's hash: the page in the middle and the pane, as "#<view>;<pane>": #resources, #settings,
 // #job/<queue>/<id>, #resource/<name>, or both, as #resources;resource/memory.
 const VIEWS = ['resources', 'settings'];
-const paneKey = () => detailKey ? 'job/' + detailKey : resourceKey ? 'resource/' + resourceKey : null;
+const paneKey = () => detailKey ? 'job/' + detailKey : resourceKey ? 'resource/' + resourceKey : kpiKey ? 'kpi/' + kpiKey : null;
 function setHash(v, pane) {
   const h = [VIEWS.includes(v) ? v : '', pane || ''].filter(Boolean).join(';');
   history.replaceState(null, '', location.pathname + location.search + (h ? '#' + h : ''));
@@ -663,17 +723,20 @@ function fromHash() {
   const parts = location.hash.replace(/^#/, '').split(';');
   const was = view;
   view = VIEWS.includes(parts[0]) ? parts[0] : 'main';
-  const pane = parts.find((p) => /^(job|resource)\//.test(p)) || '';
+  const pane = parts.find((p) => /^(job|resource|kpi)\//.test(p)) || '';
   const m = pane.match(/^job\/((?:builds|sessions|plans|held)\/\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
   detailKey = m ? m[1] : null;
   resourceKey = r ? r[1] : null;
-  $('pane').hidden = !detailKey && !resourceKey;
+  const kk = pane.match(/^kpi\/((?:defects|stops)\/[^/]+\/[a-z]+|pieces\/[^/]+)$/);
+  kpiKey = kk ? kk[1] : null;
+  $('pane').hidden = !detailKey && !resourceKey && !kpiKey;
   for (const v of ['main', ...VIEWS]) $('view-' + v).hidden = v !== view;
   document.querySelectorAll('[data-view]').forEach((a) => a.classList.toggle('text-slate-100', a.dataset.view === view));
   if (state) { renderTables(); renderCharts(); renderResources(); }
   if (view === 'settings' && (was !== 'settings' || !settingsData)) loadSettings();
   if (detailKey) { $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; loadDetail(); }
   else if (resourceKey) renderResourcePane();
+  else if (kpiKey) { if (state) renderKpiPane(); else $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; }
 }
 window.addEventListener('hashchange', fromHash);
 document.addEventListener('click', (e) => {
@@ -698,6 +761,8 @@ document.addEventListener('click', (e) => {
   if (nb) { toggleNest(nb.dataset.nest, nb.dataset.open === 'true'); return; }
   const f = e.target.closest('[data-fold]');
   if (f) { fold(f.dataset.fold, !folded.has(f.dataset.fold)); return; }
+  const kb = e.target.closest('[data-kpi]');
+  if (kb) { if (kb.dataset.kpi === kpiKey) closePane(); else openPane('kpi/' + kb.dataset.kpi); return; }
   const row = e.target.closest('[data-job]');
   if (row) {   // a click on the open row (or box) shuts the pane
     if (row.dataset.job === detailKey) closePane();
@@ -744,6 +809,7 @@ function connect() {
     if (range !== 24) loadRange(); else { renderCharts(); renderResources(); }
     if (detailKey) loadDetail();
     else if (resourceKey) renderResourcePane();
+    else if (kpiKey) renderKpiPane();
   };
   es.onerror = () => {
     dot.style.background = '#f97316'; dot.title = 'reconnecting';

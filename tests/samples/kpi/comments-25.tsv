@@ -1,0 +1,7 @@
+2026-12-08T07:59:00Z	the-bot	[enqueued] issue-25 is queued on host as session s30.
+2026-12-08T08:00:10Z	the-bot	[started] issue-25 has a slot on host, session s30.
+2026-12-08T09:00:00Z	owner	[session] waits for the owner: a choice between two readings
+2026-12-08T11:00:00Z	owner	The owner: the first reading.
+2026-12-08T12:00:05Z	the-bot	[started] issue-25 has a slot on host, session s31.
+2026-12-08T12:30:00Z	owner	[session] code done
+2026-12-08T12:40:00Z	someone	A comment of another person

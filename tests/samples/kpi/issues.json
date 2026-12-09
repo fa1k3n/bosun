@@ -1,0 +1,229 @@
+[
+ {
+  "number": 21,
+  "state": "CLOSED",
+  "title": "A sample defect of 0.12.0",
+  "milestone": {
+   "title": "0.13.0",
+   "number": 1,
+   "description": "not kept",
+   "dueOn": null
+  },
+  "updatedAt": "2026-12-03T12:00:00Z",
+  "labels": [
+   {
+    "id": "x",
+    "name": "defect",
+    "description": "",
+    "color": "ffffff"
+   }
+  ]
+ },
+ {
+  "number": 22,
+  "state": "OPEN",
+  "title": "A sample defect still open",
+  "milestone": {
+   "title": "0.14.0",
+   "number": 1,
+   "description": "not kept",
+   "dueOn": null
+  },
+  "updatedAt": "2026-12-08T10:00:00Z",
+  "labels": [
+   {
+    "id": "x",
+    "name": "defect",
+    "description": "",
+    "color": "ffffff"
+   },
+   {
+    "id": "x",
+    "name": "product",
+    "description": "",
+    "color": "ffffff"
+   }
+  ]
+ },
+ {
+  "number": 23,
+  "state": "CLOSED",
+  "title": "Another sample defect",
+  "milestone": {
+   "title": "0.14.0",
+   "number": 1,
+   "description": "not kept",
+   "dueOn": null
+  },
+  "updatedAt": "2026-12-08T11:00:00Z",
+  "labels": [
+   {
+    "id": "x",
+    "name": "defect",
+    "description": "",
+    "color": "ffffff"
+   }
+  ]
+ },
+ {
+  "number": 24,
+  "state": "OPEN",
+  "title": "A defect with no Found in",
+  "milestone": null,
+  "updatedAt": "2026-12-08T11:00:00Z",
+  "labels": [
+   {
+    "id": "x",
+    "name": "defect",
+    "description": "",
+    "color": "ffffff"
+   }
+  ]
+ },
+ {
+  "number": 25,
+  "state": "CLOSED",
+  "title": "A sample feature built by a session",
+  "milestone": {
+   "title": "0.14.0",
+   "number": 1,
+   "description": "not kept",
+   "dueOn": null
+  },
+  "updatedAt": "2026-12-08T15:00:00Z",
+  "labels": [
+   {
+    "id": "x",
+    "name": "feature",
+    "description": "",
+    "color": "ffffff"
+   },
+   {
+    "id": "x",
+    "name": "product",
+    "description": "",
+    "color": "ffffff"
+   }
+  ]
+ },
+ {
+  "number": 26,
+  "state": "CLOSED",
+  "title": "A sample piece built from a plan",
+  "milestone": {
+   "title": "0.15.0",
+   "number": 1,
+   "description": "not kept",
+   "dueOn": null
+  },
+  "updatedAt": "2026-12-08T16:00:00Z",
+  "labels": [
+   {
+    "id": "x",
+    "name": "enhancement",
+    "description": "",
+    "color": "ffffff"
+   }
+  ]
+ },
+ {
+  "number": 27,
+  "state": "CLOSED",
+  "title": "A piece of an old milestone",
+  "milestone": {
+   "title": "0.12.0",
+   "number": 1,
+   "description": "not kept",
+   "dueOn": null
+  },
+  "updatedAt": "2026-12-08T09:00:00Z",
+  "labels": [
+   {
+    "id": "x",
+    "name": "feature",
+    "description": "",
+    "color": "ffffff"
+   }
+  ]
+ },
+ {
+  "number": 28,
+  "state": "CLOSED",
+  "title": "An old defect",
+  "milestone": {
+   "title": "0.11.0",
+   "number": 1,
+   "description": "not kept",
+   "dueOn": null
+  },
+  "updatedAt": "2026-11-20T09:00:00Z",
+  "labels": [
+   {
+    "id": "x",
+    "name": "defect",
+    "description": "",
+    "color": "ffffff"
+   }
+  ]
+ },
+ {
+  "number": 29,
+  "state": "CLOSED",
+  "title": "An older defect",
+  "milestone": {
+   "title": "0.10.0",
+   "number": 1,
+   "description": "not kept",
+   "dueOn": null
+  },
+  "updatedAt": "2026-11-10T09:00:00Z",
+  "labels": [
+   {
+    "id": "x",
+    "name": "defect",
+    "description": "",
+    "color": "ffffff"
+   }
+  ]
+ },
+ {
+  "number": 30,
+  "state": "OPEN",
+  "title": "A sample defect waiting for the owner",
+  "milestone": {
+   "title": "0.14.0",
+   "number": 1,
+   "description": "not kept",
+   "dueOn": null
+  },
+  "updatedAt": "2026-12-09T07:00:00Z",
+  "labels": [
+   {
+    "id": "x",
+    "name": "defect",
+    "description": "",
+    "color": "ffffff"
+   }
+  ]
+ },
+ {
+  "number": 31,
+  "state": "CLOSED",
+  "title": "A piece of 0.13.0 before the log",
+  "milestone": {
+   "title": "0.13.0",
+   "number": 1,
+   "description": "not kept",
+   "dueOn": null
+  },
+  "updatedAt": "2026-12-03T12:00:00Z",
+  "labels": [
+   {
+    "id": "x",
+    "name": "enhancement",
+    "description": "",
+    "color": "ffffff"
+   }
+  ]
+ }
+]

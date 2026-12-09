@@ -104,6 +104,12 @@ minutes for a slot, from when it was queued (`warn_wait_min`). A warning only sh
 - **A merged piece** (merged after the watcher first ran) has its leftovers under `/var/tmp` listed once in
   the log, for a person to remove: `wb-<n>`, `wb-<n>-…`, `wb-<n><letter>`, `wb-<n><letter>-…`. A checkout
   with work on no remote is listed as kept. wbq deletes nothing.
+- **The figures of the charts of quality** are kept in `/var/tmp/wbq/watch/kpi/` (`web/kpi.py fetch`): every issue's
+  milestone and title; the defects of the project (`WBQ_PROJECT`, 4, of the repository's owner) with their field
+  "Found in", asked at most every 15 minutes, the last good copy kept where a call fails (gh needs the `read:project`
+  scope); and of each issue of the milestones from 0.13.0 on, the times of its comments that start or stop a piece
+  (`[session] waits for the owner`, the bot's `[started]`, the owner's own), read again only when the issue's
+  `updatedAt` moves. No comment's text is kept. The plans' refs are fetched at the project's pace.
 
 On the issue, the bot says where the piece is: **`[enqueued]`** when it is queued (with the host and the session's id;
 its place in the queue is `wbq`'s to show, as it changes), and **`[started]`** when it has a slot (with `wbq attach issue-<n>` to watch it).
@@ -151,6 +157,26 @@ pull requests merged a day, the median length per label as bars (one per label o
 session time by label as a pie (each label's share of all session time), and the time waiting for a person (from the
 comment `[session] waits for the owner`, as the watcher logs it, to the next start of that issue). The charts of length
 count the sessions of 5 minutes or more that the watcher's log saw start and finish.
+
+Under them, two charts of quality (#45). **Defects by release found in**: a bar for each release, in version order, of
+the issues labelled `defect` by the project's field "Found in", closed below and open above. **Stops for a person**:
+per milestone from 0.13.0, a small table of four figures and the stops by role as bars. A stop is a piece waiting for
+a person: a session's `[session] waits for the owner` (the comment, or the watcher's line of it), to the owner's next
+comment on the issue or the next start, whichever comes first; on a plan's ref, a `[questions]` or `[needs_person]`
+record, to the next `[answers]` or round. The role is the record's (`<plan>.tester`; none is the planner), or "session".
+The build of a plan begins at its first round of a role other than the planner's, which comes after its acceptance.
+
+- **Asked before**: the questions (each `q<n>` of a `[questions]`) asked before the build, of all; a session's wait
+  counts as one asked during it.
+- **Stops a piece**: the stops during the build, per piece built (started, or stopped during the build).
+- **Stopped a piece**: the median of the pieces' time stopped during the build; a stop still open counts to now.
+- **Lead**: the median from a piece's first start (the watcher's `started as`, the bot's `[started]`, or its plan's
+  build) to its pull request's merge, by its label `feature`, `enhancement` or `defect`.
+
+Each source reaches back only so far: the watcher's log to the day it began (on the build server, 7 December 2026), the
+comments to 0.13.0, the plans' refs to their first record. The chart says from when, and a start before them is not seen. A click on a bar, or on a count of pieces, lists its issues on the right, with their titles and links.
+The page reads only what the watcher keeps and the plans' refs in the checkout (their subjects and the fields written in
+them), so it asks no network.
 
 In the middle, three groups by when, each holding every kind of activity (session, planner round, build), each row
 tagged with its kind: **Running** (time against the median of its label, orange past it, and the ETA), **Queued**
@@ -226,6 +252,8 @@ python3 -m unittest discover -s tests
 Python's own `unittest`, on samples kept in `tests/samples/`, written by hand in the shape of the real files with every
 text made up: `tsp -l` and `tsp -i` of each state, the watcher's files, a plan's log, transcripts. They test the parsers,
 the tokens and the matching of a transcript to a job, the groups of the page, the ETA at a fixed time, and the resources
-(the settings file, the slots that fit, the token, Claude's usage from a status line, a box's fill, the warnings); `wbq` itself
+(the settings file, the slots that fit, the token, Claude's usage from a status line, a box's fill, the warnings), and the
+charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start and end, before and during the build,
+the lead time, per milestone, the 15-minute cache of the project); `wbq` itself
 runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`WBQ_ROOT` points it at a copy of the
 watcher's files). A pull request runs them, and ShellCheck, on Fedora (`.github/workflows/checks.yml`).

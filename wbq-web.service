@@ -1,7 +1,8 @@
 [Unit]
-Description=wbq: the dashboard, a live read-only page on 127.0.0.1:8642
+Description=wbq: the dashboard, a live read-only page (WBQ_WEB_BIND, 127.0.0.1 by default; port 8642)
 
 [Service]
+EnvironmentFile=-%h/.config/wbq/web.env
 ExecStart=%h/.local/bin/wbq web
 Restart=on-failure
 RestartSec=5

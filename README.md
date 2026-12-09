@@ -75,13 +75,30 @@ Each act is a line in `/var/tmp/wbq/watch/watch.log`.
 
 ## The dashboard
 
-`wbq web` serves a live, read-only page of the build server on `http://127.0.0.1:8642/` (`WBQ_WEB_PORT`); the
-service `wbq-web.service` runs it. It listens on the host's own address only, so nothing is open on the network.
+`wbq web` serves a live, read-only page of the build server on `http://127.0.0.1:8642/`; the service
+`wbq-web.service` runs it. By default it listens on the host's own address only, so nothing is open on the network.
 Open it through a forwarded port: VS Code's Remote SSH forwards it by itself (Ports view), or
 
 ```
 ssh -L 8642:localhost:8642 nuc     # then open http://localhost:8642/
 ```
+
+To reach it on the LAN instead, set the address it listens on in `~/.config/wbq/web.env`: `0.0.0.0` for every interface,
+or the host's address on one network, which then wants a fixed address (a reservation in the router's DHCP).
+
+```
+echo WBQ_WEB_BIND=192.168.1.187 > ~/.config/wbq/web.env     # WBQ_WEB_PORT=8642 may go here too
+systemctl --user restart wbq-web
+```
+
+Fedora Workstation's firewall zone lets in ports 1025 to 65535 from the LAN already. On a stricter zone, open the port:
+
+```
+sudo firewall-cmd --permanent --add-port=8642/tcp && sudo firewall-cmd --reload
+```
+
+There is no login: whoever the firewall lets in sees the issues' titles, the token figures and the heads of the reports.
+The page changes nothing; a page that edits will need a login first.
 
 On the left, small charts with their current values: the load and the memory of the host (1 hour, 24 hours or 7 days),
 slots in use per queue, tokens a day by model, pull requests merged a day, the median length of a session per label over

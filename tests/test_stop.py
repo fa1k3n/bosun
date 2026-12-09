@@ -31,6 +31,7 @@ esac
 echo "tmux $*" >> "$WBQ_ROOT/acts"
 case $1 in display-message) [ -n "${WBQ_TEST_PANE:-}" ] || exit 1; echo "$WBQ_TEST_PANE" ;; esac
 ''',
+    'hostname': '#!/bin/sh\necho buildhost\n',
     'gh': '''#!/bin/sh
 case "$1 $2" in "auth token") echo bot-token; exit 0 ;; esac
 echo "gh $* (token ${GH_TOKEN:-none})" >> "$WBQ_ROOT/acts"
@@ -108,11 +109,10 @@ class Stop(unittest.TestCase):
     def test_a_queued_issue_leaves_the_queue_and_the_bot(self):
         r = self.stop('s51', WBQ_STOP_FROM='the page at 10.0.0.5')
         self.assertEqual((r.returncode, r.stderr), (0, ''))
-        host = subprocess.run(['hostname', '-s'], capture_output=True, text=True).stdout.strip()
         self.assertEqual(self.acts(), [
             'tsp sessions -r 51',
             'gh issue edit 13 -R example/repo --remove-assignee the-bot (token none)',
-            f'gh issue comment 13 -R example/repo --body [dequeued] issue-13 was taken out of the queue on {host}, '
+            'gh issue comment 13 -R example/repo --body [dequeued] issue-13 was taken out of the queue on buildhost, '
             'session s51: stopped by the owner. (token bot-token)'])
         self.assertEqual(self.logged()[-1], 'issue-13: s51 stopped by the owner, from the page at 10.0.0.5: taken out of the queue')
         self.assertEqual(r.stdout, 'stopped s51 issue-13: taken out of the queue\nunassigned the-bot from #13\n')

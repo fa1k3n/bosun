@@ -44,19 +44,25 @@ function modelColour(m) {
   return '#f59e0b';
 }
 
-// ---- resource icons: simple original glyphs, each with its name as a tooltip ----
+// ---- resource icons: simple original glyphs, each in its own colour, with its name (and model) as a tooltip ----
 const ICONS = {
-  claude: ['Claude (a hosted model)', '<path d="M3 4h10v6H8l-3 3v-3H3z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>'],
+  claude: ['Claude (a hosted model)', '<path d="M8 1.5C8.6 5.6 10.4 7.4 14.5 8 10.4 8.6 8.6 10.4 8 14.5 7.4 10.4 5.6 8.6 1.5 8 5.6 7.4 7.4 5.6 8 1.5z" fill="currentColor"/>'],
   ollama: ['Ollama (a model on this machine)', '<rect x="2.5" y="3" width="11" height="7.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 13h4M8 10.5V13" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="6.75" r="1.4" fill="currentColor"/>'],
   container: ['a container', '<path d="M8 2l5.5 3v6L8 14l-5.5-3V5z M2.5 5L8 8l5.5-3 M8 8v6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>'],
   gpu: ['a GPU', '<rect x="1.5" y="4" width="13" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="10" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4 7h2M4 9h2" stroke="currentColor" stroke-width="1.3"/>'],
   hil: ['a HIL rig', '<rect x="4" y="4" width="8" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 1.5v2.5M10 1.5v2.5M6 12v2.5M10 12v2.5M1.5 6h2.5M1.5 10h2.5M12 6h2.5M12 10h2.5" stroke="currentColor" stroke-width="1.3"/>'],
 };
-function icon(name) {
+const ICON_COLOUR = { claude: '#e8825f', ollama: '#e2e8f0', container: '#f59e0b', gpu: '#a3e635', hil: '#f472b6' };
+function icon(name, more) {
   const [title, body] = ICONS[name] || [name, '<circle cx="8" cy="8" r="3" fill="currentColor"/>'];
-  return `<svg viewBox="0 0 16 16" class="inline-block h-4 w-4 text-slate-400" role="img"><title>${esc(title)}</title>${body}</svg>`;
+  return `<svg viewBox="0 0 16 16" class="inline-block h-4 w-4 shrink-0" style="color:${ICON_COLOUR[name] || '#94a3b8'}" role="img"><title>${esc(title + (more ? ': ' + more : ''))}</title>${body}</svg>`;
 }
-const icons = (list) => `<span class="mr-1.5 inline-flex gap-0.5 align-middle">${(list || []).map(icon).join('')}</span>`;
+// A job's icons: what it needs, the model (Claude or Ollama) and its runner named in the tooltip where they are known.
+function icons(j) {
+  const model = [(j.models || []).join(', '), j.runner ? `runner ${j.runner}` : ''].filter(Boolean).join('; ');
+  return `<span class="inline-flex items-center gap-1 align-middle">${(j.icons || []).map((n) =>
+    icon(n, n === 'claude' || n === 'ollama' ? model : '')).join('')}</span>`;
+}
 
 // ---- charts, drawn as SVG ----
 const CW = 288;
@@ -128,9 +134,7 @@ function renderCharts() {
     legend([['#34d399', 'used (peak)'], ['#fb7185', `swap ${last.swap_used != null ? gib(last.swap_used) : '–'} / ${last.swap_total ? gib(last.swap_total) : '–'} GiB`]]), true);
 
   const sl = state.slots;
-  html += card('Slots in use', Object.keys(QUEUE).map((q) => `${sl[q].used}/${sl[q].total ?? '?'}`).join(' · '),
-    lineChart({ xs, h: 48, series: Object.keys(QUEUE).map((q) => ({ values: pts.map((p) => (p.slots || {})[q] ?? null), colour: QUEUE[q] })) }) +
-    legend(Object.keys(QUEUE).map((q) => [QUEUE[q], q])));
+  html += card('Slots in use', Object.keys(QUEUE).map((q) => `${sl[q].used}/${sl[q].total ?? '?'}`).join(' · '), slotBoxes());
 
   const t = c.tokens, models = Object.keys(t.models);
   const today = t.days.length ? models.reduce((a, m) => a + t.models[m][t.days.length - 1], 0) : 0;
@@ -158,6 +162,20 @@ function renderCharts() {
 
   $('charts').innerHTML = html;
 }
+// One row per queue, one box per slot (tsp -S): a running job fills one, with its id and label; an empty box is free.
+function slotBoxes() {
+  return `<div class="space-y-2">${Object.keys(QUEUE).map((q) => {
+    const jobs = state.running.filter((j) => j.queue === q), n = Math.max(state.slots[q].total ?? 0, jobs.length);
+    const boxes = Array.from({ length: n }, (_, i) => {
+      const j = jobs[i];
+      if (!j) return `<div class="flex h-9 min-w-0 flex-1 items-center justify-center rounded border border-dashed border-slate-700 text-[11px] text-slate-600">free</div>`;
+      const key = `${j.queue}/${j.id}`, text = `${ID[q]}${j.id} ${j.label}`;
+      return `<div data-job="${esc(key)}" title="${esc(text)}" class="flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-1.5 hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${QUEUE[q]};background:${QUEUE[q]}26">${icons(j)}<span class="min-w-0 truncate">${esc(text)}</span></div>`;
+    });
+    return `<div><div class="mb-0.5 text-[11px] text-slate-400"><span style="color:${QUEUE[q]}">●</span> ${q} ${jobs.length}/${state.slots[q].total ?? '?'}</div>
+      <div class="flex gap-1.5">${boxes.join('') || '<span class="text-[11px] text-slate-600">no slot</span>'}</div></div>`;
+  }).join('')}</div>`;
+}
 function lastOf(vals) { const v = vals.filter((x) => x != null); return v.length ? v[v.length - 1] : null; }
 
 // ---- tables ----
@@ -174,7 +192,7 @@ function tr(key, cells) {
   return `<tr data-job="${esc(key)}" class="cursor-pointer hover:bg-slate-800/60${sel}">${cells.map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`;
 }
 const ID = { builds: 'b', sessions: 's', plans: 'p' };
-const name = (j) => `${icons(j.icons)}<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>`;
+const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>`;
 const pill = (text, cls) => `<span class="rounded px-1.5 py-0.5 text-[11px] ${cls}">${esc(text)}</span>`;
 function outcomePill(j) {
   const o = j.outcome || (j.exit === '0' ? 'done' : j.exit != null ? `failed(${j.exit})` : '');
@@ -189,29 +207,32 @@ function progress(j) {
 }
 function renderTables() {
   const s = state;
-  $('running').innerHTML = table(['Job', 'Queue', 'Time', 'Of its median', 'ETA', ''], s.running.map((j) => tr(`${j.queue}/${j.id}`, [
-    name(j), esc(j.queue), `<span data-since="${j.start}" class="tabular-nums"></span>`, progress(j),
+  $('running').innerHTML = table(['Job', 'Needs', 'Queue', 'Time', 'Of its median', 'ETA', ''], s.running.map((j) => tr(`${j.queue}/${j.id}`, [
+    name(j), icons(j), esc(j.queue), `<span data-since="${j.start}" class="tabular-nums"></span>`, progress(j),
     j.eta ? (j.over ? '<span class="text-orange-400">over its median</span>' : '~' + at(j.eta)) : '',
     j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''),
   ])), 'Nothing runs.');
 
   const q = s.queued.map((j) => tr(`${j.queue}/${j.id}`, [
-    name(j), esc(j.queue), `waited <span data-since="${j.enqueued}" class="tabular-nums"></span>`,
+    name(j), icons(j), esc(j.queue), `waited <span data-since="${j.enqueued}" class="tabular-nums"></span>`,
     j.eta ? `~${at(j.eta_start)} → ~${at(j.eta)}` : '']));
   const h = s.held.map((j) => tr(`held/${j.issue}`, [
-    `${icons(['claude'])}<span class="text-slate-100">${esc(j.label)}</span>`, pill('held', 'bg-slate-800 text-slate-400'),
+    `<span class="text-slate-100">${esc(j.label)}</span>`, icons({ icons: ['claude'] }), pill('held', 'bg-slate-800 text-slate-400'),
     'after ' + j.blockers.map((b) => '#' + b).join(', '), j.start ? `~${at(j.start)} → ~${at(j.end)}` : '']));
-  $('queued').innerHTML = table(['Job', 'Queue', 'Waits', 'ETA'], q.concat(h), 'Nothing waits.');
+  $('queued').innerHTML = table(['Job', 'Needs', 'Queue', 'Waits', 'ETA'], q.concat(h), 'Nothing waits.');
 
-  $('history').innerHTML = table(['Job', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'], s.history.map((j) => tr(`${j.queue}/${j.id}`, [
-    name(j), at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j),
+  $('history').innerHTML = table(['Job', 'Needs', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'], s.history.map((j) => tr(`${j.queue}/${j.id}`, [
+    name(j), icons(j), at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j),
     j.tokens != null ? `<span class="tabular-nums" title="cache reads ${tok(j.cache_read)}">${tok(j.tokens)}</span>` : '', prLink(j.pr)])), 'No finished job.');
 
-  $('builds').innerHTML = table(['Build', 'State', 'Time', 'Exit'], s.builds.map((j) => tr(`builds/${j.id}`, [
-    name(j), esc(j.state),
+  $('builds').innerHTML = table(['Build', 'Needs', 'State', 'Time', 'Exit'], s.builds.map((j) => tr(`builds/${j.id}`, [
+    name(j), icons(j), esc(j.state),
     j.state === 'running' ? `<span data-since="${j.start}" class="tabular-nums"></span>` : `<span class="tabular-nums">${dur(j.run)}</span>`,
     j.exit == null ? '' : j.exit === '0' ? '0' : `<span class="text-rose-400">${esc(j.exit)}</span>`])), 'No build.');
 
+  for (const [id, n] of [['running', s.running.length], ['queued', s.queued.length + s.held.length], ['history', s.history.length], ['builds', s.builds.length]]) {
+    $('count-' + id).textContent = n ? `(${n})` : '';
+  }
   const sl = s.slots;
   $('slots').innerHTML = Object.keys(QUEUE).map((k) => `<span><span style="color:${QUEUE[k]}">●</span> ${k} ${sl[k].used}/${sl[k].total ?? '?'}</span>`).join('');
   $('host').textContent = `${s.host} · ${s.repo}`;
@@ -239,7 +260,7 @@ function dl(rows) {
 const h3 = (t) => `<h3 class="mb-1.5 mt-5 text-xs font-semibold uppercase tracking-wider text-slate-500">${esc(t)}</h3>`;
 function renderDetail(d) {
   if (!d || d.error) { $('pane').innerHTML = closeBar('') + `<p class="text-slate-500">This job is no longer in its queue.</p>`; return; }
-  let html = closeBar(`${icons(d.icons)}<span class="text-base font-semibold text-slate-100">${esc(d.label)}</span> <span class="text-slate-500">${esc(d.queue)} ${d.queue === 'held' ? '' : (ID[d.queue] || '') + d.id}</span>`);
+  let html = closeBar(`${icons(d)} <span class="text-base font-semibold text-slate-100">${esc(d.label)}</span> <span class="text-slate-500">${esc(d.queue)} ${d.queue === 'held' ? '' : (ID[d.queue] || '') + d.id}</span>`);
   const len = d.end && d.start ? d.end - d.start : d.start ? now() - d.start : null;
   html += dl([
     ['State', esc(d.state)],
@@ -262,7 +283,7 @@ function renderDetail(d) {
   }
   if (d.builds) {
     html += h3('Builds') + table(['Build', 'State', 'Time', 'Exit'], d.builds.map((b) => tr(`builds/${b.id}`, [
-      `<span class="text-slate-100">${esc(b.label)}</span> <span class="text-xs text-slate-500">b${b.id}</span>`, esc(b.state),
+      `${icon('container')} <span class="text-slate-100">${esc(b.label)}</span> <span class="text-xs text-slate-500">b${b.id}</span>`, esc(b.state),
       b.state === 'running' ? `<span data-since="${b.start}"></span>` : dur(b.run), esc(b.exit ?? '')])), 'No build of this session in the queue.');
   }
   if (d.rounds && d.rounds.length) {
@@ -309,9 +330,29 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('#close')) { history.replaceState(null, '', location.pathname); fromHash(); return; }
   const b = e.target.closest('[data-range]');
   if (b) { range = +b.dataset.range; loadRange(); return; }
-  const row = e.target.closest('tr[data-job]');
+  const f = e.target.closest('[data-fold]');
+  if (f) { fold(f.dataset.fold, !folded.has(f.dataset.fold)); return; }
+  const row = e.target.closest('[data-job]');
   if (row) location.hash = 'job/' + row.dataset.job;
 });
+
+// ---- the groups fold open and shut from their headings; the choice is kept in this browser ----
+const FOLD_KEY = 'wbq-web.folded';
+const folded = new Set((() => { try { return JSON.parse(localStorage.getItem(FOLD_KEY)) || []; } catch (e) { return []; } })());
+function fold(id, shut) {
+  if (shut) folded.add(id); else folded.delete(id);
+  try { localStorage.setItem(FOLD_KEY, JSON.stringify([...folded])); } catch (e) { /* kept for this page only */ }
+  showFolds();
+}
+function showFolds() {
+  document.querySelectorAll('[data-fold]').forEach((h) => {
+    const shut = folded.has(h.dataset.fold);
+    $(h.dataset.fold).hidden = shut;
+    h.setAttribute('aria-expanded', String(!shut));
+    h.querySelector('.chevron').style.transform = shut ? 'rotate(-90deg)' : '';
+  });
+}
+showFolds();
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && detailKey) { history.replaceState(null, '', location.pathname); fromHash(); } });
 
 async function loadRange() {

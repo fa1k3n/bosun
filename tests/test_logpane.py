@@ -27,9 +27,11 @@ class Text(unittest.TestCase):
 
     def test_the_failure_first_then_the_sections_with_lines_search_and_the_raw_log(self):
         draw = function(self.js, 'drawLog')
-        for text in ('Failure', '<details', 'data-line', 'data-log-search', '/raw', 'download'):
+        for text in ('Failure', '<details', 'lineHtml(', 'data-goto', 'data-log-search', '/raw', 'download'):
             self.assertIn(text, draw)
-        self.assertIn('ansiHtml(', function(self.js, 'lineHtml'))
+        line = function(self.js, 'lineHtml')
+        self.assertIn('ansiHtml(', line)
+        self.assertIn('data-line-link', line)
 
 
 @unittest.skipUnless(NODE, 'node is not installed')

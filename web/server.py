@@ -7,7 +7,8 @@ the settings of the resources, which need the token WBQ_WEB_TOKEN of ~/.config/w
 shown and cannot be changed.
 It reads what wbq reads: the three task-spooler queues, the watcher's files in /var/tmp/wbq/watch (with what it keeps
 for the charts of quality in kpi/, see kpi.py),
-the reports /var/tmp/wb-<n>-report.md, the plans' refs in the checkout, /etc/watchbill/organisation.yml,
+the reports /var/tmp/wb-<n>-report.md, each build's log (/var/tmp/wbq/logs/b<id>.log, else task-spooler's output file
+of the job in /var/tmp/wbq, and nothing else: see buildlog.py), a session's window (tmux capture-pane), the plans' refs in the checkout, /etc/watchbill/organisation.yml,
 the token counts of Claude Code's transcripts (see Tokens below for what it reads of them), the plan's usage that
 `wbq statusline` keeps (/var/tmp/wbq/claude-limits.json) and the settings of the resources (~/.config/wbq/resources).
 
@@ -34,11 +35,13 @@ sys.path.insert(0, HERE)
 import eta  # noqa: E402  the ETA's rule, kept in one place, beside this file; wbq runs it too
 import resources as res  # noqa: E402  the resources' rules: needs, what fits, Claude's usage, a box's fill
 import kpi  # noqa: E402  the charts of quality: defects by the release found in, the stops for a person
+import buildlog  # noqa: E402  a build's log: where it may be read from, what failed, its sections (#59)
 
 PORT = int(os.environ.get('WBQ_WEB_PORT', '8642'))
 BIND = os.environ.get('WBQ_WEB_BIND', '127.0.0.1')
 ROOT = os.environ.get('WBQ_ROOT', '/var/tmp/wbq')   # as wbq's
 W = ROOT + '/watch'
+LOGS = ROOT + '/logs'   # each build's own log, b<id>.log, as `wbq run-build` writes it (#59)
 STATE_DIR = os.environ.get('WBQ_WEB_STATE', ROOT + '/web')  # a trial may point it elsewhere
 SOCKS = {q: f'{ROOT}/{q}.sock' for q in ('builds', 'sessions', 'plans')}
 REPO = os.environ.get('WBQ_REPO', 'fa1k3n/watchbill')
@@ -55,10 +58,13 @@ host = res.host   # this host's memory and cores; the tests set their own
 SAMPLE_EVERY = 30
 KEEP_DAYS = 7
 TICK = 3
+LOG_TICK = 1   # seconds between two reads of a log that is followed
 KEEPALIVE = 15
 
+ID_OF = {'builds': 'b', 'sessions': 's', 'plans': 'p'}
 JOB_RE = re.compile(r'^(\d+)\s+(queued|running|finished|skipped|allocating)\s+(.*)$')
 LABEL_RE = re.compile(r'\[([^\]]*)\]')
+WRAPPER_RE = re.compile(r'^\S*/wbq run-build ')   # wbq build runs a command under wbq run-build, which keeps its log
 
 
 def day_of(t):
@@ -103,9 +109,11 @@ def parse_tsp_list(out, queue):
         rest = m.group(3)
         lm = LABEL_RE.search(rest)
         label = lm.group(1) if lm else ''
-        cmd = rest[lm.end():] if lm else rest
+        cmd = WRAPPER_RE.sub('', rest[lm.end():] if lm else rest)
         pre = rest[:lm.start()].split() if lm else []
         j = {'queue': queue, 'id': int(m.group(1)), 'state': m.group(2), 'label': label, 'cmd': cmd}
+        if pre and pre[0].startswith('/'):
+            j['out'] = pre[0]   # task-spooler's output file of the job
         if j['state'] == 'finished' and len(pre) >= 3:
             j['exit'] = pre[1]
             try:
@@ -166,6 +174,16 @@ def slots():
                 v[q] = {'builds': 2, 'sessions': 2, 'plans': 1}[q]
         _slots.update(t=time.time(), v=v)
     return _slots['v']
+
+
+def capture(label):
+    """The lines of a session's window, with their colours, as tmux shows them; None where it has none."""
+    try:
+        r = subprocess.run(['tmux', 'capture-pane', '-p', '-e', '-t', f'watchbill:{label}'],
+                           capture_output=True, text=True, errors='replace', timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.split('\n') if r.returncode == 0 else None
 
 
 def windows():
@@ -1024,6 +1042,17 @@ def detail(queue, ident):
                'end': info.get('end'), 'issue': issue_of(j['label']), **resources(j)}
         if j['state'] == 'running' and os.path.exists(f"{W}/{j['label']}-s{ident}.stalled"):
             job['state'] = 'stalled'
+        head, sep, _ = j['label'].partition('/')
+        if queue == 'builds' and sep:   # the session or planner round the build is of, as the rows nest it
+            runs = []
+            for q in ('sessions', 'plans'):
+                for r in tsp_jobs(q) or []:
+                    if r['label'] == head and r['state'] in ('running', 'finished'):
+                        ri = tsp_info(r)
+                        runs.append({'key': f"{q}/{r['id']}", 'label': head, 'start': ri['start'], 'end': ri['end']})
+            k = run_of({'label': j['label'], 'start': info.get('start'), 'enqueued': info.get('enqueued')}, runs)
+            if k:
+                job['session'] = {'key': k, 'label': head}
         if queue != 'builds':
             job['window'] = j['label']
             job['window_open'] = j['label'] in windows()
@@ -1070,6 +1099,73 @@ def detail(queue, ident):
         except OSError:
             job['report'] = None
     return job
+
+
+# ---- a job's log (#59): a build's own, else its output file of task-spooler; a session's window ----
+
+LOG_LINES = 20000   # the newest lines of a log the page is sent; the raw log has them all
+WINDOW_LINES = 30   # the last lines of a session's window, as `wbq out s<id>`
+
+
+def log_source(j):
+    """The file a build's log is read from, and which: ('log', path), ('output', path), or (None, None). Only a file
+    of the logs folder, or task-spooler's output file in wbq's folder, is ever read; never a path a command names."""
+    p = buildlog.log_file(LOGS, j['id'])
+    if p:
+        return 'log', p
+    p = buildlog.output_file(ROOT, j.get('out'))
+    return ('output', p) if p else (None, None)
+
+
+def _job(queue, ident):
+    return next((x for x in tsp_jobs(queue) or [] if x['id'] == ident), None)
+
+
+def job_log(queue, ident, start=0):
+    """What the pane shows of a job's log, from line start on: its lines (a running build's whole lines only), the
+    failure and the sections (of the whole log), and where it was read from. None where there is no such job."""
+    j = _job(queue, ident)
+    if j is None:
+        return None
+    d = {'queue': queue, 'id': ident, 'state': j['state'], 'exit': j.get('exit'), 'source': None, 'kind': None,
+         'first': 0, 'total': 0, 'lines': [], 'failure': [], 'sections': []}
+    if queue != 'builds':
+        got = capture(j['label']) if j['state'] == 'running' else None
+        if got is not None:
+            got = [x for x in got if buildlog.plain(x).strip()][-WINDOW_LINES:]
+            d.update(source='window', lines=got, total=len(got))
+        return d
+    if j['state'] not in ('running', 'finished'):
+        return d
+    src, path = log_source(j)
+    if not src:
+        return d
+    try:
+        with open(path, 'rb') as f:
+            text = f.read().decode('utf-8', errors='replace')
+    except OSError:
+        return d
+    lines = text.split('\n')
+    if lines[-1] == '' or j['state'] == 'running':
+        lines.pop()   # the end of the last line, or a line still being written
+    a = buildlog.analyse(lines, failed=j['state'] == 'finished' and j.get('exit') not in (None, '0'))
+    first = max(start, len(lines) - LOG_LINES, 0)
+    d.update(source=src, kind=a['kind'], failure=a['failure'], sections=a['sections'], first=first, total=len(lines),
+             lines=lines[first:])
+    return d
+
+
+def log_raw(queue, ident):
+    """A build's whole log, as it is; None where there is none."""
+    j = _job(queue, ident) if queue == 'builds' else None
+    src, path = log_source(j) if j and j['state'] in ('running', 'finished') else (None, None)
+    if not src:
+        return None
+    try:
+        with open(path, 'rb') as f:
+            return f.read()
+    except OSError:
+        return None
 
 
 # ---- the settings of the resources ----
@@ -1184,9 +1280,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def send(self, code, body, ctype='application/json'):
+    def send(self, code, body, ctype='application/json', headers=None):
         self.send_response(code)
         self.send_header('Content-Type', ctype)
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
@@ -1214,6 +1312,23 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 h = 24
             return self.json(SAMPLES.series(h))
+        m = re.fullmatch(r'/api/log/(builds|sessions|plans)/(\d{1,9})(/raw|/events)?', p)
+        if m:
+            q, ident = m.group(1), int(m.group(2))
+            if m.group(3) == '/raw':
+                raw = log_raw(q, ident)
+                if raw is None:
+                    return self.send(404, b'no log', 'text/plain')
+                return self.send(200, raw, 'text/plain; charset=utf-8',
+                                 {'Content-Disposition': f'attachment; filename="{ID_OF[q]}{ident}.log"'})
+            try:
+                start = max(0, int(parse_qs(u.query).get('from', ['0'])[0]))
+            except ValueError:
+                start = 0
+            if m.group(3) == '/events':
+                return self.log_events(q, ident, start)
+            d = job_log(q, ident, start)
+            return self.json(d) if d else self.json({'error': 'no such job'}, 404)
         m = re.fullmatch(r'/api/job/(builds|sessions|plans|held)/(\d+)', p)
         if m:
             d = detail(m.group(1), int(m.group(2)))
@@ -1257,6 +1372,42 @@ class Handler(BaseHTTPRequestHandler):
                 with HUB.cond:
                     if HUB.version == seen:
                         HUB.cond.wait(timeout=KEEPALIVE)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+
+    def log_events(self, queue, ident, start):
+        """A job's log as it grows: the new lines of a build (with the failure and sections of the whole), a session's
+        window when it changes; it ends when the job does not run any more, after its last lines."""
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        try:
+            self.wfile.write(b'retry: 3000\n\n')
+            seen, last = None, time.time()
+            while True:
+                d = job_log(queue, ident, start)
+                if d is None:
+                    self.wfile.write(b'event: end\ndata: {}\n\n')
+                    self.wfile.flush()
+                    return
+                sig = (d['state'], d['total'], d['lines'] if queue != 'builds' else None)
+                if sig != seen:
+                    self.wfile.write(b'data: ' + json.dumps(d, separators=(',', ':')).encode() + b'\n\n')
+                    self.wfile.flush()
+                    seen, last = sig, time.time()
+                    if queue == 'builds':
+                        start = d['total']
+                if d['state'] not in ('running', 'queued'):
+                    self.wfile.write(b'event: end\ndata: {}\n\n')
+                    self.wfile.flush()
+                    return
+                if time.time() - last >= KEEPALIVE:
+                    self.wfile.write(b': keep-alive\n\n')
+                    self.wfile.flush()
+                    last = time.time()
+                time.sleep(LOG_TICK)
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 

@@ -72,6 +72,17 @@ class Nest(unittest.TestCase):
                          [('sessions/49', 0), ('builds/7', 1), ('builds/6', 1), ('sessions/50', 0), ('builds/9', 1),
                           ('builds/8', 0)])
 
+    def test_the_kind_picks_the_rows_of_the_groups_and_a_session_brings_its_builds(self):
+        # #69: with the Kind filter on session, a session shows with all its builds, and a lone build does not
+        entries = [{'key': 'sessions/49', 'builds': ['builds/7', 'builds/6'], 'open': True},
+                   {'key': 'builds/8', 'builds': [], 'open': False}]
+        session = lambda k: k.startswith('sessions/')
+        self.assertEqual(server.shown(entries, lambda k: True, session),
+                         [('sessions/49', 0), ('builds/7', 1), ('builds/6', 1)])
+        # a word still opens the session on the builds that match
+        self.assertEqual(server.shown(entries, lambda k: k == 'builds/7', session), [('sessions/49', 0), ('builds/7', 1)])
+        self.assertEqual(server.shown(entries, lambda k: True, lambda k: k.startswith('builds/')), [('builds/8', 0)])
+
 
 class OnSamples(unittest.TestCase):
     def test_the_page_is_sent_the_nesting(self):

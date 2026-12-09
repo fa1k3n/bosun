@@ -84,10 +84,16 @@ ssh -L 8642:localhost:8642 nuc     # then open http://localhost:8642/
 ```
 
 On the left, small charts with their current values: the load and the memory of the host (1 hour, 24 hours or 7 days),
-slots in use per queue, tokens a day by model, pull requests merged a day, the median length of a session per label over
+the slots in use (a row of boxes per queue, one box per slot: a running job fills one with its id and label, a click opens
+it, an empty box is free), tokens a day by model, pull requests merged a day, the median length of a session per label over
 time, and the time waiting for a person (from the comment `[session] waits for the owner`, as the watcher logs it, to the
-next start of that issue). In the middle, tables of the running jobs (time against the median of their label, orange past
-it, and their ETA), the queued and held ones, the history and the builds. A click on a row opens its detail on the right:
+next start of that issue). In the middle, tables of the running jobs, sessions, planner rounds and builds alike (time
+against the median of their label, orange past it, and their ETA), the queued and held ones, the history and the builds.
+A heading folds its table open or shut; the page keeps the choice in the browser. Every job shows what it needs as icons:
+a session Claude, a build a container, a planner round its runner's model (Claude, or Ollama where the runner is
+`local: true`), and a GPU or a HIL rig where the runner's `uses:` in `/etc/watchbill/organisation.yml` names one; the
+tooltip names the model (from the job's tokens, else the plan's stamp, else the runner's planner).
+A click on a row opens its detail on the right:
 the issue and pull request, the window, its builds, the watcher's lines on it, its tokens by model, its outcome and the
 head of its report; for a planner round, the rounds on the plan's ref. The page updates in place as the server pushes a
 new state (Server-Sent Events), within a few seconds of a change.

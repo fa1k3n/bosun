@@ -505,9 +505,9 @@ def billed(v):
 # ---- runners and resources ----
 
 def read_org():
-    """The runners of organisation.yml: whether each is local, and its uses: list. A small reader of this one
-    shape; wbq takes no YAML library."""
-    runners, default, cur, in_runners, in_uses = {}, None, None, False, False
+    """The runners of organisation.yml: whether each is local, its uses: list and its planner's model. A small
+    reader of this one shape; wbq takes no YAML library."""
+    runners, default, cur, in_runners, in_uses, in_planner = {}, None, None, False, False, False
     try:
         with open(ORG, encoding='utf-8') as f:
             lines = f.read().splitlines()
@@ -527,18 +527,21 @@ def read_org():
             continue
         if ind == 2 and s.endswith(':'):
             cur = s[:-1].strip('\'"')
-            runners[cur] = {'local': False, 'uses': []}
-            in_uses = False
+            runners[cur] = {'local': False, 'uses': [], 'model': None}
+            in_uses = in_planner = False
         elif cur and ind == 4:
             k, _, v = s.partition(':')
             v = v.strip()
             in_uses = k == 'uses' and not v
+            in_planner = k == 'planner' and not v
             if k == 'local':
                 runners[cur]['local'] = v == 'true'
             elif k == 'uses' and v:
                 runners[cur]['uses'] = [x.strip().strip('\'"') for x in v.strip('[]').split(',') if x.strip()]
         elif cur and in_uses and ind >= 6 and s.startswith('- '):
             runners[cur]['uses'].append(s[2:].strip().strip('\'"'))
+        elif cur and in_planner and ind == 6 and s.startswith('model:'):
+            runners[cur]['model'] = s.split(':', 1)[1].strip().strip('\'"') or None
     return runners, default
 
 
@@ -600,22 +603,33 @@ def plan_of(job):
     return w[-1] if len(w) >= 3 and 'run-plan' in w else None
 
 
-def resources(job):
-    """The resource icons of a job: a build is a container; a wbq session is Claude; a plan of wb takes its runner
-    and the runner's uses: from its stamp."""
+def resources(job, models=None):
+    """The resources a job needs, as the names of their icons, with the runner and the models behind them: a build
+    is a container; a wbq session is Claude; a planner round takes its runner from its plan's newest stamp (else the
+    organisation's default), Ollama where the runner is local, and the runner's uses: (a GPU, a HIL rig).
+    The models are those of the job's tokens, the most first; a planner round with none takes its stamp's model,
+    else its runner's planner model."""
     if job['queue'] == 'builds':
-        return ['container']
+        return {'icons': ['container']}
     if job['queue'] == 'sessions':
-        return ['claude']
+        return {'icons': ['claude'], 'models': models or []}
     runners, default = org()
-    runner = None
+    runner, model = None, None
     for r in plan_rounds(plan_of(job) or ''):
         if r['kind'] == 'stamp' and r.get('runner'):
-            runner = r['runner']
+            runner, model = r['runner'], r.get('model')
             break
     runner = runner or default
     info = runners.get(runner, {})
-    return (['ollama'] if info.get('local') else ['claude']) + [u.lower() for u in info.get('uses', [])]
+    if not model and info.get('model'):
+        model = info['model']
+    return {'icons': (['ollama'] if info.get('local') else ['claude']) + [u.lower() for u in info.get('uses', [])],
+            'runner': runner, 'models': models or ([model] if model else [])}
+
+
+def by_use(ms):
+    """The models of a job's tokens, the one that took the most first."""
+    return sorted(ms, key=lambda m: -billed(ms[m]))
 
 
 # ---- samples ----
@@ -751,9 +765,9 @@ def collect():
 
     def base(j):
         n = issue_of(j['label'])
-        b = {'queue': j['queue'], 'id': j['id'], 'label': j['label'], 'issue': n, 'icons': resources(j)}
-        if (j['queue'], j['id']) in matched:
-            ms = sessions[matched[(j['queue'], j['id'])]]['models']
+        ms = sessions[matched[(j['queue'], j['id'])]]['models'] if (j['queue'], j['id']) in matched else None
+        b = {'queue': j['queue'], 'id': j['id'], 'label': j['label'], 'issue': n, **resources(j, by_use(ms or {}))}
+        if ms is not None:
             b['tokens'] = sum(billed(v) for v in ms.values())
             b['cache_read'] = sum(v[2] for v in ms.values())
         return b
@@ -841,7 +855,7 @@ def detail(queue, ident):
     if queue == 'held':
         n = ident
         job = {'queue': 'held', 'id': n, 'label': f'issue-{n}', 'state': 'held', 'issue': n,
-               'blockers': blocked().get(n, []), 'icons': ['claude']}
+               'blockers': blocked().get(n, []), 'icons': ['claude'], 'models': []}
     else:
         jobs = tsp_jobs(queue) or []
         j = next((x for x in jobs if x['id'] == ident), None)
@@ -850,7 +864,7 @@ def detail(queue, ident):
         info = tsp_info(j) if j['state'] in ('running', 'finished', 'queued') else {}
         job = {'queue': queue, 'id': ident, 'label': j['label'], 'state': j['state'], 'cmd': j['cmd'],
                'exit': j.get('exit'), 'run': j.get('run'), 'enqueued': info.get('enqueued'), 'start': info.get('start'),
-               'end': info.get('end'), 'issue': issue_of(j['label']), 'icons': resources(j)}
+               'end': info.get('end'), 'issue': issue_of(j['label']), **resources(j)}
         if j['state'] == 'running' and os.path.exists(f"{W}/{j['label']}-s{ident}.stalled"):
             job['state'] = 'stalled'
         if queue != 'builds':
@@ -870,6 +884,7 @@ def detail(queue, ident):
                 job['tokens'] = {mo: {'input': v[0], 'cache_write': v[1], 'cache_read': v[2], 'output': v[3]}
                                  for mo, v in sessions[sid]['models'].items()}
                 job['transcript_start'] = sessions[sid]['first']
+                job.update(resources(j, by_use(sessions[sid]['models'])))
         if queue == 'plans':
             job['plan'] = plan_of(j)
             job['rounds'] = plan_rounds(job['plan'] or '')[:30]

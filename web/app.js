@@ -34,7 +34,6 @@ function tok(n) {
   if (n >= 1e3) return Math.round(n / 1e3) + 'k';
   return String(n);
 }
-const gib = (b) => (b / 2 ** 30).toFixed(1);
 // Token figures are estimates, and say so: "≈", and a tooltip with why.
 const ESTIMATE = 'An estimate: a transcript is matched to a job by its start, and a repeated usage line is counted once.';
 const est = (n, more) => n == null ? '' : `<span title="${esc(ESTIMATE + (more ? ' ' + more : ''))}">≈${tok(n)}</span>`;
@@ -84,11 +83,11 @@ function lineChart({ xs, series, h = 64, ymax, ref }) {
   const X = (x) => ((x - x0) / (x1 - x0 || 1)) * (CW - 2) + 1, Y = (y) => h - 2 - (y / top) * (h - 6);
   let out = '';
   if (ref != null) out += `<line x1="0" x2="${CW}" y1="${Y(ref)}" y2="${Y(ref)}" stroke="#475569" stroke-dasharray="3 3"/>`;
-  for (const s of series) {
+  for (const s of series) {   // a series is filled below its line, or thin: a fine line behind the others
     let d = '', pen = false;
     s.values.forEach((v, i) => { if (v == null) { pen = false; return; } d += `${pen ? 'L' : 'M'}${X(xs[i]).toFixed(1)},${Y(v).toFixed(1)}`; pen = true; });
     if (s.fill && d) out += `<path d="${d}L${X(xs[xs.length - 1]).toFixed(1)},${h}L${X(xs[0]).toFixed(1)},${h}Z" fill="${s.colour}" fill-opacity="0.15"/>`;
-    out += `<path d="${d}" fill="none" stroke="${s.colour}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
+    out += `<path d="${d}" fill="none" stroke="${s.colour}" stroke-width="${s.thin ? 0.75 : 1.5}"${s.thin ? ' stroke-opacity="0.7"' : ''} vector-effect="non-scaling-stroke"/>`;
   }
   return frame(h, out);
 }
@@ -122,25 +121,9 @@ function card(title, value, body, big = false) {
 }
 
 function renderCharts() {
-  const c = state.charts, sm = (range === 24 ? c.samples : ranged) || c.samples;
-  const pts = sm.points, xs = pts.map((p) => p.t), last = c.samples.last || {};
-  const ranges = [[1, '1h'], [24, '24h'], [168, '7d']].map(([h, l]) =>
-    `<button data-range="${h}" class="rounded px-1.5 py-0.5 text-[11px] ${h === range ? 'bg-slate-700 text-slate-100' : 'text-slate-500 hover:text-slate-300'}">${l}</button>`).join('');
-  let html = `<div class="flex items-center justify-between"><span class="text-xs font-semibold text-slate-400">${esc(state.host)}</span><span class="flex gap-1">${ranges}</span></div>`;
-
-  html += card('Load', last.load1 != null ? `${last.load1.toFixed(2)} <span class="text-xs font-normal text-slate-500">/ ${state.cpus} CPUs</span>` : '–',
-    lineChart({ xs, h: 80, ref: state.cpus, series: [
-      { values: pts.map((p) => p.load1), colour: '#38bdf8', fill: true },
-      { values: pts.map((p) => p.load5), colour: '#f59e0b' }] }) +
-    legend([['#38bdf8', 'load 1 min (peak)'], ['#f59e0b', 'load 5 min'], ['#475569', 'CPUs']]), true);
-
-  const mt = last.mem_total || Math.max(0, ...pts.map((p) => p.mem_total || 0));
-  html += card('Memory', last.mem_used != null ? `${gib(last.mem_used)} <span class="text-xs font-normal text-slate-500">/ ${gib(mt)} GiB</span>` : '–',
-    lineChart({ xs, h: 80, ymax: mt, series: [
-      { values: pts.map((p) => p.mem_used), colour: '#34d399', fill: true },
-      { values: pts.map((p) => p.swap_used), colour: '#fb7185' }] }) +
-    legend([['#34d399', 'used (peak)'], ['#fb7185', `swap ${last.swap_used != null ? gib(last.swap_used) : '–'} / ${last.swap_total ? gib(last.swap_total) : '–'} GiB`]]), true);
-
+  // The load and the memory over time are on the resource page (#49); here, the resources as they are now.
+  const c = state.charts;
+  let html = `<div class="text-xs font-semibold text-slate-400">${esc(state.host)}</div>`;
   html += resourcesCard();
 
   const t = c.tokens, models = Object.keys(t.models);
@@ -183,7 +166,7 @@ const resColour = (n) => RES_COLOUR[n] || '#94a3b8';
 const resOpen = (n) => `resource/${n}` === paneKey();
 // A resource's one line: what is held of it against its capacity.
 function resLine(r) {
-  if (r.kind === 'host') return `${fmtNum(r.declared)}/${fmtNum(r.capacity)} ${r.unit}` + (r.use != null ? ` <span class="text-slate-500">· ${r.name === 'cores' ? 'load ' + r.use.toFixed(2) : fmtNum(r.use) + ' used'}</span>` : '');
+  if (r.kind === 'host') return `${fmtNum(r.declared)}/${fmtNum(r.capacity)} ${r.unit}` + (r.use != null ? ` <span class="text-slate-500">· ${r.name === 'cores' ? 'load ' + r.use.toFixed(2) : fmtNum(r.use) + ' used'}</span>` : '');   // load: the 5-minute average
   if (r.kind === 'claude') return ['five_hour', 'seven_day'].map((w) => `${w === 'five_hour' ? '5h' : '7d'} ${pctOf(r[w])}`).join(' · ');
   return `${r.holders.length}/${r.capacity ?? '?'}`;
 }
@@ -196,33 +179,43 @@ function claudeTitle(r) {
     return `${w === 'five_hour' ? '5 hours' : '7 days'}: ${pctOf(x)}${x.resets_at ? ', resets ' + at(x.resets_at) : ''}${x.as_of ? ' (as of ' + at(x.as_of) + ')' : ''}`; }).join('\n') + '\nFrom ' + src + '.';
 }
 // The resources of the left column: one line each, and for each queue a box per slot; a click opens the resource.
+// A resource over its threshold: a "!" in a yellow badge, red at or past 100 %, its tooltip what is over and by how
+// much. A warning only shows; it starts and stops nothing.
+function badge(w) {
+  if (!w) return '';
+  const red = w.level === 'over';
+  return `<span title="${esc(w.text)}" aria-label="${esc(w.text)}" role="img" class="ml-1 inline-flex h-3.5 w-3.5 shrink-0 cursor-help items-center justify-center rounded-full align-middle text-[10px] font-bold leading-none ${red ? 'bg-red-500 text-white' : 'bg-yellow-400 text-slate-950'}">!</span>`;
+}
+// The resources of the left column: memory, cores and Claude a line each, then each queue's slots as boxes in two
+// columns; a click opens the resource, or the job of a box.
 function resourcesCard() {
   const rows = (state.resources || []).map((r) => {
     const head = `<div data-resource="${esc(r.name)}" title="${esc(r.kind === 'claude' ? claudeTitle(r) : r.title)}" class="flex cursor-pointer items-baseline justify-between gap-2 rounded px-1 text-[11px] hover:bg-slate-800${resOpen(r.name) ? ' bg-slate-800 ring-1 ring-slate-600' : ''}">
-      <span class="text-slate-400"><span style="color:${resColour(r.name)}">●</span> ${esc(r.kind === 'slots' ? r.name : r.title)}</span><span class="tabular-nums text-slate-300">${resLine(r)}</span></div>`;
-    return r.kind === 'slots' ? `<div>${head}<div class="mt-0.5 flex gap-1.5">${slotBoxes(r)}</div></div>` : head;
+      <span class="text-slate-400"><span style="color:${resColour(r.name)}">●</span> ${esc(r.kind === 'slots' ? r.name : r.title)}${badge(r.warning)}</span><span class="tabular-nums text-slate-300">${resLine(r)}</span></div>`;
+    return r.kind === 'slots' ? `<div>${head}<div class="mt-0.5 grid grid-cols-2 gap-1.5">${slotBoxes(r)}</div></div>` : head;
   });
   return `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3">
     <a href="#resources" title="The resource page" class="text-xs uppercase tracking-wider text-slate-500 hover:text-slate-300 hover:underline">Resources</a>
     <div class="mt-2 space-y-1.5">${rows.join('')}</div></div>`;
 }
-// A queue's slots, one box per slot (tsp -S): a running job holds one, with its icons, id and label, and the box fills
+// A queue's slots, one box per slot (tsp -S), two to a row: a running job holds one, with its icons, id and label, and the box fills
 // from the left as the job goes on, against its median; past its median it is full and orange. An empty box is free.
 function slotBoxes(r) {
   const q = r.name, jobs = state.running.filter((j) => j.queue === q), n = Math.max(r.capacity ?? 0, jobs.length);
   const boxes = Array.from({ length: n }, (_, i) => {
     const j = jobs[i];
-    if (!j) return `<div class="flex h-9 min-w-0 flex-1 items-center justify-center rounded border border-dashed border-slate-700 text-[11px] text-slate-600">free</div>`;
+    if (!j) return `<div class="flex h-9 min-w-0 items-center justify-center rounded border border-dashed border-slate-700 text-[11px] text-slate-600">free</div>`;
     const key = `${j.queue}/${j.id}`, text = `${ID[q]}${j.id} ${j.label}`, b = j.box || {};
-    return `<div data-job="${esc(key)}" data-box="${j.start ?? ''}" data-median="${b.median ?? ''}" data-colour="${QUEUE[q]}" data-text="${esc(text)}" title="${esc(text)}" class="flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-1.5 hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${QUEUE[q]};background:${boxFill(QUEUE[q], b.fill, b.over)}">${icons(j)}<span class="min-w-0 truncate">${esc(text)}</span></div>`;
+    return `<div data-job="${esc(key)}" data-box="${j.start ?? ''}" data-median="${b.median ?? ''}" data-colour="${QUEUE[q]}" data-text="${esc(text)}" title="${esc(text)}" class="flex h-9 min-w-0 cursor-pointer items-center gap-1.5 hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${QUEUE[q]};background:${boxFill(QUEUE[q], b.fill, b.over)}">${icons(j)}<span class="min-w-0 truncate" style="text-shadow:0 0 3px #020617,0 0 1px #020617">${esc(text)}</span></div>`;
   });
-  return boxes.join('') || '<span class="text-[11px] text-slate-600">no slot</span>';
+  return boxes.join('') || '<span class="col-span-2 text-[11px] text-slate-600">no slot</span>';
 }
-// The fill of a box: the queue's colour up to how far the job is, the box's own faint colour after; orange when over.
+// The fill of a box: the queue's colour, strong (about 56 %), up to how far the job is, and faint (8 %) after, so that
+// it is seen at a glance how far the job is; orange when over. The text has a shadow to read over both.
 function boxFill(colour, f, over) {
   if (f == null) return colour + '26';
   const p = (Math.min(1, f) * 100).toFixed(1);
-  return over ? '#f9731680' : `linear-gradient(to right, ${colour}66 ${p}%, ${colour}1a ${p}%)`;
+  return over ? '#f97316a6' : `linear-gradient(to right, ${colour}8f ${p}%, ${colour}14 ${p}%)`;
 }
 // As resources.py's fill: the time run against the median, at most 1, and past it over.
 function fillOf(start, median, t) {
@@ -477,8 +470,9 @@ function useChart(r) {
   const sm = (range === 24 ? state.charts.samples : ranged) || state.charts.samples, pts = sm.points, xs = pts.map((p) => p.t);
   const c = resColour(r.name);
   let series, ymax, ref, keys;
-  if (r.name === 'memory') { series = [{ values: pts.map((p) => p.mem_used != null ? p.mem_used / 2 ** 30 : null), colour: c, fill: true }]; ymax = r.capacity; ref = r.capacity - r.reserve; keys = [[c, 'used, GiB (peak)'], ['#475569', 'less the reserve']]; }
-  else if (r.name === 'cores') { series = [{ values: pts.map((p) => p.load1), colour: c, fill: true }]; ref = r.capacity; keys = [[c, 'load 1 min (peak)'], ['#475569', 'cores']]; }
+  const gb = (v) => v != null ? v / 2 ** 30 : null;
+  if (r.name === 'memory') { series = [{ values: pts.map((p) => gb(p.mem_used)), colour: c, fill: true }, { values: pts.map((p) => gb(p.swap_used)), colour: '#fb7185' }]; ymax = r.capacity; ref = r.capacity; keys = [[c, 'used, GiB (peak)'], ['#fb7185', 'swap, GiB (peak)'], ['#475569', 'total']]; }
+  else if (r.name === 'cores') { series = [{ values: pts.map((p) => p.load5), colour: c, fill: true }, { values: pts.map((p) => p.load1), colour: '#94a3b8', thin: true }]; ref = r.capacity; keys = [[c, 'load, 5-minute average (peak)'], ['#94a3b8', 'load, 1 minute (thin)'], ['#475569', 'cores']]; }
   else if (r.kind === 'claude') { series = [{ values: pts.map((p) => p.claude5 ?? null), colour: c, fill: true }, { values: pts.map((p) => p.claude7 ?? null), colour: '#a78bfa' }]; ymax = 100; keys = [[c, '5 hours, %'], ['#a78bfa', '7 days, %']]; }
   else if (r.kind === 'slots') { series = [{ values: pts.map((p) => (p.slots || {})[r.name] ?? null), colour: c, fill: true }]; ref = r.capacity; keys = [[c, 'slots in use (peak)'], ['#475569', 'slots']]; }
   else { series = [{ values: pts.map((p) => (p.uses || {})[r.name] ?? null), colour: c, fill: true }]; ymax = 1; keys = [[c, 'jobs holding it (peak)']]; }
@@ -490,7 +484,7 @@ function resourceBody(r) {
   if (r.kind === 'host') {
     facts = [['Capacity', `${fmtNum(r.capacity)} ${unitOf(r, r.capacity)}`], ['Kept back', `${fmtNum(r.reserve)} ${unitOf(r, r.reserve)}, for the host itself`],
       ['Declared', `${fmtNum(r.declared)} ${unitOf(r, r.declared)}: the reserve and the needs of the jobs that run`],
-      ['Now', r.use != null ? (r.name === 'cores' ? `load ${r.use.toFixed(2)}` : `${fmtNum(r.use)} GiB used`) : '']];
+      ['Now', r.use != null ? (r.name === 'cores' ? `load ${r.use.toFixed(2)}, the 5-minute average` : `${fmtNum(r.use)} GiB used`) : '']];
   } else if (r.kind === 'claude') {
     const w = (k, l) => { const x = r[k] || {};
       return [l, `${pctOf(x)}${x.resets_at ? ` <span class="text-slate-500">resets ${esc(at(x.resets_at))}</span>` : ''}${x.as_of ? ` <span class="text-slate-500">as of ${esc(at(x.as_of))}</span>` : ''}`]; };
@@ -503,6 +497,7 @@ function resourceBody(r) {
     facts = [['Slots', `${r.capacity ?? '?'} <span class="text-slate-500">${r.by_hand ? 'set by hand' : 'what fits'}${r.fits != null && r.fits !== r.capacity ? `; ${r.fits} on the watcher's next pass` : ''}</span>`],
       ['A job needs', `${r.need.memory_gb} GiB, ${r.need.cores} core${r.need.cores === 1 ? '' : 's'}`]];
   } else facts = [['Capacity', '1 job at a time']];
+  if (r.warning) facts.unshift(['Warning', `${badge(r.warning)} <span class="whitespace-pre-line ${r.warning.level === 'over' ? 'text-red-300' : 'text-yellow-200'}">${esc(r.warning.text)}</span>`]);
   const needCol = (h) => h.need != null ? `<span class="whitespace-nowrap tabular-nums text-slate-400">${h.need} ${unitOf(r, h.need)}</span>` : '';
   return dl(facts) +
     h3(`Held by (${r.holders.length})`) + table(['Kind', 'Activity', 'Needs', ''], r.holders.map((h) => holderRow(h, needCol(h))), 'Nothing holds it.') +
@@ -513,7 +508,7 @@ function renderResourcePane() {
   const r = state && res(resourceKey);
   if (!state) return;
   if (!r) { $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">No such resource.</p>'; return; }
-  $('pane').innerHTML = closeBar(`<span class="text-base font-semibold text-slate-100"><span style="color:${resColour(r.name)}">●</span> ${esc(r.title)}</span> <span class="tabular-nums text-slate-300">${resLine(r)}</span>`) + resourceBody(r);
+  $('pane').innerHTML = closeBar(`<span class="text-base font-semibold text-slate-100"><span style="color:${resColour(r.name)}">●</span> ${esc(r.title)}${badge(r.warning)}</span> <span class="tabular-nums text-slate-300">${resLine(r)}</span>`) + resourceBody(r);
 }
 // The resource page: every resource, each a card; its title opens it in the pane.
 function renderResources() {
@@ -521,7 +516,7 @@ function renderResources() {
   $('view-resources').innerHTML = `<div class="mb-3 flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Resources</h2>
     <a href="#settings" data-view="settings" class="text-xs text-sky-400 hover:underline">Settings</a></div>
     <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">${(state.resources || []).map((r) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3">
-      <div data-resource="${esc(r.name)}" class="mb-2 flex cursor-pointer items-baseline justify-between gap-2 hover:brightness-125"><span class="text-sm font-semibold text-slate-100"><span style="color:${resColour(r.name)}">●</span> ${esc(r.title)}</span><span class="text-xs tabular-nums text-slate-300">${resLine(r)}</span></div>
+      <div data-resource="${esc(r.name)}" class="mb-2 flex cursor-pointer items-baseline justify-between gap-2 hover:brightness-125"><span class="text-sm font-semibold text-slate-100"><span style="color:${resColour(r.name)}">●</span> ${esc(r.title)}${badge(r.warning)}</span><span class="text-xs tabular-nums text-slate-300">${resLine(r)}</span></div>
       ${resourceBody(r)}</div>`).join('')}</div>`;
   tick();
 }
@@ -541,8 +536,12 @@ const SETTING_GROUPS = [
   ['Kept back', 'What the host keeps for itself.', ['reserve_memory_gb', 'reserve_cores']],
   ['Slots', 'A count set by hand holds over what fits; empty, the slots are what fits.', ['builds_slots', 'sessions_slots', 'plans_slots']],
   ['Claude\'s budget', 'Tokens a window, used only while no session has given the plan\'s own usage; empty, none.', ['claude_budget_5h', 'claude_budget_7d']],
+  ['Warnings', 'A resource over its threshold gets a yellow "!" (red past 100 %). A warning only shows; it starts and stops nothing.',
+    ['warn_load_pct', 'warn_memory_pct', 'warn_swap_gb', 'warn_claude_pct', 'warn_wait_min']],
 ];
-const SETTING_LABEL = (k) => k.replace(/_gb$/, ' (GiB)').replace(/_5h$/, ', 5 hours').replace(/_7d$/, ', 7 days').replace(/_/g, ' ');
+const WARN_LABEL = { warn_load_pct: 'the 5-minute load, % of the cores', warn_memory_pct: 'memory used, %', warn_swap_gb: 'swap in use (GiB)',
+  warn_claude_pct: 'Claude, 5 hours or 7 days, %', warn_wait_min: 'a job waiting for a slot (minutes)' };
+const SETTING_LABEL = (k) => WARN_LABEL[k] || k.replace(/_gb$/, ' (GiB)').replace(/_5h$/, ', 5 hours').replace(/_7d$/, ', 7 days').replace(/_/g, ' ');
 function renderSettings() {
   if (view !== 'settings') return;
   const d = settingsData;

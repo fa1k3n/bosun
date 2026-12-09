@@ -1,6 +1,7 @@
 """What the page is sent of the resources, on the samples at a fixed now, and the settings' change with its token."""
 import json
 import os
+import re
 import unittest
 from unittest import mock
 
@@ -114,6 +115,109 @@ class Settings(unittest.TestCase):
                          (400, {'error': 'builds_memory_gb: a whole number'}))
         self.assertEqual(server.change_settings('Bearer s3cret', '[1]')[0], 400)
         self.assertFalse(os.path.exists(self.files[0]))
+
+
+class Last:
+    """The samples with a last sample of a loaded host: load5 over 90 % of its 8 cores, memory 93 % of 31 GiB, 2 GiB swap."""
+    LAST = {'t': NOW - 10, 'load1': 3.0, 'load5': 7.6, 'mem_used': 29 * 2 ** 30, 'mem_total': 31 * 2 ** 30,
+            'swap_used': 2 * 2 ** 30, 'swap_total': 8 * 2 ** 30}
+
+    def series(self, hours):
+        return {'hours': hours, 'step': 30, 'points': [self.LAST], 'last': self.LAST}
+
+
+class Warnings(unittest.TestCase):
+    def tearDown(self):
+        p = os.path.join(CONFIG, 'resources')
+        if os.path.exists(p):
+            os.remove(p)
+
+    def collect(self, config=None):
+        if config:
+            with open(os.path.join(CONFIG, 'resources'), 'w') as f:
+                f.write(config)
+        back = on_samples()
+        try:
+            server.SAMPLES = Last()
+            with mock.patch('time.time', return_value=NOW):
+                s = server.collect()
+        finally:
+            back()
+        return {r['name']: r.get('warning') for r in s['resources']}
+
+    def test_each_resource_under_over_and_past_100(self):
+        w = self.collect()
+        self.assertEqual(w['cores']['level'], 'warn')     # 95 % of the cores, by the 5-minute load
+        self.assertEqual(w['memory']['level'], 'warn')    # 94 %, and swap over 1 GiB
+        self.assertIn('Swap', w['memory']['text'])
+        self.assertIsNone(w['claude'])                    # 35 % and 46 %
+        self.assertIsNone(w['sessions'])                  # s51 has waited 30 minutes: not over
+        self.assertIsNone(w['builds'])
+        w = self.collect('warn_claude_pct=40\nwarn_wait_min=20\nwarn_load_pct=99\nwarn_memory_pct=95\nwarn_swap_gb=4\n')
+        self.assertEqual(w['claude']['level'], 'warn')
+        self.assertIn('7 days', w['claude']['text'])
+        self.assertEqual(w['sessions']['level'], 'warn')
+        self.assertIn('issue-13', w['sessions']['text'])
+        self.assertIsNone(w['cores'])
+        self.assertIsNone(w['memory'])
+
+    def test_the_load_of_the_resource_is_the_5_minute_average(self):
+        back = on_samples()
+        try:
+            server.SAMPLES = Last()
+            with mock.patch('time.time', return_value=NOW):
+                r = {x['name']: x for x in server.collect()['resources']}
+        finally:
+            back()
+        self.assertEqual(r['cores']['use'], 7.6)
+
+
+class Page(unittest.TestCase):
+    """The page's code: the load chart left the main page for the resource page, drawn from load5."""
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(os.path.dirname(server.__file__), 'app.js'), encoding='utf-8') as f:
+            cls.js = f.read()
+
+    def chart_of(self, name):
+        m = re.search(r"r\.name === '%s'\) \{(.*?)\}\s*\n\s*else" % name, self.js, re.S)
+        self.assertIsNotNone(m, name)
+        return m.group(1)
+
+    def test_the_main_page_has_no_load_or_memory_chart(self):
+        charts = re.search(r'function renderCharts\(\) \{(.*?)\n\}', self.js, re.S).group(1)
+        self.assertNotIn("card('Load'", charts)
+        self.assertNotIn("card('Memory'", charts)
+        self.assertNotIn('load1', charts)
+        self.assertIn('resourcesCard()', charts)
+
+    def test_the_cores_chart_is_the_5_minute_load_and_the_1_minute_thin(self):
+        c = self.chart_of('cores')
+        first = re.search(r'series = \[\{(.*?)\}', c, re.S).group(1)
+        self.assertIn('p.load5', first)
+        self.assertIn('fill: true', first)
+        self.assertRegex(c, r'p\.load1\)[^}]*thin: true')
+
+    def test_the_memory_chart_is_used_and_swap_against_the_total(self):
+        c = self.chart_of('memory')
+        self.assertIn('p.mem_used', c)
+        self.assertIn('p.swap_used', c)
+        self.assertIn('ymax = r.capacity', c)
+
+    def test_the_slots_are_boxes_in_two_columns_and_the_badge_is_on_the_queues_line(self):
+        card = re.search(r'function resourcesCard\(\) \{(.*?)\n\}', self.js, re.S).group(1)
+        self.assertIn('grid grid-cols-2 gap-1.5', card)
+        self.assertIn('badge(r.warning)', card)
+        boxes = re.search(r'function slotBoxes\(r\) \{(.*?)\n\}', self.js, re.S).group(1)
+        self.assertNotIn('badge', boxes)
+        self.assertNotIn('flex-1', boxes)
+
+    def test_a_box_fills_strong_against_faint(self):
+        fill = re.search(r'function boxFill\(colour, f, over\) \{(.*?)\n\}', self.js, re.S).group(1)
+        strong, faint = re.search(r'\$\{colour\}([0-9a-f]{2}) \$\{p\}%, \$\{colour\}([0-9a-f]{2})', fill).groups()
+        self.assertGreaterEqual(int(strong, 16) / 255, 0.55)   # the part done, about 56 %
+        self.assertLessEqual(int(faint, 16) / 255, 0.1)        # the rest, about 8 %
+        self.assertIn('#f97316', fill)                          # orange past its median
 
 
 if __name__ == '__main__':

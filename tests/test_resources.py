@@ -1,0 +1,152 @@
+"""The resources: the settings file's reading and writing, the slots that fit the host, the settings' token, Claude's
+usage from the status line, and how full a job's box is. Hand-written samples, at a fixed now."""
+import json
+import os
+import tempfile
+import unittest
+
+from helpers import NOW
+import resources as res
+
+GIB = 2 ** 30
+# What Claude Code 2.1.340 gives a status line command, cut down to the keys it had: rate_limits is the plan's own usage.
+STATUS = {
+    'session_id': 'a1b2c3d4-0000-4000-8000-00000000000a', 'transcript_path': '/home/user/.claude/projects/x/a.jsonl',
+    'cwd': '/home/user', 'model': {'id': 'claude-opus-5-5', 'display_name': 'Opus'}, 'version': '2.1.340',
+    'cost': {'total_cost_usd': 1.5}, 'workspace': {'current_dir': '/home/user'},
+    'rate_limits': {'five_hour': {'used_percentage': 35, 'resets_at': NOW + 1200},
+                    'seven_day': {'used_percentage': 46, 'resets_at': NOW + 360000}},
+}
+
+
+class Settings(unittest.TestCase):
+    def test_the_defaults_when_the_file_is_missing(self):
+        c = res.parse('')
+        self.assertEqual((c['builds_memory_gb'], c['builds_cores'], c['sessions_memory_gb'], c['sessions_cores']),
+                         (6, 4, 2, 1))
+        self.assertEqual((c['plans_memory_gb'], c['plans_cores'], c['reserve_memory_gb'], c['reserve_cores']),
+                         (2, 1, 4, 1))
+        self.assertEqual((c['builds_slots'], c['claude_budget_5h'], c['claude_budget_7d']), (None, None, None))
+
+    def test_a_file_overrides_and_bad_lines_are_left_out(self):
+        c = res.parse('# a comment\nbuilds_memory_gb = 8\nsessions_slots=3\nbuilds_cores=lots\nnothing=1\n'
+                      'plans_slots=\nclaude_budget_5h=2000000\n=4\nreserve_cores=-1\n')
+        self.assertEqual((c['builds_memory_gb'], c['sessions_slots'], c['claude_budget_5h']), (8, 3, 2000000))
+        self.assertEqual((c['builds_cores'], c['plans_slots'], c['reserve_cores']), (4, None, 1))
+        self.assertNotIn('nothing', c)
+
+    def test_written_and_read_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'wbq', 'resources')
+            c = res.parse('')
+            c.update(builds_memory_gb=5, sessions_slots=3)
+            res.write(path, c)
+            with open(path) as f:
+                text = f.read()
+            self.assertEqual(res.parse(text), c)
+            self.assertIn('builds_memory_gb=5\n', text)
+            self.assertIn('builds_slots=\n', text)
+            self.assertEqual(os.listdir(os.path.dirname(path)), ['resources'])   # nothing else is left there
+
+    def test_a_change_is_checked(self):
+        c = res.parse('')
+        new, err = res.change(c, {'builds_memory_gb': '7', 'sessions_slots': '', 'claude_budget_7d': 9000000})
+        self.assertEqual(err, None)
+        self.assertEqual((new['builds_memory_gb'], new['sessions_slots'], new['claude_budget_7d']), (7, None, 9000000))
+        for bad in ({'builds_memory_gb': '0'}, {'builds_cores': 'x'}, {'unknown': 1}, {'sessions_slots': '-1'},
+                    {'builds_memory_gb': ''}, {'plans_slots': 99}):
+            self.assertIsNotNone(res.change(c, bad)[1], bad)
+
+
+class Slots(unittest.TestCase):
+    def test_what_fits_the_build_server(self):
+        # 31 GiB and 8 cores, 4 GiB and a core kept back: one of each, then a session; a second build needs 4 cores more
+        self.assertEqual(res.fits(res.parse(''), 31 * GIB, 8), {'builds': 1, 'sessions': 2, 'plans': 1})
+
+    def test_memory_can_be_the_limit(self):
+        c = res.parse('builds_cores=1\nreserve_cores=0\nreserve_memory_gb=2\n')
+        # 16 - 2 = 14 GiB: b6 s2 p2 = 10, then b would be 16, s 12, p 14
+        self.assertEqual(res.fits(c, 16 * GIB, 64), {'builds': 1, 'sessions': 2, 'plans': 2})
+
+    def test_more_room_more_slots(self):
+        self.assertEqual(res.fits(res.parse(''), 64 * GIB, 32), {'builds': 5, 'sessions': 6, 'plans': 5})
+
+    def test_a_queue_always_keeps_one(self):
+        self.assertEqual(res.fits(res.parse(''), 4 * GIB, 2), {'builds': 1, 'sessions': 1, 'plans': 1})
+
+    def test_a_slot_count_set_by_hand_holds(self):
+        c = res.parse('builds_slots=2\n')
+        # two builds take 12 GiB and 8 cores, more than the 7 cores: the rest still get one each
+        self.assertEqual(res.fits(c, 31 * GIB, 8), {'builds': 2, 'sessions': 1, 'plans': 1})
+        c = res.parse('sessions_slots=1\nplans_slots=1\n')
+        self.assertEqual(res.fits(c, 31 * GIB, 8), {'builds': 1, 'sessions': 1, 'plans': 1})
+        self.assertEqual(res.fits(c, 64 * GIB, 32), {'builds': 7, 'sessions': 1, 'plans': 1})
+
+
+class Token(unittest.TestCase):
+    def test_the_token_of_web_env(self):
+        self.assertEqual(res.read_token('WBQ_WEB_BIND=0.0.0.0\n# WBQ_WEB_TOKEN=old\nWBQ_WEB_TOKEN="s3cret"\n'), 's3cret')
+        self.assertEqual(res.read_token("WBQ_WEB_TOKEN='a b'\n"), 'a b')
+        self.assertEqual(res.read_token('WBQ_WEB_BIND=0.0.0.0\n'), None)
+        self.assertEqual(res.read_token('WBQ_WEB_TOKEN=\n'), None)
+
+    def test_only_the_same_token_passes(self):
+        self.assertTrue(res.token_ok('s3cret', 's3cret'))
+        for given in ('s3cre', 's3cret ', '', None, 'S3CRET'):
+            self.assertFalse(res.token_ok(given, 's3cret'), given)
+        # without a token set, nothing passes: the settings are read-only
+        for expected in (None, ''):
+            self.assertFalse(res.token_ok('', expected))
+            self.assertFalse(res.token_ok('anything', expected))
+
+
+class Claude(unittest.TestCase):
+    def test_only_the_plans_usage_is_taken_from_the_status_line(self):
+        got = res.from_status(json.dumps(STATUS), NOW)
+        self.assertEqual(got, {'t': NOW, 'five_hour': {'used_percentage': 35, 'resets_at': NOW + 1200},
+                               'seven_day': {'used_percentage': 46, 'resets_at': NOW + 360000}})
+        self.assertNotIn('a1b2c3d4', json.dumps(got))
+
+    def test_a_status_line_without_it(self):
+        self.assertIsNone(res.from_status(json.dumps({**STATUS, 'rate_limits': None}), NOW))
+        self.assertIsNone(res.from_status('{"cwd": "/"}', NOW))
+        self.assertIsNone(res.from_status('not json', NOW))
+        half = res.from_status(json.dumps({'rate_limits': {'five_hour': {'used_percentage': 12.5, 'resets_at': 5}}}), NOW)
+        self.assertEqual(half, {'t': NOW, 'five_hour': {'used_percentage': 12.5, 'resets_at': 5}})
+
+    def test_the_line_it_prints(self):
+        self.assertEqual(res.status_line(res.from_status(json.dumps(STATUS), NOW)), 'Claude 5h 35% · 7d 46%')
+        self.assertEqual(res.status_line(None), '')
+
+    def test_the_windows_as_the_page_shows_them(self):
+        kept = res.from_status(json.dumps(STATUS), NOW - 600)
+        w = res.limits(kept, NOW)
+        self.assertEqual(w['five_hour'], {'used': 35, 'resets_at': NOW + 1200, 'as_of': NOW - 600, 'reset': False})
+        # once a window has reset, what was used before is no longer known
+        w = res.limits(kept, NOW + 1300)
+        self.assertEqual(w['five_hour'], {'used': None, 'resets_at': NOW + 1200, 'as_of': NOW - 600, 'reset': True})
+        self.assertEqual(w['seven_day']['used'], 46)
+        self.assertIsNone(res.limits(None, NOW))
+
+    def test_the_budget_is_the_fallback(self):
+        self.assertEqual(res.budget_share(500, 2000), 25.0)
+        self.assertIsNone(res.budget_share(500, None))
+
+
+class Fill(unittest.TestCase):
+    def test_a_box_fills_with_its_job(self):
+        self.assertEqual(res.fill(NOW - 1800, 3600, NOW), (0.5, False))
+        self.assertEqual(res.fill(NOW, 3600, NOW), (0.0, False))
+        self.assertEqual(res.fill(NOW - 3600, 3600, NOW), (1.0, False))
+
+    def test_past_its_median_it_is_full_and_over(self):
+        self.assertEqual(res.fill(NOW - 5400, 3600, NOW), (1.0, True))
+
+    def test_no_median_no_fill(self):
+        self.assertEqual(res.fill(NOW - 60, None, NOW), (None, False))
+        self.assertEqual(res.fill(None, 3600, NOW), (None, False))
+        self.assertEqual(res.fill(NOW + 60, 3600, NOW), (0.0, False))   # a clock a little ahead
+
+
+if __name__ == '__main__':
+    unittest.main()

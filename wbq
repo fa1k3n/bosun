@@ -1,8 +1,10 @@
 #!/bin/sh
 # wbq: the queues of the build server. Three task-spooler queues:
-#   builds   (2 slots): cargo, the containers, rpm.sh
-#   sessions (2 slots): Claude sessions, each in a tmux window of the session "watchbill"
-#   plans    (1 slot):  planner rounds of wb (wb start planner), each in a window plan-<issue>
+#   builds:   cargo, the containers, rpm.sh
+#   sessions: Claude sessions, each in a tmux window of the session "watchbill"
+#   plans:    planner rounds of wb (wb start planner), each in a window plan-<issue>
+# Each queue's slots are what fits the host, from what each kind of job needs (~/.config/wbq/resources), or a count
+# set there by hand; the watcher sets them on each pass.
 #
 # wbq [show] [builds|sessions|plans] [running|queued|done] [<word>]
 #                                     one line a job: queue, id, state, label, time, and for a session its ETA:
@@ -19,7 +21,10 @@
 #                                     a waiting job to the front of its queue, or just before or after another;
 #                                     the jobs between keep their order
 # wbq build <label> <command...>      queue a heavy build; prints its id. A build queued from inside a
-#                                     session is labelled <session>/<label>, so `wbq <session>` shows both
+#                                     session is labelled <session>/<label>, so `wbq <session>` shows both.
+#                                     A build's declared memory (builds_memory_gb) is its cap: it runs in a
+#                                     systemd-run --user scope with MemoryMax, and no swap, unless its command
+#                                     has a cap of its own (MemoryMax= or --memory)
 # wbq buildwait <label> <command...>  queue a heavy build and wait for it (for briefs); its exit status
 # wbq session <name> <brief>          queue a session: a window <name>, claude reading <brief>
 # wbq enqueue <issue>                 queue a session that takes the issue from where it stands to ready,
@@ -37,9 +42,11 @@
 #                                     session, mark a stuck one stalled, close a planner's window after its round's [end]
 #                                     and comment [planned], list a merged piece's leftovers (it removes nothing; it never
 #                                     runs wb accept); -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
-# wbq web                             the dashboard: a live, read-only page of the queues, the load and memory, the tokens
-#                                     and each job's detail, on http://127.0.0.1:8642/ (WBQ_WEB_PORT); in the foreground.
-#                                     The service wbq-web.service runs it; reach it through a forwarded port
+# wbq statusline                      a status line command for Claude Code: it keeps the plan's usage that Claude Code gives
+#                                     it (the 5-hour and 7-day windows), for the dashboard; the sessions wbq starts use it
+# wbq web                             the dashboard: a live page of the queues, the load and memory, the tokens,
+#                                     each job's detail, the resources and their settings, on http://127.0.0.1:8642/
+#                                     (WBQ_WEB_PORT); in the foreground. The service wbq-web.service runs it
 #
 # Settings, from the environment: WBQ_REPO (owner/name on GitHub), WBQ_BOT (the agents' account),
 # WBQ_CHECKOUT (where a session starts), WBQ_STALL (minutes unchanged before stalled, 30),
@@ -173,6 +180,20 @@ eta() {
   } | python3 "$WEB/eta.py" "$SIZES"
 }
 
+# The memory a build's command is capped at, in GiB, where it is to be wrapped: not where its command has a cap of its
+# own (a systemd-run scope with MemoryMax=, or a container's --memory), and not where there is no user systemd to run
+# a scope in.
+cap_of() {
+  case " $* " in *MemoryMax=*|*" --memory="*|*" --memory "*) return 1 ;; esac
+  systemd-run --user --scope -q true 2>/dev/null || return 1
+  python3 "$WEB/resources.py" get builds_memory_gb
+}
+build() { # $1 label, then the command
+  l=$1; shift
+  if m=$(cap_of "$@"); then set -- systemd-run --user --scope -q -p "MemoryMax=${m}G" -p MemorySwapMax=0 -- "$@"; fi
+  q "$B" -L "${WBQ_SESSION:+$WBQ_SESSION/}$l" "$@"
+}
+
 # wbq plan: the job and the plan of an issue where they are not there, then a planner round in the plans queue.
 # A job of an issue is the newest job ref, not taken out, whose job.yml says source: 'github <n>'.
 job_of() {
@@ -241,6 +262,14 @@ finished() { # $1 issue, $2 session start (epoch): its last step is on GitHub, o
   return 1
 }
 watch() {
+  # Each queue's slots are what fits the host, or a count set by hand in ~/.config/wbq/resources (web/resources.py has
+  # the rule); a change is made with tsp -S. A running job is never stopped: past a lowered count, it ends as it would.
+  python3 "$WEB/resources.py" slots | while read -r qu n; do
+    sock=$(sock_of "$qu"); cur=$(q "$sock" -S)
+    [ -n "$sock" ] && [ -n "$n" ] && [ "$cur" != "$n" ] || continue
+    log "$qu: $n slots (were $cur)"
+    [ "$dry" = 1 ] || q "$sock" -S "$n"
+  done
   # The issues' labels and assignees, for the ETA of wbq, which asks no network itself.
   gh issue list -R "$R" --state all --limit 1000 --json number,state,assignees,labels \
     -q ".[]|\"\(.number) \(.state) \(any(.assignees[]; .login == \"$BOT\")) \([.labels[].name]|join(\" \"))\"" > "$W/issues.new" &&
@@ -385,8 +414,8 @@ watch() {
 }
 
 case "${1:-show}" in
-  build) shift; l=$1; shift; q "$B" -L "${WBQ_SESSION:+$WBQ_SESSION/}$l" "$@" ;;
-  buildwait) shift; l=$1; shift; id=$(q "$B" -L "${WBQ_SESSION:+$WBQ_SESSION/}$l" "$@"); q "$B" -w "$id" ;;
+  build) shift; build "$@" ;;
+  buildwait) shift; id=$(build "$@") || exit 1; q "$B" -w "$id" ;;
   session) n=$2; brief=$3
     q "$S" -L "$n" "$0" run-session "$n" "$brief" ;;
   run-session) # the job of a session, run by tsp: its window is held by id, never by name
@@ -395,7 +424,9 @@ case "${1:-show}" in
       echo "wbq: a window $n is already open; close it first" >&2; exit 1
     fi
     w=$(tmux new-window -d -P -F '#{window_id}' -e "WBQ_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
-    tmux send-keys -t "$w" "claude --model opus" Enter; sleep 15
+    # Its status line keeps the plan's usage for the dashboard (wbq statusline), from settings of its own.
+    printf '{"statusLine":{"type":"command","command":"%s statusline"}}\n' "$0" > "$ROOT/claude-settings.json"
+    tmux send-keys -t "$w" "claude --model opus --settings $ROOT/claude-settings.json" Enter; sleep 15
     tmux send-keys -t "$w" -l "Read $brief and run it."; tmux send-keys -t "$w" Enter
     while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep 30; done ;;
   run-plan) # the job of a planner round, run by tsp: its window is held by id, never by name
@@ -440,6 +471,7 @@ case "${1:-show}" in
           *) echo "$usage" >&2; exit 2 ;; esac ;;
   watch) shift; dry=0; [ "${1:-}" = -n ] && dry=1; watch ;;
   web) exec python3 "$WEB/server.py" ;;
+  statusline) exec python3 "$WEB/resources.py" statusline "$ROOT/claude-limits.json" ;;
   show) [ $# -gt 0 ] && shift; show "$@" ;;
   -f) shift; while :; do out=$(show "$@"); clear; date '+%H:%M:%S'; printf '%s\n' "$out"; sleep 5; done ;;
   -v|builds|sessions|plans|running|queued|done) show "$@" ;;

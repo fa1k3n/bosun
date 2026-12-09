@@ -9,10 +9,12 @@ start what, and what passes, stays in `wb`; Bosun decides only when and where. I
 Its queues: three queues of
 [task-spooler](https://viric.name/soft/ts/), and a watcher of GitHub.
 
-- **builds** (2 slots): the heavy builds, cargo, containers, packaging.
-- **sessions** (2 slots): Claude sessions, each in a window of the tmux session `watchbill`.
-- **plans** (1 slot): planner rounds of `wb` (`wb start planner`), each in a window `plan-<issue>`, so a
+- **builds**: the heavy builds, cargo, containers, packaging.
+- **sessions**: Claude sessions, each in a window of the tmux session `watchbill`.
+- **plans**: planner rounds of `wb` (`wb start planner`), each in a window `plan-<issue>`, so a
   planner never takes a slot from a piece being built.
+
+Each queue's slots are what fits the host (see Resources below), or a count set by hand.
 
 **One host. wbq is a bridge until `wb` starts the roles; it never places work or holds a rule.**
 
@@ -41,6 +43,33 @@ an issue that has a planner queued or running already. It never accepts a plan: 
 
 The ETA of a session is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`WBQ_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log; a label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers, on a line `held`. The labels are those the watcher last read, so `wbq` asks no network. Builds and planner rounds have no ETA. The time a person takes to answer or merge is not in it; `wbq -v` gives the medians.
 The rule is kept in one place, `web/eta.py`, which `wbq` runs and the dashboard imports.
+
+## Resources
+
+A resource is what a job needs that is limited: the host's memory and cores, Claude's usage, each queue's slots, and
+Ollama, a GPU or a HIL rig where a runner's `uses:` names them (capacity 1). A person is not a resource.
+
+**What a job needs** is declared in `~/.config/wbq/resources`, `key=value` lines, with defaults when the file or a key is
+missing: a build 6 GiB and 4 cores (`builds_memory_gb`, `builds_cores`), a session 2 GiB and 1 core, a planner round 2 GiB
+and 1 core (`sessions_…`, `plans_…`); the host keeps back 4 GiB and 1 core (`reserve_memory_gb`, `reserve_cores`).
+
+**The slots** are what fits: each queue has one, then a slot more is given to each queue in turn (builds, sessions,
+plans) while every slot's need still fits in the host less its reserve, in memory and in cores. A queue is never left
+with none. `builds_slots`, `sessions_slots` or `plans_slots` sets a count by hand, which holds over what fits. The
+watcher works them out on each pass and sets a changed count with `tsp -S`; a running job is never stopped. With the
+defaults, the build server (31 GiB, 8 cores) has builds 1, sessions 2, plans 1: a second build would need 4 cores
+more. `python3 web/resources.py slots` says what fits here.
+
+**A build's cap.** `wbq build` runs a build under its declared memory, `systemd-run --user --scope -p MemoryMax=<n>G
+-p MemorySwapMax=0`, so a build that needs more fails alone, not the host. A build whose command has a cap of its own
+(`MemoryMax=` or a container's `--memory`) is not wrapped again, and where there is no user systemd it runs as it is.
+
+**Claude.** Claude Code gives a status line command the plan's own usage: `rate_limits.five_hour` and
+`rate_limits.seven_day`, each its `used_percentage` and `resets_at` (seen in Claude Code 2.1.340). `wbq statusline` is
+such a command: it keeps only those fields, in `/var/tmp/wbq/claude-limits.json`, and prints them. The sessions wbq
+starts use it (`claude --settings /var/tmp/wbq/claude-settings.json`); any other session can, with `"statusLine":
+{"type": "command", "command": "wbq statusline"}` in its settings. Until one has, the dashboard counts the tokens of
+the last 5 hours and 7 days from the transcripts against a budget (`claude_budget_5h`, `claude_budget_7d`).
 
 ## The watcher
 
@@ -77,7 +106,7 @@ Each act is a line in `/var/tmp/wbq/watch/watch.log`.
 
 ## The dashboard
 
-`wbq web` serves a live, read-only page of the build server on `http://127.0.0.1:8642/`; the service
+`wbq web` serves a live page of the build server on `http://127.0.0.1:8642/`; the service
 `wbq-web.service` runs it. By default it listens on the host's own address only, so nothing is open on the network.
 Open it through a forwarded port: VS Code's Remote SSH forwards it by itself (Ports view), or
 
@@ -100,12 +129,17 @@ sudo firewall-cmd --permanent --add-port=8642/tcp && sudo firewall-cmd --reload
 ```
 
 There is no login: whoever the firewall lets in sees the issues' titles, the token figures and the heads of the reports.
-The page changes nothing; a page that edits will need a login first.
+The page changes no job. Its settings of the resources change `~/.config/wbq/resources` and nothing else, and only with
+the token `WBQ_WEB_TOKEN` of `~/.config/wbq/web.env` (asked once, kept in the browser, compared in constant time);
+without a token set, the settings are shown and cannot be changed. The page speaks plain HTTP: on the LAN, the token
+crosses it in the clear.
 
 On the left, small charts with their current values: the load and the memory of the host (1 hour, 24 hours or 7 days),
-the slots in use (a row of boxes per queue, one box per slot: a running job fills one with its id and label, a click opens
-it, an empty box is free), tokens a day by model, pull requests merged a day, the median length of a session per label over
-time, the median length per label as bars (one per label of `WBQ_SIZES` and other, with the number of sessions), the
+the **resources** (memory and cores held by the needs the jobs declare, Claude's usage, and a row of boxes per queue,
+one box per slot: a running job holds one with its id and label, and its box fills from the left as it runs, against its
+median, full and orange past it, with its ETA in the tooltip; a click opens it, an empty box is free; a click on a
+resource opens it on the right, and again shuts it; the heading leads to the resource page), tokens a day by model,
+pull requests merged a day, the median length per label as bars (one per label of `WBQ_SIZES` and other, with the number of sessions), the
 session time by label as a pie (each label's share of all session time), and the time waiting for a person (from the
 comment `[session] waits for the owner`, as the watcher logs it, to the next start of that issue). The charts of length
 count the sessions of 5 minutes or more that the watcher's log saw start and finish.
@@ -131,9 +165,15 @@ the issue and pull request, the window, its builds, the watcher's lines on it, i
 head of its report; for a planner round, the rounds on the plan's ref. The page updates in place as the server pushes a
 new state (Server-Sent Events), within a few seconds of a change.
 
+**The resource page** (`#resources`) shows each resource with its capacity, what holds it now (a click opens the job),
+what waits for it, and its use over time (1 hour, 24 hours, 7 days). **The settings** (`#settings`) show the needs, the
+reserve, the slot counts (with what fits) and Claude's budget. A session's median is its label's, as the ETA's; a
+build's is that of the builds of its kind that ended well (its label's last part, numbers as `#`); a planner round's,
+that of the rounds that ended. A box with no median does not fill.
+
 It reads what `wbq` reads, and changes no job: task-spooler is asked only with `-l`, `-i` and `-S`. The ETA follows the
-same rule, from `web/eta.py`. It writes only its samples of load, memory and slots, every 30 seconds, to
-`/var/tmp/wbq/web/samples.jsonl`, keeping 7 days.
+same rule, from `web/eta.py`; the resources', from `web/resources.py`. It writes its samples of load, memory, slots and
+Claude's usage, every 30 seconds, to `/var/tmp/wbq/web/samples.jsonl`, keeping 7 days, and the settings' file.
 
 **Tokens.** The figures come from Claude Code's transcripts of the checkout (`~/.claude/projects/<the checkout's path>/`,
 each session's subagents included). Of each line, the dashboard reads only `timestamp`, `sessionId`, `message.model` and
@@ -166,6 +206,7 @@ python3 -m unittest discover -s tests
 
 Python's own `unittest`, on samples kept in `tests/samples/`, written by hand in the shape of the real files with every
 text made up: `tsp -l` and `tsp -i` of each state, the watcher's files, a plan's log, transcripts. They test the parsers,
-the tokens and the matching of a transcript to a job, the groups of the page, and the ETA at a fixed time; `wbq` itself
-runs in them against stand-ins of `tsp`, `tmux` and `date` that read the samples (`WBQ_ROOT` points it at a copy of the
+the tokens and the matching of a transcript to a job, the groups of the page, the ETA at a fixed time, and the resources
+(the settings file, the slots that fit, the token, Claude's usage from a status line, a box's fill); `wbq` itself
+runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`WBQ_ROOT` points it at a copy of the
 watcher's files). A pull request runs them, and ShellCheck, on Fedora (`.github/workflows/checks.yml`).

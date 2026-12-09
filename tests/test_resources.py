@@ -154,8 +154,10 @@ class Warnings(unittest.TestCase):
 
     def test_the_defaults(self):
         c = self.C
-        self.assertEqual((c['warn_load_pct'], c['warn_memory_pct'], c['warn_swap_gb'], c['warn_claude_pct'],
-                          c['warn_wait_min']), (90, 85, 1, 80, 30))
+        self.assertEqual((c['warn_load_pct'], c['warn_available_pct'], c['warn_swapin_per_s'], c['warn_claude_pct'],
+                          c['warn_wait_min']), (90, 15, 100, 80, 30))
+        self.assertNotIn('warn_memory_pct', c)
+        self.assertNotIn('warn_swap_gb', c)
 
     def test_cores_by_the_5_minute_load(self):
         self.assertIsNone(res.warn_cores(7.2, 8, self.C))          # 90 %: not over
@@ -166,22 +168,47 @@ class Warnings(unittest.TestCase):
         self.assertEqual(res.warn_cores(8.8, 8, self.C)['level'], 'over')   # 110 %
         self.assertIsNone(res.warn_cores(None, 8, self.C))
 
-    def test_memory_used(self):
-        self.assertIsNone(res.warn_memory(20 * GIB, 32 * GIB, 0, self.C))                 # 62.5 %
-        w = res.warn_memory(28 * GIB, 32 * GIB, 0, self.C)                               # 87.5 %
+    def test_memory_available(self):
+        self.assertIsNone(res.warn_memory(27 * GIB, 31 * GIB, [], self.C))                # 87 %: the build server
+        self.assertIsNone(res.warn_memory(5 * GIB, 32 * GIB, [], self.C))                 # 15.6 %: not under
+        w = res.warn_memory(4 * GIB, 32 * GIB, [], self.C)                                # 12.5 %
         self.assertEqual(w['level'], 'warn')
-        self.assertIn('88 %', w['text'])
-        self.assertEqual(res.warn_memory(32 * GIB, 32 * GIB, 0, self.C)['level'], 'over')   # full
-        self.assertIsNone(res.warn_memory(None, 32 * GIB, None, self.C))
+        self.assertIn('4.0 GiB', w['text'])
+        self.assertIn('15 %', w['text'])
+        self.assertEqual(res.warn_memory(GIB, 32 * GIB, [], self.C)['level'], 'over')     # 3 %: red under 5 %
+        self.assertEqual(res.warn_memory(0, 32 * GIB, [], self.C)['level'], 'over')
+        self.assertIsNone(res.warn_memory(None, 32 * GIB, [], self.C))
 
-    def test_swap_in_use(self):
-        self.assertIsNone(res.warn_memory(8 * GIB, 32 * GIB, GIB, self.C))               # 1 GiB: not over
-        w = res.warn_memory(8 * GIB, 32 * GIB, 3 * GIB, self.C)
+    def test_swap_in_use_is_no_warning(self):
+        # 2 GiB of idle pages in zram, nothing swapped back in: no warning, whatever the amount in swap.
+        self.assertIsNone(res.warn_memory(27 * GIB, 31 * GIB, [0.0, 0.0], self.C))
+
+    def test_the_swap_in_rate_from_two_samples(self):
+        a = {'t': NOW - 30, 'pswpin': 1000, 'pswpout': 50}
+        b = {'t': NOW, 'pswpin': 7000, 'pswpout': 50}
+        self.assertEqual(res.swapin_rate(a, b), 200.0)                       # 6000 pages in 30 s
+        self.assertIsNone(res.swapin_rate({'t': NOW - 30}, b))                # an old sample: no pswpin
+        self.assertIsNone(res.swapin_rate(b, b))                              # no time between them
+        self.assertIsNone(res.swapin_rate({'t': NOW - 30, 'pswpin': 9000}, b))   # the counter went back: a reboot
+        self.assertEqual(res.swapin_rates([{'t': NOW - 90}, {'t': NOW - 60, 'pswpin': 0}, {'t': NOW - 30, 'pswpin': 300},
+                                           {'t': NOW, 'pswpin': 300}]), [None, 10.0, 0.0])
+
+    def test_one_spike_does_not_warn(self):
+        self.assertIsNone(res.warn_memory(27 * GIB, 31 * GIB, [0.0, 5000.0], self.C))
+        self.assertIsNone(res.warn_memory(27 * GIB, 31 * GIB, [5000.0, 0.0], self.C))
+        self.assertIsNone(res.warn_memory(27 * GIB, 31 * GIB, [5000.0], self.C))       # one rate only
+        self.assertIsNone(res.warn_memory(27 * GIB, 31 * GIB, [None, 5000.0], self.C))  # the first after old samples
+        self.assertIsNone(res.warn_memory(27 * GIB, 31 * GIB, [100.0, 100.0], self.C))  # at the threshold: not over
+
+    def test_a_sustained_swap_in_rate_warns(self):
+        w = res.warn_memory(27 * GIB, 31 * GIB, [0.0, 150.0, 400.0], self.C)
         self.assertEqual(w['level'], 'warn')
-        self.assertIn('Swap', w['text'])
-        both = res.warn_memory(28 * GIB, 32 * GIB, 3 * GIB, self.C)
-        self.assertIn('Swap', both['text'])
-        self.assertIn('88 %', both['text'])
+        self.assertIn('swapped in', w['text'])
+        self.assertIn('400 pages a second', w['text'])
+        both = res.warn_memory(GIB, 31 * GIB, [150.0, 400.0], self.C)
+        self.assertEqual(both['level'], 'over')
+        self.assertIn('swapped in', both['text'])
+        self.assertIn('available', both['text'])
 
     def test_claude_either_window(self):
         u = lambda a, b: {'five_hour': {'used': a}, 'seven_day': {'used': b}}
@@ -203,19 +230,21 @@ class Warnings(unittest.TestCase):
         self.assertIsNone(res.warn_queue([{'queue': 'builds', 'id': 4, 'label': 'x', 'enqueued': None}], self.C, NOW))
 
     def test_thresholds_of_the_settings(self):
-        c = res.parse('warn_load_pct=50\nwarn_memory_pct=10\nwarn_swap_gb=0\nwarn_claude_pct=30\nwarn_wait_min=1\n')
+        c = res.parse('warn_load_pct=50\nwarn_available_pct=90\nwarn_swapin_per_s=0\nwarn_claude_pct=30\nwarn_wait_min=1\n')
         self.assertEqual(res.warn_cores(4.4, 8, c)['level'], 'warn')
-        self.assertEqual(res.warn_memory(4 * GIB, 32 * GIB, 0, c)['level'], 'warn')
-        self.assertEqual(res.warn_memory(GIB, 32 * GIB, 1, c)['level'], 'warn')     # any swap at 0
+        self.assertEqual(res.warn_memory(27 * GIB, 31 * GIB, [], c)['level'], 'warn')      # 87 % under 90 %
+        self.assertEqual(res.warn_memory(27 * GIB, 31 * GIB, [1.0, 1.0], res.parse('warn_swapin_per_s=0\n'))['level'],
+                         'warn')   # any swap-in at 0
         self.assertEqual(res.warn_claude({'five_hour': {'used': 35}}, c)['level'], 'warn')
         self.assertEqual(res.warn_queue([{'queue': 'plans', 'id': 1, 'label': 'plan-1', 'enqueued': NOW - 120}], c,
                                         NOW)['level'], 'warn')
 
     def test_thresholds_written_and_checked(self):
-        c, err = res.change(self.C, {'warn_load_pct': '120', 'warn_swap_gb': '0', 'warn_wait_min': 5})
+        c, err = res.change(self.C, {'warn_load_pct': '120', 'warn_swapin_per_s': '0', 'warn_wait_min': 5})
         self.assertIsNone(err)
-        self.assertEqual((c['warn_load_pct'], c['warn_swap_gb'], c['warn_wait_min']), (120, 0, 5))
-        for bad in ({'warn_load_pct': '0'}, {'warn_memory_pct': ''}, {'warn_swap_gb': '-1'}, {'warn_wait_min': 'x'}):
+        self.assertEqual((c['warn_load_pct'], c['warn_swapin_per_s'], c['warn_wait_min']), (120, 0, 5))
+        for bad in ({'warn_load_pct': '0'}, {'warn_available_pct': ''}, {'warn_available_pct': '101'},
+                    {'warn_swapin_per_s': '-1'}, {'warn_wait_min': 'x'}, {'warn_swap_gb': '1'}, {'warn_memory_pct': 85}):
             self.assertIsNotNone(res.change(self.C, bad)[1], bad)
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, 'resources')
@@ -224,6 +253,17 @@ class Warnings(unittest.TestCase):
                 text = f.read()
             self.assertIn('warn_load_pct=120\n', text)
             self.assertEqual(res.read(p), c)
+            self.assertNotIn('warn_swap_gb', text)
+            self.assertNotIn('warn_memory_pct', text)
+
+    def test_the_old_keys_are_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, 'resources')
+            with open(p, 'w') as f:
+                f.write('warn_memory_pct=10\nwarn_swap_gb=0\nwarn_load_pct=70\n')
+            c = res.read(p)
+        self.assertEqual(c, {**self.C, 'warn_load_pct': 70})
+        self.assertIsNone(res.warn_memory(27 * GIB, 31 * GIB, [0.0, 0.0], c))
 
 
 if __name__ == '__main__':

@@ -118,12 +118,22 @@ class Settings(unittest.TestCase):
 
 
 class Last:
-    """The samples with a last sample of a loaded host: load5 over 90 % of its 8 cores, memory 93 % of 31 GiB, 2 GiB swap."""
+    """The samples with a last sample of a loaded host: load5 over 90 % of its 8 cores, 2 GiB of 31 GiB available
+    (6.5 %), 2 GiB in swap; pages swapped in at 200 a second over the last two samples, the one before an old sample."""
     LAST = {'t': NOW - 10, 'load1': 3.0, 'load5': 7.6, 'mem_used': 29 * 2 ** 30, 'mem_total': 31 * 2 ** 30,
-            'swap_used': 2 * 2 ** 30, 'swap_total': 8 * 2 ** 30}
+            'mem_available': 2 * 2 ** 30, 'swap_used': 2 * 2 ** 30, 'swap_total': 8 * 2 ** 30,
+            'pswpin': 20000, 'pswpout': 9000}
+    RECENT = [{'t': NOW - 100, 'mem_used': 29 * 2 ** 30}, {'t': NOW - 70, 'pswpin': 8000}, {'t': NOW - 40, 'pswpin': 14000},
+              LAST]
 
     def series(self, hours):
-        return {'hours': hours, 'step': 30, 'points': [self.LAST], 'last': self.LAST}
+        return {'hours': hours, 'step': 30, 'points': [self.LAST], 'last': self.LAST, 'recent': self.RECENT}
+
+
+class Quiet(Last):
+    """The build server as it is: 27 GiB of 31 GiB available, 2 GiB idle in zram, nothing swapped in."""
+    LAST = {**Last.LAST, 'load5': 1.0, 'mem_used': 4 * 2 ** 30, 'mem_available': 27 * 2 ** 30, 'pswpin': 8000}
+    RECENT = [{'t': NOW - 70, 'pswpin': 8000}, {'t': NOW - 40, 'pswpin': 8000}, LAST]
 
 
 class Warnings(unittest.TestCase):
@@ -132,13 +142,13 @@ class Warnings(unittest.TestCase):
         if os.path.exists(p):
             os.remove(p)
 
-    def collect(self, config=None):
+    def collect(self, config=None, samples=Last):
         if config:
             with open(os.path.join(CONFIG, 'resources'), 'w') as f:
                 f.write(config)
         back = on_samples()
         try:
-            server.SAMPLES = Last()
+            server.SAMPLES = samples()
             with mock.patch('time.time', return_value=NOW):
                 s = server.collect()
         finally:
@@ -148,18 +158,35 @@ class Warnings(unittest.TestCase):
     def test_each_resource_under_over_and_past_100(self):
         w = self.collect()
         self.assertEqual(w['cores']['level'], 'warn')     # 95 % of the cores, by the 5-minute load
-        self.assertEqual(w['memory']['level'], 'warn')    # 94 %, and swap over 1 GiB
-        self.assertIn('Swap', w['memory']['text'])
+        self.assertEqual(w['memory']['level'], 'warn')    # 6.5 % available, and 200 pages a second swapped in
+        self.assertIn('available', w['memory']['text'])
+        self.assertIn('swapped in', w['memory']['text'])
         self.assertIsNone(w['claude'])                    # 35 % and 46 %
         self.assertIsNone(w['sessions'])                  # s51 has waited 30 minutes: not over
         self.assertIsNone(w['builds'])
-        w = self.collect('warn_claude_pct=40\nwarn_wait_min=20\nwarn_load_pct=99\nwarn_memory_pct=95\nwarn_swap_gb=4\n')
+        w = self.collect('warn_claude_pct=40\nwarn_wait_min=20\nwarn_load_pct=99\nwarn_available_pct=5\n'
+                         'warn_swapin_per_s=250\nwarn_memory_pct=95\nwarn_swap_gb=0\n')
         self.assertEqual(w['claude']['level'], 'warn')
         self.assertIn('7 days', w['claude']['text'])
         self.assertEqual(w['sessions']['level'], 'warn')
         self.assertIn('issue-13', w['sessions']['text'])
         self.assertIsNone(w['cores'])
         self.assertIsNone(w['memory'])
+
+    def test_the_build_server_as_it_is_has_no_memory_warning(self):
+        self.assertIsNone(self.collect(samples=Quiet)['memory'])
+        w = self.collect('warn_available_pct=90\n', samples=Quiet)['memory']    # 87 % available, under 90 %
+        self.assertEqual(w['level'], 'warn')
+
+    def test_the_memory_resource_has_available_and_the_swap_in_rate(self):
+        back = on_samples()
+        try:
+            server.SAMPLES = Last()
+            with mock.patch('time.time', return_value=NOW):
+                m = {x['name']: x for x in server.collect()['resources']}['memory']
+        finally:
+            back()
+        self.assertEqual((m['use'], m['available'], m['swapin'], m['warn_swapin_per_s']), (29.0, 2.0, 200.0, 100))
 
     def test_the_load_of_the_resource_is_the_5_minute_average(self):
         back = on_samples()
@@ -170,6 +197,29 @@ class Warnings(unittest.TestCase):
         finally:
             back()
         self.assertEqual(r['cores']['use'], 7.6)
+
+
+class Series(unittest.TestCase):
+    """The samples over a range: available, the lowest of a step; the swap-in rate, the highest; none before the
+    samples kept pswpin (an old file), so the chart's line starts where the rate does."""
+    def series(self, rows):
+        s = object.__new__(server.Samples)
+        s.data, s.lock = list(rows), server.threading.Lock()
+        with mock.patch('time.time', return_value=NOW):
+            return s.series(1)
+
+    def test_old_samples_have_no_rate_and_available_from_used(self):
+        T, G = 31 * 2 ** 30, 2 ** 30
+        rows = [{'t': NOW - 150, 'mem_used': 4 * G, 'mem_total': T},                       # old: no pswpin
+                {'t': NOW - 120, 'mem_used': 4 * G, 'mem_total': T},
+                {'t': NOW - 90, 'mem_used': 5 * G, 'mem_total': T, 'mem_available': 26 * G, 'pswpin': 100, 'pswpout': 0},
+                {'t': NOW - 60, 'mem_used': 5 * G, 'mem_total': T, 'mem_available': 26 * G, 'pswpin': 400, 'pswpout': 0},
+                {'t': NOW - 30, 'mem_used': 5 * G, 'mem_total': T, 'mem_available': 26 * G, 'pswpin': 400, 'pswpout': 0}]
+        sm = self.series(rows)
+        pts = sm['points']
+        self.assertEqual([p.get('swapin') for p in pts], [None, None, None, 10.0, 0.0])
+        self.assertEqual([p['mem_available'] for p in pts], [27 * G, 27 * G, 26 * G, 26 * G, 26 * G])
+        self.assertEqual(sm['recent'], rows[-3:])
 
 
 class Page(unittest.TestCase):
@@ -198,11 +248,20 @@ class Page(unittest.TestCase):
         self.assertIn('fill: true', first)
         self.assertRegex(c, r'p\.load1\)[^}]*thin: true')
 
-    def test_the_memory_chart_is_used_and_swap_against_the_total(self):
+    def test_the_memory_chart_is_used_and_available_and_the_swap_in_rate_under_it(self):
         c = self.chart_of('memory')
         self.assertIn('p.mem_used', c)
-        self.assertIn('p.swap_used', c)
+        self.assertIn('p.mem_available', c)
+        self.assertNotIn('p.swap_used', c)
         self.assertIn('ymax = r.capacity', c)
+        self.assertIn('p.swapin', c)
+
+    def test_the_settings_page_has_the_new_warnings_not_the_old(self):
+        groups = re.search(r'const SETTING_GROUPS = \[(.*?)\n\];', self.js, re.S).group(1)
+        self.assertIn("'warn_available_pct'", groups)
+        self.assertIn("'warn_swapin_per_s'", groups)
+        self.assertNotIn('warn_swap_gb', self.js)
+        self.assertNotIn('warn_memory_pct', self.js)
 
     def test_the_slots_are_boxes_in_two_columns_and_the_badge_is_on_the_queues_line(self):
         card = re.search(r'function resourcesCard\(\) \{(.*?)\n\}', self.js, re.S).group(1)

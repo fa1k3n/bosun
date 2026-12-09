@@ -25,13 +25,13 @@
 #cards-menu > summary::-webkit-details-marker { display: none; }
 
 /* The drag of a card or a waiting job (#72, app.js): the item stays in its list as the gap where it would land, a
-   faint outline of it; a copy of it is lifted (raised a little, with a shadow) and follows the pointer. */
+   faint outline of it; a copy of it is lifted (raised a little, with a shadow, and held at 80 % opacity, as SortableJS, #74) and follows the pointer. */
 .drag-gap { outline: 1px dashed #64748b; outline-offset: -1px; background-color: rgb(148 163 184 / 0.06) !important;
   border-color: transparent !important; }
 .drag-gap > * { visibility: hidden; }
-.drag-lift { border-radius: 0.5rem; transition: transform 150ms ease-out, box-shadow 150ms ease-out; }
+.drag-lift { border-radius: 0.5rem; transition: transform 150ms ease-out, box-shadow 150ms ease-out, opacity 150ms ease-out; }
 .drag-row { overflow: hidden; background-color: #1e293b; }
-.drag-up { transform: scale(1.02); box-shadow: 0 12px 28px rgb(0 0 0 / 0.55), 0 0 0 1px #38bdf8; }
+.drag-up { opacity: 0.8; transform: scale(1.02); box-shadow: 0 12px 28px rgb(0 0 0 / 0.55), 0 0 0 1px #38bdf8; }
 
 /* None of it where the browser asks for reduced motion; the script asks too (moving()). */
 @media (prefers-reduced-motion: reduce) {

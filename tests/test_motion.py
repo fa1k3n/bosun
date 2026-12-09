@@ -88,6 +88,13 @@ class Text(unittest.TestCase):
         self.assertNotIn("'dragstart'", self.js)
         self.assertNotIn('card-drop', read('index.html'))
 
+    def test_the_dragged_item_is_held_semi_transparent(self):
+        # #74: as SortableJS and the browser's own drag, the lifted copy is held at 80 % opacity
+        m = re.search(r'\.drag-up\s*\{([^}]*)\}', self.input)
+        self.assertIsNotNone(m, 'input.css has no .drag-up')
+        self.assertIn('opacity: 0.8', m.group(1))
+        self.assertIn('.drag-up', self.css)
+
     def test_the_menu_lists_every_card_with_a_check_and_reset(self):
         html = read('index.html')
         self.assertIn('id="cards-menu"', html)

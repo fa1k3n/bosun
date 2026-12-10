@@ -15,7 +15,9 @@ the token counts of Claude Code's transcripts (see Tokens below for what it read
 `wbq statusline` keeps (/var/tmp/wbq/claude-limits.json) and the settings of the resources (~/.config/wbq/resources).
 
 It reads the process table, /proc, for the sessions running on the host outside the queues (outside.py): their command
-lines, states, start times, memory, CPU time and terminals, and tmux list-panes for the windows they run in.
+lines, states, start times, memory, CPU time and terminals, and tmux list-panes for the windows they run in. From the
+same table it reads what a running session or planner round waits on (#89): the command of its claude's newest tool
+call, and since when, where that is longer than a few minutes. It does nothing to the session.
 It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py) and -S, and a
 queue whose socket is not there is not asked at all (tsp would start a server for it). A Stop runs `wbq stop`, which does the stopping, and a drop `wbq move`. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
 keeping 7 days, and, from its settings page with the token, ~/.config/wbq/resources; the watcher applies the slots
@@ -251,6 +253,12 @@ def outside_now(now):
     with _outside_lock:
         OUTSIDE.observe(e, now)
         return OUTSIDE.add(e)
+
+
+def waits_now(now):
+    """What each running session and planner round waits on, by its window (watchbill:<label>), from the process table
+    and tmux's panes as they are now (outside.waits). Nothing is kept between passes."""
+    return outside.waits(outside.read(PROC), outside.parse_panes(tmux_panes()), now)
 
 
 def outside_ref(o):
@@ -1144,12 +1152,15 @@ def collect():
     # Every kind of activity (session, planner round, build) in each group: running, queued, finished.
     running, queued, done = [], [], []
     build_kinds, plan_median = job_medians(queues)
+    on = waits_now(now) if any(j['state'] == 'running' for q in ('sessions', 'plans') for j in queues[q]) else {}
     for q in ('sessions', 'plans', 'builds'):
         for j in queues[q]:
             if j['state'] == 'running':
                 stalled = os.path.exists(f"{W}/{j['label']}-s{j['id']}.stalled")
                 r = {**base(j), 'state': 'stalled' if stalled else 'running', 'start': j.get('start'),
                      'window': j['label'] in wins if q != 'builds' else None}
+                if q != 'builds' and f"watchbill:{j['label']}" in on:
+                    r['wait'] = on[f"watchbill:{j['label']}"]   # the command it waits on, for long (#89)
                 if q == 'sessions' and j['label'] in etas:
                     r.update(median=etas[j['label']]['median'], eta=etas[j['label']]['end'], over=etas[j['label']]['over'])
                 med = (r.get('median') if q == 'sessions' else plan_median if q == 'plans'
@@ -1298,6 +1309,10 @@ def detail(queue, ident):
         if queue != 'builds':
             job['window'] = j['label']
             job['window_open'] = j['label'] in windows()
+            if j['state'] == 'running':
+                w = waits_now(time.time()).get(f"watchbill:{j['label']}")
+                if w:
+                    job['wait'] = w
             job['outcome'] = outcome({**j, 'start': info.get('start')}, log) if j['state'] == 'finished' else None
             w = waits_for_you({**j, 'start': info.get('start')}, log) if j['state'] == 'finished' else None
             if w is not None:

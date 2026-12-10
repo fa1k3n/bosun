@@ -10,6 +10,10 @@ of a queue (tsp -p of the job), or where its terminal is a pane of a window Bosu
 round (watchbill:<label>, as tmux list-panes -a says). Of the processes found, only the top one of a tree is a session: a
 `claude` under a `wb start` is that wb's, and its memory and CPU time count in it.
 
+The same table tells what a session in a window of Bosun's waits on (#89): the shell its claude runs for its newest tool
+call, its command after Claude Code's preamble, and since when it runs, where that is longer than a few minutes. It is
+worked out on each pass and nothing of it is kept.
+
 A session outside the queue takes a slot of the sessions queue, and its declared need (sessions_memory_gb and
 sessions_cores) is held on the host before the slots are fitted (resources.py's fits). A suspended one (state T, as
 after Ctrl-Z) holds its memory but not its cores. An Ollama runner is shown with its memory, and takes no slot: it is a
@@ -20,6 +24,7 @@ Run as a program:
 """
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -31,6 +36,9 @@ QUEUES = ('builds', 'sessions', 'plans')
 SUSPENDED_WARN = 600   # seconds suspended before a warning
 IDLE_WARN = 3600       # seconds with no CPU time added before a warning
 KNOWN = 90             # a suspension's start is known where the process was last seen running at most this long before
+WAIT_SHOWN = 300       # seconds a session waits on one command before its row says so (#89)
+WAIT_WIDTH = 120       # the most characters of the command waited on that are shown
+SHELLS = ('bash', 'zsh', 'sh')
 JOB_RE = re.compile(r'^(\d+)\s+(running)\s+\S+\s+(?:\[([^\]]*)\])?')
 
 
@@ -168,6 +176,47 @@ def find(procs, queue_pids=(), queue_ttys=(), panes=None):
                       'rss': sum(procs[x]['rss'] for x in t), 'cpu': round(sum(procs[x]['cpu'] for x in t), 2),
                       'state': 'suspended' if p['state'] == 'T' else 'running', 'terminal': term, 'slot': k != 'ollama'})
     return sorted(found, key=lambda e: (e['start'], e['pid']))
+
+
+# ---- what a session in a window of Bosun waits on (#89) ----
+
+def waited_on(argv, width=None):
+    """The command of a shell Claude Code runs for a tool call, in one line cut to a width: the words it evals after its
+    preamble. None for a process that is no such shell (a server claude started, say)."""
+    width = width or WAIT_WIDTH
+    if len(argv) < 3 or os.path.basename(argv[0]) not in SHELLS or argv[1] != '-c':
+        return None
+    try:
+        words = shlex.split(argv[2])
+    except ValueError:
+        return None
+    at = [i for i, w in enumerate(words[:-1]) if w == 'eval']
+    if not at:
+        return None
+    s = ' '.join(words[at[-1] + 1].split())
+    return s if len(s) <= width else s[:width - 1] + '…'
+
+
+def waits(procs, panes, now):
+    """What the sessions in tmux's windows wait on, by window (session:window): for the claude on a window's terminal,
+    its newest tool call's command and since when it runs, where it has run WAIT_SHOWN or longer. The shell's own words
+    are shown, so a sleep or a gh under its loop is shown as the loop. Nothing is kept: each pass looks again."""
+    kids = {}
+    for p in procs.values():
+        kids.setdefault(p['ppid'], []).append(p)
+    out = {}
+    for p in procs.values():
+        w = panes.get(p['tty'])
+        if not w or kind_of(p['argv']) != 'claude' or any(kind_of(procs[a]['argv']) == 'claude'
+                                                          for a in ancestors(procs, p['pid'])):
+            continue
+        calls = [(k['start'], k['pid'], c) for k in kids.get(p['pid'], []) for c in [waited_on(k['argv'])] if c]
+        if not calls:
+            continue
+        start, _, cmd = max(calls)
+        if now - start >= WAIT_SHOWN and (w not in out or out[w]['since'] < round(start)):
+            out[w] = {'cmd': cmd, 'since': round(start)}
+    return out
 
 
 # ---- the queues' side: what is theirs ----

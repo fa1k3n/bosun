@@ -409,6 +409,7 @@ bot() { GH_TOKEN=$(gh auth token --user "$BOT") gh "$@"; }
 log() { if [ "$dry" = 1 ]; then echo "would: $*"; else echo "$(date -Is) $*" >> "$W/watch.log"; fi; }
 epoch() { date -d "$1" +%s 2>/dev/null || echo 0; }
 active() { jobs "${2:-$S}" | awk -v n="[$1]" '($2 == "running" || $2 == "queued") && index($0, n)' | grep -q .; }
+running() { jobs "$S" | awk -v n="[$1]" '$2 == "running" && index($0, n)' | grep -q .; }   # running, not queued
 pr_of() { awk -v n="$1" -F '\t' 'index($2, "issue-" n "-") == 1 { print; exit }' "$PRS"; }
 after() { # $1 jq list of times, from gh api; true when the last is after $2 (epoch)
   t=$(gh api "$1" -q "$2" 2>/dev/null | tail -n 1); [ -n "$t" ] && [ "$(epoch "$t")" -gt "$3" ]; }
@@ -514,11 +515,25 @@ watch() {
     fi
   done
   # A ready pull request that no longer merges with main is brought up to date: its issue is queued, once for
-  # each head. A draft is left to the session that works on it, which brings main in before it is made ready.
+  # each head. A draft whose session runs in its window is told so there, once for each head (#87); a draft with no
+  # running session waits for its next one, which brings main in before it is made ready.
   gh pr list -R "$R" --state open --json number,headRefName,headRefOid,isDraft,mergeable \
-    -q '.[]|select((.isDraft|not) and .mergeable == "CONFLICTING")|"\(.number) \(.headRefName) \(.headRefOid)"' |
-  while read -r pr br head; do
+    -q '.[]|select(.mergeable == "CONFLICTING")|"\(.number) \(.headRefName) \(.headRefOid) \(.isDraft)"' |
+  while read -r pr br head draft; do
     n=$(printf '%s\n' "$br" | sed -n 's/^issue-\([0-9]*\)-.*/\1/p'); [ -n "$n" ] || continue
+    if [ "$draft" = true ]; then
+      [ -e "$W/told-$pr-$head" ] && continue
+      running "issue-$n" || continue
+      tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "issue-$n" || continue
+      log "PR #$pr: no longer merges with main; told issue-$n"
+      [ "$dry" = 1 ] && continue
+      line="From the watcher: PR #$pr no longer merges with main, so no checks will run on it. Merge origin/main into $br"
+      line="$line (never rebase), resolve keeping both sides, test, push, then wait for CI. A conflict whose right result"
+      line="$line is not clear goes to the owner."
+      tmux send-keys -t "watchbill:issue-$n" -l "$line" && tmux send-keys -t "watchbill:issue-$n" Enter &&
+        : > "$W/told-$pr-$head"
+      continue
+    fi
     [ -e "$W/uplift-$pr-$head" ] && continue
     active "issue-$n" && continue
     log "PR #$pr: no longer merges with main; queued issue-$n to bring main in"

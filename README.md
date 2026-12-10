@@ -245,7 +245,7 @@ Above them, **Waits for you** (#83), shown only while it holds something: every 
 owner, until its piece moves on. A session is in where its report says it waits for the owner in its first lines (#76),
 where it ended on a review that requests changes, or where its issue's last `[session]` comment, said after it began,
 starts `[session] waits for the owner` (or the watcher's log says it ended on one). It leaves by itself where a newer
-session of its label or issue started, its issue's pull request was merged after it began, or its issue was closed:
+session of its label or issue started or waits in the queue (#85), its issue's pull request was merged after it began, or its issue was closed:
 nothing is clicked away, and nothing is kept, as it is worked out each time from the watcher's log, the reports, and
 what the watcher keeps of GitHub. Each row has the decision in one line (the report's line that says it waits, else its
 first line; or the comment's first sentence), a link to the comment, or to the pull request where there is no comment

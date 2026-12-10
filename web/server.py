@@ -930,7 +930,7 @@ def for_you(done, starts, issues, comments, pr_of_issue):
     comments: kpi/comments.json, whose "session" is the issue's last [session] comment; pr_of_issue(n): its pull
     request. A session is in where its report waits for the owner (#76), it ended on a review that requests changes, or
     the issue's last [session] comment, said after it began, waits for the owner (or the watcher said it ended on one).
-    It leaves where a session of its label or issue started after it, its issue's pull request was merged after it
+    It leaves where a session of its label or issue started after it or waits in the queue (#85), its issue's pull request was merged after it
     began, or its issue is closed. Nothing is kept: it is worked out from these each time."""
     out = []
     for d in done:
@@ -947,7 +947,7 @@ def for_you(done, starts, issues, comments, pr_of_issue):
             why, text = 'changes requested', o
         else:
             continue
-        if any(x['start'] is not None and x['start'] > st and x.get('id') != d['id'] and
+        if any((x.get('queued') or (x['start'] is not None and x['start'] > st)) and x.get('id') != d['id'] and
                (x['label'] == d['label'] or (n and x.get('issue') == n)) for x in starts):
             continue
         if n and (issues.get(str(n)) or {}).get('state') == 'CLOSED':
@@ -1178,6 +1178,8 @@ def collect():
     # Waits for you (#83): of every finished session, before History is cut to its rows; History keeps them too.
     starts = [{'id': j['id'], 'label': j['label'], 'issue': issue_of(j['label']), 'start': j.get('start')}
               for j in queues['sessions'] if j['state'] in ('running', 'finished')] + \
+        [{'id': j['id'], 'label': j['label'], 'issue': issue_of(j['label']), 'start': None, 'queued': True}
+         for j in queues['sessions'] if j['state'] == 'queued'] + \
         [{'id': x['id'], 'label': x['label'], 'issue': x['issue'], 'start': x['start']}
          for x in done if x['queue'] == 'sessions']
     for ln in log:

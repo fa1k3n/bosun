@@ -132,7 +132,9 @@ no CPU time for an hour (the last two from what the dashboard has seen since it 
   `issue-<n>-…` queues `wbq enqueue <n>`, once, and clears the request.
 - **A ready pull request that no longer merges with `main`** (GitHub says `CONFLICTING`) queues
   `wbq enqueue <n>` for its issue, once for each head, so the session brings `main` in and has the merge looked at.
-  A draft is left to the session working on it.
+  A draft that no longer merges, whose `issue-<n>` session is running, has one line typed into that session's window,
+  once for each head, to merge `origin/main` in (never rebase), and the log says `PR #<pr>: no longer merges with main;
+  told issue-<n>`. A draft with no running session waits for its next one.
 - **A finished session** has its window closed, which frees its slot. A session of any label is finished when its
   report is written after it started: `/var/tmp/<label>-report.md` (`vsc-93` writes `/var/tmp/vsc-93-report.md`), and
   for `issue-<n>` `/var/tmp/wb-<n>-report.md`. A report from before the session started is an earlier run's, and

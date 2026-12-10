@@ -1,7 +1,7 @@
 """The watcher and a draft pull request that no longer merges with main (#87): where a session of its issue is running
 in a window, one line is typed into that window, once for each head, and the log says so. Where none runs, the draft
 waits for its next session. A ready pull request that no longer merges still queues its issue, as before.
-task-spooler, tmux and gh are stand-ins: gh answers the open pull requests from a file of the test's own, through jq,
+task-spooler, tmux and gh are stand-ins: gh answers the open pull requests that no longer merge from a file of the test's own,
 and tmux writes what it was asked to a file; nothing real is asked."""
 import json
 import os
@@ -38,9 +38,11 @@ case "$1 $2" in
   "issue view") echo "OPEN the-bot"; exit 0 ;;
 esac
 case "$*" in *isDraft*) ;; *) exit 0 ;; esac
-q=; while [ $# -gt 0 ]; do [ "$1" = -q ] && q=$2; shift; done
 [ -f "$WBQ_ROOT/open-prs.json" ] || exit 0
-exec jq -r "$q" "$WBQ_ROOT/open-prs.json"
+exec python3 -c 'import json, sys
+for p in json.load(open(sys.argv[1])):
+    if p["mergeable"] == "CONFLICTING":
+        print(p["number"], p["headRefName"], p["headRefOid"], str(p["isDraft"]).lower())' "$WBQ_ROOT/open-prs.json"
 ''',
     'git': '#!/bin/sh\nexit 1\n',
 }

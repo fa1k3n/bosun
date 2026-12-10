@@ -636,7 +636,7 @@ function claudeTitle(r) {
 function badge(w) {
   if (!w) return '';
   const red = w.level === 'over';
-  return `<span data-key="warning" title="${esc(w.text)}" aria-label="${esc(w.text)}" role="img" class="warn-pulse ml-1 inline-flex h-3.5 w-3.5 shrink-0 cursor-help items-center justify-center rounded-full align-middle text-[10px] font-bold leading-none ${red ? 'bg-red-500 text-white' : 'bg-yellow-400 text-slate-950'}">!</span>`;
+  return `<span data-key="warning" title="${esc(w.text)}" aria-label="${esc(w.text)}" role="img" class="warn-pulse ml-1.5 inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full align-middle text-[10px] font-bold leading-none ${red ? 'bg-red-500 text-white' : 'bg-yellow-400 text-slate-950'}">!</span>`;
 }
 // The resources of the left column: memory, cores and Claude a line each, then each queue's slots as boxes in two
 // columns; a click opens the resource, or the job of a box.

@@ -95,6 +95,12 @@ class Text(unittest.TestCase):
         self.assertIn('opacity: 0.8', m.group(1))
         self.assertIn('.drag-up', self.css)
 
+    def test_the_warning_mark_has_room_round_its_sign(self):
+        # the warning mark beside a queue's name is 16 px across, 6 px from the word
+        b = function(self.js, 'badge')
+        for c in ('h-4', 'w-4', 'ml-1.5', 'text-[10px]'):
+            self.assertIn(c, b.split('class="', 1)[1].split('"', 1)[0].split(), f'the mark has no {c}')
+
     def test_the_menu_lists_every_card_with_a_check_and_reset(self):
         html = read('index.html')
         self.assertIn('id="cards-menu"', html)

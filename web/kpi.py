@@ -10,7 +10,10 @@ the dashboard asks no network:
                   where a call fails, the last good copy is kept
   comments.json   of each issue of the milestones from 0.13.0 on, the marks of its comments: the time and the kind only
                   (a comment whose first line starts "[session] waits for the owner", the bot's "[started]", and the
-                  owner's own), never a comment's text. An issue's comments are read again only when its updatedAt moves
+                  owner's own), never a comment's text; and, for Waits for you (#83), the issue's last comment that
+                  starts "[session]": its time, its first line and its link. Also read: an open issue outside those
+                  milestones that a session of the watcher's log ran (its marks are not kept, only that comment). An
+                  issue's comments are read again only when its updatedAt moves (or, open, it has no such entry yet)
   asked.json      when the project and the plans' refs were last asked
 The plans' refs (refs/watchbill/plans/*) are fetched from origin into the checkout at the project's pace.
 
@@ -33,7 +36,7 @@ TYPES = ('feature', 'enhancement', 'defect')
 SAME_WAIT = 600              # a log line of a wait this soon after the comment of it is the same stop
 # "[session] waits for the owner", also as a session of 0.13.0 wrote it: "[session] **Waits for the owner: ...**"
 WAIT = re.compile(r'^\[session\] \**waits for the owner', re.I)
-COMMENT_MARKS = '.[]|[.created_at, .user.login, ((.body // "")|split("\\n")[0])]|@tsv'
+COMMENT_MARKS = '.[]|[.created_at, .user.login, ((.body // "")|split("\\n")[0]), .html_url]|@tsv'
 
 
 def iso_epoch(s):
@@ -83,7 +86,7 @@ def marks(text, owner, bot):
     the owner's word)."""
     out = []
     for line in text.splitlines():
-        f = line.split('\t', 2)
+        f = line.split('\t')   # @tsv escapes a tab inside a field
         if len(f) < 3:
             continue
         t, who, first = iso_epoch(f[0]), f[1], f[2].strip()
@@ -99,6 +102,30 @@ def marks(text, owner, bot):
             continue
         out.append([int(t), k])
     return out
+
+
+def last_session(text):
+    """The issue's last comment that starts "[session]", from the lines of marks(): its time, first line and link
+    (Waits for you, #83, reads whether it waits for the owner); None where there is none."""
+    out = None
+    for line in text.splitlines():
+        f = line.split('\t')
+        t = iso_epoch(f[0]) if len(f) >= 3 else None
+        if t is not None and f[2].strip().startswith('[session]'):
+            out = {'t': int(t), 'first': f[2].strip(), 'url': f[3].strip() if len(f) > 3 else None}
+    return out
+
+
+SESSION_RAN = re.compile(r'^\S+ issue-(\d+): started as s\d+')
+
+
+def ran(w):
+    """The issues a session of the watcher's log ran."""
+    try:
+        with open(os.path.join(w, 'watch.log'), encoding='utf-8', errors='replace') as f:
+            return {int(m.group(1)) for m in map(SESSION_RAN.match, f) if m}
+    except OSError:
+        return set()
 
 
 def run_gh(*args):
@@ -156,17 +183,20 @@ def fetch(w, repo, bot, checkout, dry=False, now=None, gh=run_gh, git=run_git):
             put('asked.json', asked)
             git(checkout, 'fetch', '-q', 'origin', 'refs/watchbill/plans/*:refs/watchbill/plans/*')
     comments = load(os.path.join(d, 'comments.json'), {})
-    k = 0
+    k, sessions = 0, ran(w)
     for i in issues:
-        key = str(i['number'])
-        if not from_milestone(i['milestone']) or comments.get(key, {}).get('updated') == i['updated']:
+        key, ours, was = str(i['number']), from_milestone(i['milestone']), comments.get(str(i['number']), {})
+        if not ours and not (i['state'] == 'OPEN' and i['number'] in sessions):
+            continue
+        if was.get('updated') == i['updated'] and ('session' in was or i['state'] != 'OPEN'):
             continue
         try:
             text = gh('api', '--paginate', f'repos/{repo}/issues/{i["number"]}/comments?per_page=100', '-q', COMMENT_MARKS)
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             print(f'wbq kpi: the comments of #{key} were not read ({e})', file=sys.stderr)
             continue
-        comments[key] = {'updated': i['updated'], 'marks': marks(text, owner, bot)}
+        comments[key] = {'updated': i['updated'], 'marks': marks(text, owner, bot) if ours else [],
+                         'session': last_session(text)}
         k += 1
     if k:
         put('comments.json', comments)

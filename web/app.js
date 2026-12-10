@@ -881,11 +881,39 @@ function historyCells(x) {
   return head.concat([at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j),
     j.tokens != null ? `<span class="tabular-nums">${est(j.tokens, `Cache reads ≈${tok(j.cache_read)}.`)}</span>` : '', prLink(j.pr)]);
 }
+// ---- Waits for you (#83): every finished session that stopped for the owner, until its piece moves on (server.py's
+// for_you works it out each time). A row: the session, its decision in one line, a link to the comment or the pull
+// request, and since when; a click on it opens the session in the pane, as its row in History does. ----
+const WHY = { report: 'its report', 'changes requested': 'a review requests changes', comment: 'its last [session] comment' };
+function waitsRows(list) {
+  return list.map((w) => `<tr data-key="waits/${esc(w.queue)}/${w.id}" data-open-job="${esc(w.queue)}/${w.id}" class="anim-in cursor-pointer hover:bg-slate-800/60">` +
+    [name(w), `<span class="text-slate-200" title="${esc('From ' + (WHY[w.why] || w.why))}">${esc(w.text)}</span>`,
+      w.url ? `<a href="${esc(w.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">${esc(w.link)}</a>` : '',
+      `<span class="whitespace-nowrap">${esc(at(w.stopped))} · <span data-since="${w.stopped}" class="tabular-nums"></span></span>`]
+      .map((c) => `<td class="px-2 py-1.5 align-middle">${c}</td>`).join('') + '</tr>').join('');
+}
+// The group's count, in the amber of the "waits for you" mark (#76); nothing at 0.
+function waitsCount(n) {
+  return n ? `<span class="rounded bg-amber-950 px-1.5 py-0.5 text-[11px] font-semibold text-amber-300">${n}</span>` : '';
+}
+// The browser tab's title begins with the count while it is more than 0: "(2) Bosun".
+function tabTitle(n) {
+  return n ? `(${n}) Bosun` : 'Bosun';
+}
+function drawWaits(list) {
+  $('waits-group').hidden = !list.length;
+  morph($('waits'), list.length ? `<div class="overflow-hidden rounded-lg border border-amber-900/60"><table class="w-full border-collapse">
+    <thead class="bg-slate-900"><tr>${['Activity', 'Waits for you', 'Link', 'Stopped'].map((h) => `<th class="${TH}">${esc(h)}</th>`).join('')}</tr></thead>
+    <tbody class="divide-y divide-slate-800">${waitsRows(list)}</tbody></table></div>` : '');
+  morph($('count-waits'), waitsCount(list.length));
+  document.title = tabTitle(list.length);
+}
 function renderTables() {
   flip($('view-main'), ['data-job'], () => { drawTables(); tick(); });
 }
 function drawTables() {
   const s = state, byKey = rowsByKey(s);
+  drawWaits(s.waits_for_you || []);
   const run = arrange('running', byKey);
   morph($('running'), table(['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''],
     run.rows.map((x) => x.fold ? foldRow(x, 7) : tr(x.key, withStop(runningCells(x), x), x.parent)), empty('Nothing runs in the queues.', run.all)) +
@@ -1649,6 +1677,8 @@ document.addEventListener('click', (e) => {
   if (f) { fold(f.dataset.fold, !folded.has(f.dataset.fold)); return; }
   const kb = e.target.closest('[data-kpi]');
   if (kb) { if (kb.dataset.kpi === kpiKey) closePane(); else openPane('kpi/' + kb.dataset.kpi); return; }
+  const wr = e.target.closest('[data-open-job]');   // a row of Waits for you opens its session, as its History row
+  if (wr) { if (wr.dataset.openJob === detailKey) closePane(); else openPane('job/' + wr.dataset.openJob); return; }
   const row = e.target.closest('[data-job]');
   if (row) {   // a click on the open row (or box) shuts the pane
     if (row.dataset.job === detailKey) closePane();

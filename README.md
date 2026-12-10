@@ -158,7 +158,9 @@ no CPU time for an hour (the last two from what the dashboard has seen since it 
   "Found in", asked at most every 15 minutes, the last good copy kept where a call fails (gh needs the `read:project`
   scope); and of each issue of the milestones from 0.13.0 on, the times of its comments that start or stop a piece
   (`[session] waits for the owner`, the bot's `[started]`, the owner's own), read again only when the issue's
-  `updatedAt` moves. No comment's text is kept. The plans' refs are fetched at the project's pace.
+  `updatedAt` moves. Of a comment's text, only the first line of the issue's last `[session]` comment is kept, with its
+  time and link, for Waits for you (#83); it is also read for an open issue outside those milestones that a session of
+  the watcher's log ran. The plans' refs are fetched at the project's pace.
 
 On the issue, the bot says where the piece is: **`[enqueued]`** when it is queued (with the host and the session's id;
 its place in the queue is `wbq`'s to show, as it changes), and **`[started]`** when it has a slot (with `wbq attach issue-<n>` to watch it).
@@ -238,6 +240,20 @@ tagged with its kind: **Running** (time against the median of its label, orange 
 as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
 and no build); the page says how far back each goes, and shows the newest 300. A heading folds its group open or shut,
 with its count; the page keeps the choice in the browser.
+
+Above them, **Waits for you** (#83), shown only while it holds something: every finished session that stopped for the
+owner, until its piece moves on. A session is in where its report says it waits for the owner in its first lines (#76),
+where it ended on a review that requests changes, or where its issue's last `[session]` comment, said after it began,
+starts `[session] waits for the owner` (or the watcher's log says it ended on one). It leaves by itself where a newer
+session of its label or issue started, its issue's pull request was merged after it began, or its issue was closed:
+nothing is clicked away, and nothing is kept, as it is worked out each time from the watcher's log, the reports, and
+what the watcher keeps of GitHub. Each row has the decision in one line (the report's line that says it waits, else its
+first line; or the comment's first sentence), a link to the comment, or to the pull request where there is no comment
+(else to the issue), and when it stopped; a click opens the session on the right. The heading's count is amber, and
+the tab's title begins with it ("(2) Bosun"). The session keeps its row in History too. The last `[session]` comment
+is read by the watcher with the other marks of the comments (`web/kpi.py`): of the issues of the charts' milestones,
+and of any open issue a session of the log ran, read again only when the issue's `updatedAt` moves; so the page asks
+no network.
 
 A session (or a planner round) is a row, and the builds and test runs it started are indented rows under it, in its
 group whatever their own state (a running session's finished build is under it in Running, and says it ended). A build

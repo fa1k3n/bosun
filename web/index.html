@@ -34,6 +34,10 @@
    <div id="view-settings" hidden></div>
    <div id="view-main" class="space-y-6">
     <div id="filter" class="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-xs"></div>
+    <section id="waits-group" hidden>
+      <h2 class="mb-2"><button type="button" data-fold="waits" aria-controls="waits" class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300"><svg viewBox="0 0 16 16" class="chevron h-3 w-3 transition-transform" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>Waits for you <span id="count-waits" class="font-normal normal-case tracking-normal"></span></button></h2>
+      <div id="waits"></div>
+    </section>
     <section>
       <h2 class="mb-2"><button type="button" data-fold="running" aria-controls="running" class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300"><svg viewBox="0 0 16 16" class="chevron h-3 w-3 transition-transform" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>Running <span id="count-running" class="font-normal normal-case tracking-normal text-slate-600"></span></button></h2>
       <div id="running"></div>

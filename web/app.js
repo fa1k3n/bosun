@@ -692,17 +692,18 @@ function outsideBox(o) {
 }
 // The table under Running: each session outside, its command, since when, memory, terminal and state, and its warnings.
 function outsideTable(list) {
+  const head = ['Kind', 'Command', 'Needs', 'Time', 'Memory', 'Terminal', 'State'], n = narrowOf(head);
   const rows = list.filter((o) => !filter.q || filter.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => `${o.cmd} ${o.terminal} pid ${o.pid} outside`.toLowerCase().includes(w)))
-    .map((o) => `<tr data-key="outside/${o.pid}" class="anim-in">${[
+    .map((o) => `<tr data-key="outside/${o.pid}" class="anim-in max-md:h-11">${[
       `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${OUTSIDE};color:${OUTSIDE}">outside</span>`,
       `<span class="text-slate-100">${esc(o.cmd)}</span> <span class="text-xs text-slate-500">pid ${o.pid}</span>`,
       icons({ icons: o.kind === 'ollama' ? ['ollama'] : ['claude'] }),
       `<span title="since ${esc(at(o.start))}">${since(o.start)}</span>`,
       `<span class="tabular-nums">${memText(o.rss)}</span>`, esc(o.terminal),
       (o.state === 'suspended' ? pill(outsideState(o), 'bg-amber-950 text-amber-300') : pill('running', 'bg-slate-800 text-slate-300')) +
-        (o.warnings && o.warnings.length ? badge({ level: 'warn', text: o.warnings.join('\n') }) : '')].map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`);
+        (o.warnings && o.warnings.length ? badge({ level: 'warn', text: o.warnings.join('\n') }) : '')].map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`);
   if (!rows.length) return '';
-  return h3(`Outside the queue (${rows.length})`) + table(['Kind', 'Command', 'Needs', 'Time', 'Memory', 'Terminal', 'State'], rows, '');
+  return h3(`Outside the queue (${rows.length})`) + table(head, rows, '', n);
 }
 // The fill of a box: the queue's colour, strong (about 56 %), up to how far the job is, over the box's own faint (8 %),
 // so that it is seen at a glance how far the job is; orange and full when over. The text has a shadow to read over
@@ -737,15 +738,29 @@ function pie(slices, r = 40) {
 // ---- tables ----
 const TH = 'px-2 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500';
 const TD = 'px-2 py-1.5 align-middle';
-function table(head, rows, empty) {
+// A table; n (narrowOf) says the columns a phone does without, for the groups of the page.
+function table(head, rows, empty, n) {
   if (!rows.length) return `<div class="rounded-lg border border-slate-800 px-3 py-2 text-slate-500">${esc(empty)}</div>`;
   return `<div class="overflow-hidden rounded-lg border border-slate-800"><table class="w-full border-collapse">
-    <thead class="bg-slate-900"><tr>${head.map((h) => `<th class="${TH}${h === 'Kind' ? ' w-20' : ''}">${esc(h)}</th>`).join('')}</tr></thead>
+    <thead class="bg-slate-900"><tr>${head.map((h, i) => `<th class="${TH}${h === 'Kind' ? ' w-20 max-md:w-0' : ''}${n && n.hide.includes(i) ? ' hidden md:table-cell' : ''}">${esc(h)}</th>`).join('')}</tr></thead>
     <tbody class="divide-y divide-slate-800">${rows.join('')}</tbody></table></div>`;
 }
-function tr(key, cells, sub) {
+// On a phone (#92), below Tailwind's md, the groups show the columns that matter, a row is 44 px high, and the
+// activity (or the command) is cut with an ellipsis, so that nothing scrolls sideways.
+const WIDE_ONLY = new Set(['Needs', 'Of its median', 'ETA', 'Length', 'Tokens', 'Pull request', 'Memory', 'Terminal']);
+function narrowOf(head) {
+  return { hide: head.flatMap((h, i) => WIDE_ONLY.has(h) ? [i] : []),
+    cut: ['Command', 'Activity'].map((h) => head.indexOf(h)).find((i) => i >= 0) ?? -1, cap: head.indexOf('Outcome') };
+}
+function narrowCell(n, i) {
+  if (!n) return '';
+  if (n.hide.includes(i)) return ' hidden md:table-cell';
+  if (i === n.cut) return ' max-md:w-full max-md:max-w-0 max-md:truncate max-md:py-0';
+  return i === n.cap ? ' max-md:max-w-24 max-md:truncate max-md:py-0' : ' max-md:whitespace-nowrap max-md:py-0';
+}
+function tr(key, cells, sub, n) {
   const sel = key === detailKey ? ' bg-slate-800' : sub ? ' bg-slate-900/50' : '';
-  return `<tr data-job="${esc(key)}"${sub ? ` data-parent="${esc(sub)}"` : ''} class="anim-in cursor-pointer hover:bg-slate-800/60${sel}">${cells.map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`;
+  return `<tr data-job="${esc(key)}"${sub ? ` data-parent="${esc(sub)}"` : ''} class="anim-in cursor-pointer hover:bg-slate-800/60${sel}${n ? ' max-md:h-11' : ''}">${cells.map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`;
 }
 const ID = { builds: 'b', sessions: 's', plans: 'p', outside: 'pid ' };
 const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>`;
@@ -841,8 +856,8 @@ const earlierOpen = new Set();   // the running sessions whose earlier builds ar
 function foldRow(x, cols) {
   const text = `${x.n} earlier builds, ${x.failed ? x.failed + ' failed' : 'all ok'}`;
   const chev = `<span class="turn inline-flex" style="transform:rotate(${x.open ? 0 : -90}deg)">${CHEVRON}</span>`;
-  return `<tr data-key="${esc(x.key)}" class="bg-slate-900/50"><td class="${TD}"></td><td class="${TD}" colspan="${cols - 1}"><span class="pl-5 text-slate-600" aria-hidden="true">└ </span>` +
-    `<button type="button" data-earlier="${esc(x.parent)}" aria-expanded="${x.open}" title="${x.open ? 'Fold' : 'Show'} the ${x.n} earlier builds" class="inline-flex items-center gap-1 rounded px-1 text-xs text-slate-400 hover:bg-slate-700 hover:text-slate-200">${chev}${esc(text)}</button></td></tr>`;
+  return `<tr data-key="${esc(x.key)}" class="bg-slate-900/50 max-md:h-11"><td class="${TD} max-md:py-0"></td><td class="${TD} max-md:py-0" colspan="${cols - 1}"><span class="pl-5 text-slate-600" aria-hidden="true">└ </span>` +
+    `<button type="button" data-earlier="${esc(x.parent)}" aria-expanded="${x.open}" title="${x.open ? 'Fold' : 'Show'} the ${x.n} earlier builds" class="inline-flex items-center gap-1 rounded px-1 text-xs text-slate-400 hover:bg-slate-700 hover:text-slate-200 max-md:min-h-11">${chev}${esc(text)}</button></td></tr>`;
 }
 const CHEVRON = '<svg viewBox="0 0 16 16" class="h-3 w-3 transition-transform" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
 // The activity's cell: a session's chevron and how many builds it has, a build indented under its session.
@@ -854,7 +869,7 @@ function activity(x) {
   const chev = `<span class="turn inline-flex" style="transform:rotate(${x.open ? 0 : -90}deg)">${CHEVRON}</span>`;
   const btn = x.forced
     ? `<span title="Open: a build of it matches the filter" class="mr-1 inline-flex align-middle text-slate-600">${chev}</span>`
-    : `<button type="button" data-nest="${esc(x.key)}" data-open="${x.open}" aria-expanded="${x.open}" title="${x.open ? 'Fold' : 'Show'} its ${n}" class="mr-1 inline-flex align-middle rounded text-slate-500 hover:bg-slate-700 hover:text-slate-200">${chev}</button>`;
+    : `<button type="button" data-nest="${esc(x.key)}" data-open="${x.open}" aria-expanded="${x.open}" title="${x.open ? 'Fold' : 'Show'} its ${n}" class="mr-1 inline-flex align-middle rounded text-slate-500 hover:bg-slate-700 hover:text-slate-200 max-md:min-h-11 max-md:min-w-7 max-md:items-center max-md:justify-center">${chev}</button>`;
   return `${btn}${name(j)} <span class="whitespace-nowrap text-[11px] text-slate-500">· ${n}</span>`;
 }
 const since = (t) => `<span data-since="${t}" class="tabular-nums"></span>`;
@@ -886,11 +901,14 @@ function historyCells(x) {
 // request, and since when; a click on it opens the session in the pane, as its row in History does. ----
 const WHY = { report: 'its report', 'changes requested': 'a review requests changes', comment: 'its last [session] comment' };
 function waitsRows(list) {
-  return list.map((w) => `<tr data-key="waits/${esc(w.queue)}/${w.id}" data-open-job="${esc(w.queue)}/${w.id}" class="anim-in cursor-pointer hover:bg-slate-800/60">` +
+  // on a phone (#92) a row is 44 px high, its decision is cut with an ellipsis, and when it stopped is for the wide page
+  const narrow = [' max-md:whitespace-nowrap max-md:py-0', ' max-md:w-full max-md:max-w-0 max-md:truncate max-md:py-0',
+    ' max-md:whitespace-nowrap max-md:py-0', ' hidden md:table-cell'];
+  return list.map((w) => `<tr data-key="waits/${esc(w.queue)}/${w.id}" data-open-job="${esc(w.queue)}/${w.id}" class="anim-in cursor-pointer hover:bg-slate-800/60 max-md:h-11">` +
     [name(w), `<span class="text-slate-200" title="${esc('From ' + (WHY[w.why] || w.why))}">${esc(w.text)}</span>`,
       w.url ? `<a href="${esc(w.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">${esc(w.link)}</a>` : '',
       `<span class="whitespace-nowrap">${esc(at(w.stopped))} · <span data-since="${w.stopped}" class="tabular-nums"></span></span>`]
-      .map((c) => `<td class="px-2 py-1.5 align-middle">${c}</td>`).join('') + '</tr>').join('');
+      .map((c, i) => `<td class="px-2 py-1.5 align-middle${narrow[i]}">${c}</td>`).join('') + '</tr>').join('');
 }
 // The group's count, in the amber of the "waits for you" mark (#76); nothing at 0.
 function waitsCount(n) {
@@ -903,7 +921,7 @@ function tabTitle(n) {
 function drawWaits(list) {
   $('waits-group').hidden = !list.length;
   morph($('waits'), list.length ? `<div class="overflow-hidden rounded-lg border border-amber-900/60"><table class="w-full border-collapse">
-    <thead class="bg-slate-900"><tr>${['Activity', 'Waits for you', 'Link', 'Stopped'].map((h) => `<th class="${TH}">${esc(h)}</th>`).join('')}</tr></thead>
+    <thead class="bg-slate-900"><tr>${['Activity', 'Waits for you', 'Link', 'Stopped'].map((h, i) => `<th class="${TH}${i === 3 ? ' hidden md:table-cell' : ''}">${esc(h)}</th>`).join('')}</tr></thead>
     <tbody class="divide-y divide-slate-800">${waitsRows(list)}</tbody></table></div>` : '');
   morph($('count-waits'), waitsCount(list.length));
   document.title = tabTitle(list.length);
@@ -914,23 +932,24 @@ function renderTables() {
 function drawTables() {
   const s = state, byKey = rowsByKey(s);
   drawWaits(s.waits_for_you || []);
-  const run = arrange('running', byKey);
-  morph($('running'), table(['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''],
-    run.rows.map((x) => x.fold ? foldRow(x, 7) : tr(x.key, withStop(runningCells(x), x), x.parent)), empty('Nothing runs in the queues.', run.all)) +
+  const run = arrange('running', byKey), rh = ['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''], rn = narrowOf(rh);
+  morph($('running'), table(rh,
+    run.rows.map((x) => x.fold ? foldRow(x, 7) : tr(x.key, withStop(runningCells(x), x), x.parent, rn)), empty('Nothing runs in the queues.', run.all), rn) +
     outsideTable(s.outside || []));
 
   const que = arrange('queued', byKey), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
+  const qh = ['Kind', 'Activity', 'Needs', 'Waits', 'ETA', ''], qn = narrowOf(qh);
   const h = hel.map((j) => tr(`held/${j.issue}`, [
     kindTag('held'), `<span class="inline-block w-4"></span><span class="text-slate-100">${esc(j.label)}</span>`, icons({ icons: ['claude'] }),
-    pill('held', 'bg-slate-800 text-slate-400') + ' after ' + j.blockers.map((b) => '#' + b).join(', '), j.start ? `~${at(j.start)} → ~${at(j.end)}` : '']));
+    pill('held', 'bg-slate-800 text-slate-400') + ' after ' + j.blockers.map((b) => '#' + b).join(', '), j.start ? `~${at(j.start)} → ~${at(j.end)}` : ''], null, qn));
   if (!held('rows')) {   // a job is dragged: Queued is patched after the drop
-    morph($('queued'), table(['Kind', 'Activity', 'Needs', 'Waits', 'ETA', ''], pendingRows(que.rows).map((x) => tr(x.key, queuedCells(x).concat(stopButton(x.key, x.j.queue, x.where)), x.parent)).concat(h),
-      empty('Nothing waits.', que.all + s.held.length)));
+    morph($('queued'), table(qh, pendingRows(que.rows).map((x) => tr(x.key, queuedCells(x).concat(rowStop(stopButton(x.key, x.j.queue, x.where))), x.parent, qn)).concat(h),
+      empty('Nothing waits.', que.all + s.held.length), qn));
   }
 
-  const his = arrange('history', byKey);
-  morph($('history-rows'), table(['Kind', 'Activity', 'Needs', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'],
-    his.rows.map((x) => tr(x.key, historyCells(x), x.parent)), empty('Nothing finished.', his.all)));
+  const his = arrange('history', byKey), hh = ['Kind', 'Activity', 'Needs', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'], hn = narrowOf(hh);
+  morph($('history-rows'), table(hh,
+    his.rows.map((x) => tr(x.key, historyCells(x), x.parent, hn)), empty('Nothing finished.', his.all), hn));
   $('history-note').textContent = historyNote(s.history_from);
 
   for (const [id, n, of] of [['running', run.hits, run.all], ['queued', que.hits + hel.length, que.all + s.held.length],
@@ -952,12 +971,13 @@ function pendingRows(rows) {
 
 // ---- moving a waiting job (#72): only where the server has a token set; the server runs wbq move ----
 // A grip on each waiting job of Queued that is not under a session; the drag or the keys (above) move it among the
-// waiting jobs of its queue. A row without a grip keeps its place for one, so that the kinds line up.
+// waiting jobs of its queue. A row without a grip keeps its place for one, so that the kinds line up. The drag is for
+// the wide page: on a phone (#92) a waiting job is moved from its pane (paneMoves).
 function rowGrip(x) {
   if (!(state && state.stop) || x.where !== 'queued') return '';
-  if (x.parent || x.kids || !x.j.label) return '<span class="-ml-1 mr-1 inline-block w-4.5 align-middle"></span>';
+  if (x.parent || x.kids || !x.j.label) return '<span class="-ml-1 mr-1 hidden md:inline-block w-4.5 align-middle"></span>';
   return `<button type="button" data-row-grip="${esc(x.key)}" title="Drag to move it in its queue; or Alt+↑, Alt+↓" aria-label="Move ${esc(x.j.label)} in its queue: drag it, or Alt+Up and Alt+Down"
-    class="-ml-1 mr-1 inline-flex shrink-0 cursor-grab touch-none rounded p-0.5 align-middle text-slate-600 hover:bg-slate-700 hover:text-slate-300 focus:outline-none focus-visible:text-slate-300 focus-visible:ring-1 focus-visible:ring-sky-500 active:cursor-grabbing">${GRIP}</button>`;
+    class="-ml-1 mr-1 hidden md:inline-flex shrink-0 cursor-grab touch-none rounded p-0.5 align-middle text-slate-600 hover:bg-slate-700 hover:text-slate-300 focus:outline-none focus-visible:text-slate-300 focus-visible:ring-1 focus-visible:ring-sky-500 active:cursor-grabbing">${GRIP}</button>`;
 }
 // A move of a job: its queue shows the new order at once, and the server is asked; a refusal puts the order back.
 function rowMove(key, mv, order) {
@@ -1007,9 +1027,10 @@ function answerMove(go) {
   else { pending = null; if (state) renderTables(); }
 }
 const empty = (none, total) => total && filtering() ? 'Nothing matches the filter.' : none;
-// The last cell of a row, with its Stop where it has one.
+// The last cell of a row, with its Stop where it has one. On a phone (#92) the Stop is in the job's pane.
+const rowStop = (b) => b && `<span class="contents max-md:hidden">${b}</span>`;
 function withStop(cells, x) {
-  const b = stopButton(x.key, x.j.queue, x.where);
+  const b = rowStop(stopButton(x.key, x.j.queue, x.where));
   return b ? cells.slice(0, -1).concat(`<span class="flex items-center justify-end gap-2">${cells[cells.length - 1]}${b}</span>`) : cells;
 }
 
@@ -1018,7 +1039,7 @@ function withStop(cells, x) {
 // the token is asked there once, as the settings ask it, and kept in this browser.
 function stopButton(key, queue, where) {
   if (!(state && state.stop) || !['builds', 'sessions'].includes(queue) || !['running', 'queued'].includes(where)) return '';
-  return `<button type="button" data-stop="${esc(key)}" data-where="${where}" title="Stop it" class="rounded border border-rose-900 px-1.5 text-[11px] leading-5 text-rose-300 hover:bg-rose-950">Stop</button>`;
+  return `<button type="button" data-stop="${esc(key)}" data-where="${where}" title="Stop it" class="rounded border border-rose-900 px-1.5 text-[11px] leading-5 text-rose-300 hover:bg-rose-950 max-md:min-h-11 max-md:px-3">Stop</button>`;
 }
 function stopText(j, where) {
   const what = `${ID[j.queue]}${j.id} ${j.label}`;
@@ -1120,16 +1141,16 @@ function matches(j, finished) {
   return true;
 }
 function chip(attr, value, label, on) {
-  return `<button type="button" ${attr}="${esc(value)}" aria-pressed="${on}" class="rounded px-2 py-0.5 ${on ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'}">${esc(label)}</button>`;
+  return `<button type="button" ${attr}="${esc(value)}" aria-pressed="${on}" class="rounded px-2 py-0.5 max-md:min-h-11 max-md:whitespace-nowrap ${on ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'}">${esc(label)}</button>`;
 }
 function renderFilter() {
-  const group = (title, inner) => `<span class="flex items-center gap-1"><span class="mr-1 text-slate-500">${title}</span>${inner}</span>`;
+  const group = (title, inner) => `<span class="flex items-center gap-1 max-md:flex-wrap"><span class="mr-1 text-slate-500">${title}</span>${inner}</span>`;
   $('filter').innerHTML =
     group('Kind', ['session', 'plan', 'build'].map((k) => chip('data-kind', k, k, filter.kinds.has(k))).join('')) +
-    `<input id="filter-q" type="search" value="${esc(filter.q)}" placeholder="issue, label or a word of the command" aria-label="Text" class="w-64 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none">` +
+    `<input id="filter-q" type="search" value="${esc(filter.q)}" placeholder="issue, label or a word of the command" aria-label="Text" class="w-64 max-md:min-h-11 max-md:w-full rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none">` +
     group('History', Object.entries(OUTCOME).map(([v, l]) => chip('data-outcome', v, l, filter.outcome === v)).join('') +
       '<span class="mx-1 text-slate-700">|</span>' + Object.entries(WHEN).map(([v, l]) => chip('data-when', v, l, filter.when === v)).join('')) +
-    `<button type="button" id="filter-clear" ${filtering() ? '' : 'hidden'} class="ml-auto text-slate-500 hover:text-slate-300">clear</button>`;
+    `<button type="button" id="filter-clear" ${filtering() ? '' : 'hidden'} class="ml-auto text-slate-500 hover:text-slate-300 max-md:min-h-11">clear</button>`;
 }
 function setFilter(change, typed) {
   change();
@@ -1308,6 +1329,7 @@ function renderDetail(d) {
   const stop = stopButton(`${d.queue}/${d.id}`, d.queue, d.state === 'queued' ? 'queued' : ['running', 'stalled'].includes(d.state) ? 'running' : '');
   let html = closeBar(`${icons(d)} <span class="text-base font-semibold text-slate-100">${esc(d.label)}</span> <span class="text-slate-500">${esc(d.queue)} ${d.queue === 'held' ? '' : (ID[d.queue] || '') + d.id}</span>${stop ? ' <span class="ml-2 inline-block align-middle">' + stop + '</span>' : ''}`);
   const len = d.end && d.start ? d.end - d.start : d.start ? now() - d.start : null;
+  if (d.state === 'queued' && state && state.stop) html += paneMoves(`${d.queue}/${d.id}`, dragItems('rows', d.queue).map(itemId));
   html += dl([
     ['State', esc(d.state) + (d.source === 'log' ? ' <span class="text-xs text-slate-500">(from the watcher\'s log: the queue no longer keeps this job)</span>' : '')],
     ['Issue', d.issue ? `<a href="${esc(d.issue_url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${d.issue}</a>` : ''],
@@ -1354,9 +1376,22 @@ function renderDetail(d) {
   syncLog(d);
   tick();
 }
+// The pane's bar: its title and its close. It stays at the top while the pane scrolls (#94), with a thin line under
+// it once scrolled (the pane's data-scrolled). On a phone (#92), where the pane is full screen, it holds a back
+// button before the title in place of the ×. Its padding, line and margin keep the 12 px under the title of before.
 function closeBar(title) {
-  return `<div class="mb-3 flex items-start justify-between gap-2"><div>${title}</div>
-    <button id="close" title="Close" class="rounded px-2 text-lg leading-none text-slate-500 hover:bg-slate-800 hover:text-slate-200">×</button></div>`;
+  return `<div class="sticky top-0 z-10 -mx-4 mb-[3px] flex items-start justify-between gap-2 border-b border-transparent bg-slate-900 px-4 pt-4 pb-2 group-data-scrolled/pane:border-slate-800 max-md:items-center max-md:pt-1 max-md:pb-1">
+    <button type="button" data-close="back" aria-label="Back to the list" title="Back to the list" class="-ml-2 flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-800 hover:text-slate-200 md:hidden"><svg viewBox="0 0 16 16" class="h-5 w-5" aria-hidden="true"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <div class="min-w-0 flex-1">${title}</div>
+    <button type="button" data-close="cross" title="Close" class="hidden rounded px-2 text-lg leading-none text-slate-500 hover:bg-slate-800 hover:text-slate-200 md:block">×</button></div>`;
+}
+// A waiting job's move, in its pane, on a phone (#92): one place up or down among the waiting jobs of its queue that
+// have a grip on the wide page (order, as dragItems gives them); none for another job.
+function paneMoves(key, order) {
+  const i = order.indexOf(key);
+  if (i < 0) return '';
+  const b = (dir, label, off) => `<button type="button" data-pane-move="${dir}"${off ? ' disabled' : ''} class="min-h-11 rounded border border-slate-700 px-3 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40">${label}</button>`;
+  return `<div class="mb-3 flex gap-2 md:hidden">${b('up', 'Move up', i === 0)}${b('down', 'Move down', i === order.length - 1)}</div>`;
 }
 
 // ---- a job's log in the pane (#59): a build's, as a CI job's; a session's window ----
@@ -1596,6 +1631,27 @@ async function loadDetail() {
   } catch (e) { /* the next push tries again */ }
   detailBusy = false;
 }
+// ---- the page on a phone (#92): below Tailwind's md, the charts are behind the menu button of the header, and
+// slide over the page from the left; a tap outside, the button again, Escape or a pane that opens shuts them. The
+// pane opens over the page, full screen, and the list under it keeps its place. On a wide page the charts stay. ----
+let chartsOpen = false;
+const narrow = () => !!(window.matchMedia && window.matchMedia('(max-width: 47.99rem)').matches);
+function chartsAfter(open, act) {
+  if (act === 'menu') return !open;
+  if (['outside', 'escape', 'pane'].includes(act)) return false;
+  return open;
+}
+function setCharts(open) {
+  chartsOpen = open;
+  $('charts').toggleAttribute('data-open', open);
+  $('menu').setAttribute('aria-expanded', String(open));
+  $('scrim').hidden = !open;
+}
+// The bar's line, once the pane is scrolled (#94). The pane's own attribute: a patch of the pane keeps it.
+$('pane').addEventListener('scroll', () => {
+  const p = $('pane');
+  if (p.scrollTop > 0) p.dataset.scrolled = ''; else delete p.dataset.scrolled;
+}, { passive: true });
 // The pane slides in and out; it takes no click while it goes.
 let paneOut = null;
 function showPane(open) {
@@ -1631,6 +1687,7 @@ function fromHash() {
   const kk = pane.match(/^kpi\/((?:defects|stops)\/[^/]+\/[a-z]+|pieces\/[^/]+)$/);
   kpiKey = kk ? kk[1] : null;
   showPane(!!(detailKey || resourceKey || kpiKey));
+  if (paneKey()) setCharts(chartsAfter(chartsOpen, 'pane'));   // on a phone the pane opens over the page, the charts shut
   for (const v of ['main', ...VIEWS]) $('view-' + v).hidden = v !== view;
   document.querySelectorAll('[data-view]').forEach((a) => a.classList.toggle('text-slate-100', a.dataset.view === view));
   if (state) { renderTables(); renderCharts(); renderResources(); }
@@ -1643,6 +1700,11 @@ function fromHash() {
 window.addEventListener('hashchange', fromHash);
 document.addEventListener('click', (e) => {
   if (!e.target.closest('#cards-menu')) $('cards-menu').open = false;
+  if (e.target.closest('#menu')) { setCharts(chartsAfter(chartsOpen, 'menu')); return; }
+  if (chartsOpen && !e.target.closest('#charts')) {   // a tap outside the charts shuts them; a tap on the dim page does no more
+    setCharts(chartsAfter(chartsOpen, 'outside'));
+    if (e.target.closest('#scrim')) return;
+  }
   if (e.target.closest('#cards-reset')) { setLayout(layoutOf(null)); return; }
   const sb = e.target.closest('[data-stop]');
   if (sb) { openStop(sb.dataset.stop, sb.dataset.where); return; }
@@ -1659,7 +1721,13 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('#settings-save')) { e.preventDefault(); saveSettings(); return; }
   if (e.target.closest('#token-forget')) { forgetToken(); return; }
   if (e.target.closest('a')) return;
-  if (e.target.closest('#close')) { closePane(); return; }
+  if (e.target.closest('[data-close]')) { closePane(); return; }
+  const pm = e.target.closest('[data-pane-move]');
+  if (pm && detailKey) {
+    const order = dragItems('rows', detailKey.split('/')[0]).map(itemId), mv = stepOf(order, detailKey, pm.dataset.paneMove === 'up');
+    if (mv) rowMove(detailKey, mv, afterMove(order, detailKey, mv));
+    return;
+  }
   const rs = e.target.closest('[data-resource]');
   if (rs) { if (resOpen(rs.dataset.resource)) closePane(); else openPane('resource/' + rs.dataset.resource); return; }
   const k = e.target.closest('[data-kind]');
@@ -1713,12 +1781,24 @@ function slide(el, open) {
   a.onfinish = () => { el.style.overflow = ''; el.style.pointerEvents = ''; if (!open) el.hidden = true; };
 }
 showFolds();
+// What Escape shuts: the topmost of what is open, one at a time; the pane not while a text box is typed in.
+function escapeCloses(s) {
+  if (s.drag) return 'drag';
+  if (s.dialog) return 'dialog';
+  if (s.menu) return 'menu';
+  if (s.charts) return 'charts';
+  if (s.pane && !s.typing) return 'pane';
+  return null;
+}
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (drag && !drag.settling) { press = null; endDrag(false); return; }   // the drag is cancelled: it goes back
-  if ($('stop-dialog').open) { stopping = null; return; }   // the dialog closes itself
-  if ($('cards-menu').open) { $('cards-menu').open = false; return; }
-  if (paneKey() && !e.target.closest('input')) closePane();
+  const shut = escapeCloses({ drag: !!drag && !drag.settling, dialog: $('stop-dialog').open, menu: $('cards-menu').open,
+    charts: chartsOpen && narrow(), pane: !!paneKey(), typing: !!e.target.closest('input') });
+  if (shut === 'drag') { press = null; endDrag(false); }   // the drag is cancelled: it goes back
+  else if (shut === 'dialog') stopping = null;   // the dialog closes itself
+  else if (shut === 'menu') $('cards-menu').open = false;
+  else if (shut === 'charts') setCharts(chartsAfter(chartsOpen, 'escape'));
+  else if (shut === 'pane') closePane();
 });
 
 async function loadRange() {

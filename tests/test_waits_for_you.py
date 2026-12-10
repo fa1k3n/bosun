@@ -85,6 +85,12 @@ class WaysOut(unittest.TestCase):
         done = [row('issue-40', outcome='PR #140 changes requested')]
         self.assertEqual(for_you(done, starts=[{'label': 'issue-40', 'issue': 40, 'start': NOW - H}]), [])
 
+    def test_a_session_of_the_same_issue_queued_again(self):
+        # the owner answered and the piece is queued again: it no longer waits for the owner, though it has not started
+        done = [row('issue-40', outcome='PR #140 changes requested')]
+        self.assertEqual(for_you(done, starts=[{'id': 90, 'label': 'issue-40', 'issue': 40, 'start': None,
+                                                'queued': True}]), [])
+
     def test_its_pull_request_merged(self):
         done = [row('issue-40', outcome='PR #140 changes requested')]
         self.assertEqual(for_you(done, prs={40: pr(140, 'MERGED', NOW - H)}), [])

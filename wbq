@@ -523,7 +523,8 @@ watch() {
     n=$(printf '%s\n' "$br" | sed -n 's/^issue-\([0-9]*\)-.*/\1/p'); [ -n "$n" ] || continue
     if [ "$draft" = true ]; then
       [ -e "$W/told-$pr-$head" ] && continue
-      running "issue-$n" && tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "issue-$n" || continue
+      running "issue-$n" || continue
+      tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "issue-$n" || continue
       log "PR #$pr: no longer merges with main; told issue-$n"
       [ "$dry" = 1 ] && continue
       line="From the watcher: PR #$pr no longer merges with main, so no checks will run on it. Merge origin/main into $br"

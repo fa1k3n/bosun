@@ -977,6 +977,57 @@ def for_you(done, starts, issues, comments, pr_of_issue):
     return out
 
 
+def read_queue(q):
+    """The jobs of a queue, with when each was queued, started and ended (tsp -i)."""
+    jobs = tsp_jobs(q) or []
+    for j in jobs:
+        if j['state'] in ('running', 'finished', 'queued'):
+            info = tsp_info(j)
+            j.update(start=info['start'], end=info['end'], enqueued=info['enqueued'], exit_status=info['exit_status'])
+    return jobs
+
+
+def logged_only(sessions, log):
+    """The sessions the watcher's log saw end whose job the queue no longer keeps (past WBQ_KEEP)."""
+    in_tsp = {j['id'] for j in sessions}
+    return [dict(x, queue='sessions', state='finished', cmd='', source='log')
+            for x in logged_sessions(log) if x['id'] not in in_tsp]
+
+
+def waiting(sessions, done, log, issues):
+    """The rows of Waits for you, from the sessions' queue, the finished rows (done: of any queue, the sessions' with
+    their outcome), the watcher's log and its issues file. Sets "waits" on each finished session that waits."""
+    for d in done:
+        if d['queue'] == 'sessions':
+            w = waits_for_you(d, log)
+            if w is not None:
+                d['waits'] = w
+    starts = [{'id': j['id'], 'label': j['label'], 'issue': issue_of(j['label']), 'start': j.get('start')}
+              for j in sessions if j['state'] in ('running', 'finished')] + \
+        [{'id': j['id'], 'label': j['label'], 'issue': issue_of(j['label']), 'start': None, 'queued': True}
+         for j in sessions if j['state'] == 'queued'] + \
+        [{'id': x['id'], 'label': x['label'], 'issue': x['issue'], 'start': x['start']}
+         for x in done if x['queue'] == 'sessions']
+    for ln in log:
+        m = re.match(r'^\S+: started as s(\d+)', ln['text'])
+        if m:
+            starts.append({'id': int(m.group(1)), 'label': ln['name'], 'issue': issue_of(ln['name']), 'start': ln['t']})
+    return for_you(done, starts, issues, KPI_COMMENTS.get(), pr_of)
+
+
+def waits_now():
+    """The rows of Waits for you as the page has them, without the rest of the page: the sessions' queue, the watcher's
+    log and files, and the reports. The watcher's pass reads them for the notification to the owner's phone (#90)."""
+    log, issues = LOG.get(), ISSUES.get()
+    sessions = read_queue('sessions')
+    done = [{'queue': 'sessions', 'id': j['id'], 'label': j['label'], 'issue': issue_of(j['label']),
+             'start': j.get('start'), 'end': j.get('end'), 'outcome': outcome(j, log)}
+            for j in sessions if j['state'] == 'finished'] + \
+        [{'queue': 'sessions', 'id': x['id'], 'label': x['label'], 'issue': issue_of(x['label']), 'start': x['start'],
+          'end': x['end'], 'outcome': x['why']} for x in logged_only(sessions, log)]
+    return waiting(sessions, done, log, issues)
+
+
 def outcome(job, log):
     """What the watcher said ended a session or a planner round, after it began."""
     st = job.get('start') or 0
@@ -1119,21 +1170,13 @@ def collect():
     """Everything the page shows, but the samples' longer ranges."""
     now = time.time()
     log, issues = LOG.get(), ISSUES.get()
-    queues, sl = {}, slots()
-    for q in SOCKS:
-        queues[q] = tsp_jobs(q) or []
-        for j in queues[q]:
-            if j['state'] in ('running', 'finished', 'queued'):
-                info = tsp_info(j)
-                j.update(start=info['start'], end=info['end'], enqueued=info['enqueued'], exit_status=info['exit_status'])
+    queues, sl = {q: read_queue(q) for q in SOCKS}, slots()
     hist = eta.history(log)
     etas, held, meds = eta.forecast(int(now // 60 * 60), queues['sessions'], sl.get('sessions', 2), hist, issues,
                                     blocked(), SIZES)
     days, sessions = TOKENS.summary()
     # Sessions the watcher saw end whose job the queue no longer keeps (past WBQ_KEEP): history from its log alone.
-    in_tsp = {j['id'] for j in queues['sessions']}
-    logged = [dict(x, queue='sessions', state='finished', cmd='', source='log')
-              for x in logged_sessions(log) if x['id'] not in in_tsp]
+    logged = logged_only(queues['sessions'], log)
     keyed = [((j['queue'], j['id']), j.get('start')) for q in ('sessions', 'plans') for j in queues[q]
              if j['state'] in ('running', 'finished')] + [(('sessions', x['id']), x['start']) for x in logged]
     matched = match_sessions(keyed, sessions)
@@ -1181,23 +1224,8 @@ def collect():
         done.append({**base(x), 'start': x['start'], 'end': x['end'], 'run': int(x['end'] - x['start']),
                      'exit': None, 'outcome': x['why'], 'source': 'log'})
     done.sort(key=lambda x: (x.get('end') or 0, x['id']), reverse=True)
-    for d in done:
-        if d['queue'] == 'sessions':
-            w = waits_for_you(d, log)
-            if w is not None:
-                d['waits'] = w
     # Waits for you (#83): of every finished session, before History is cut to its rows; History keeps them too.
-    starts = [{'id': j['id'], 'label': j['label'], 'issue': issue_of(j['label']), 'start': j.get('start')}
-              for j in queues['sessions'] if j['state'] in ('running', 'finished')] + \
-        [{'id': j['id'], 'label': j['label'], 'issue': issue_of(j['label']), 'start': None, 'queued': True}
-         for j in queues['sessions'] if j['state'] == 'queued'] + \
-        [{'id': x['id'], 'label': x['label'], 'issue': x['issue'], 'start': x['start']}
-         for x in done if x['queue'] == 'sessions']
-    for ln in log:
-        m = re.match(r'^\S+: started as s(\d+)', ln['text'])
-        if m:
-            starts.append({'id': int(m.group(1)), 'label': ln['name'], 'issue': issue_of(ln['name']), 'start': ln['t']})
-    for_you_ = for_you(done, starts, issues, KPI_COMMENTS.get(), pr_of)
+    for_you_ = waiting(queues['sessions'], done, log, issues)
     done = done[:HISTORY_ROWS]
     for d in done:
         d['failed'] = failed(d)   # the log tells no exit: a session it saw end is done, unless it waits for the owner

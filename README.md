@@ -164,6 +164,22 @@ no CPU time for an hour (the last two from what the dashboard has seen since it 
   time and link, for Waits for you (#83); it is also read for an open issue outside those milestones that a session of
   the watcher's log ran. The plans' refs are fetched at the project's pace.
 
+- **A row coming into Waits for you** (see the dashboard) sends one notification to the owner's phone, through
+  [ntfy](https://ntfy.sh): the row's label and "waits for you" (`issue-651 waits for you`), never words of the
+  decision or the report. A tap opens the page. Each row is notified once: the log says `<label>: s<id> waits for you;
+  notified the owner's phone`, and the next pass reads it. A later stop of the same label is a new session, so a new
+  row, and notifies again. A send that fails is logged once and tried again on the next pass; it never stops the pass.
+  It is off unless set, in `~/.config/wbq/notify.env` (`web/notify.py`):
+
+  ```
+  WBQ_NOTIFY_SERVER=https://ntfy.sh          # the ntfy server; the owner's own server later (#93)
+  WBQ_NOTIFY_TOPIC=<a long random word>      # a secret: whoever knows it reads the notifications
+  WBQ_NOTIFY_PAGE=http://192.168.1.187:8642/ # the page's address on the phone, opened by a tap (optional)
+  ```
+
+  Keep the file to yourself (`chmod 600`), as `web.env`. The topic is never written to the log or printed. In the
+  ntfy app, subscribe to the same topic on the same server. The file is read on each pass: no restart is needed.
+
 On the issue, the bot says where the piece is: **`[enqueued]`** when it is queued (with the host and the session's id;
 its place in the queue is `wbq`'s to show, as it changes), and **`[started]`** when it has a slot (with `wbq attach issue-<n>` to watch it).
 `wbq enqueue <n>` by hand assigns the bot and says `[enqueued]` too, so every issue in the queue carries the bot.
@@ -255,7 +271,8 @@ first line; or the comment's first sentence), a link to the comment, or to the p
 the tab's title begins with it ("(2) Bosun"). The session keeps its row in History too. The last `[session]` comment
 is read by the watcher with the other marks of the comments (`web/kpi.py`): of the issues of the charts' milestones,
 and of any open issue a session of the log ran, read again only when the issue's `updatedAt` moves; so the page asks
-no network.
+no network. Where it is set, the watcher sends the owner's phone one notification for each row that comes in (see
+The watcher).
 
 A session (or a planner round) is a row, and the builds and test runs it started are indented rows under it, in its
 group whatever their own state (a running session's finished build is under it in Running, and says it ended). A build
@@ -390,7 +407,8 @@ the shapes of real ones (`tests/samples/logs/`: cargo's failed tests and failed 
 the tokens and the matching of a transcript to a job, the groups of the page, the ETA at a fixed time, and the resources
 (the settings file, the slots that fit, the token, Claude's usage from a status line, a box's fill, the warnings), and the
 charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start and end, before and during the build,
-the lead time, per milestone, the 15-minute cache of the project), the sessions outside the queues (on a process table
+the lead time, per milestone, the 15-minute cache of the project), the notification to the owner's phone (sent to a
+stand-in ntfy on `127.0.0.1`, never the network), the sessions outside the queues (on a process table
 of the tests' own, `WBQ_PROC`; every other test is given an empty one, whatever runs on the machine), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML) run in node where it is installed; `wbq` itself

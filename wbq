@@ -56,7 +56,8 @@
 #                                     say [started] on an issue whose session got a slot, close the window of a finished
 #                                     session, mark a stuck one stalled, close a planner's window after its round's [end]
 #                                     and comment [planned], list a merged piece's leftovers (it removes nothing; it never
-#                                     runs wb accept), keep the figures of the dashboard's charts of quality; -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
+#                                     runs wb accept), keep the figures of the dashboard's charts of quality, send the owner's phone one
+#                                     notification for each row coming into Waits for you (~/.config/wbq/notify.env); -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
 # wbq statusline                      a status line command for Claude Code: it keeps the plan's usage that Claude Code gives
 #                                     it (the 5-hour and 7-day windows), for the dashboard; the sessions wbq starts use it
 # wbq web                             the dashboard: a live page of the queues, the load and memory, the tokens,
@@ -573,6 +574,10 @@ watch() {
       [ "$dry" = 1 ] || : > "$W/$name-s$id.stalled"
     fi
   done
+  # A row coming into Waits for you sends one notification to the owner's phone, where ~/.config/wbq/notify.env sets
+  # it (#90); web/notify.py has the rule. Each line it prints is a line of the log, which tells the next pass it was sent.
+  if [ "$dry" = 1 ]; then python3 "$WEB/notify.py" pass -n; else python3 "$WEB/notify.py" pass; fi |
+    while IFS= read -r line; do log "$line"; done
   # A planner round is over when its [end] is on the plan's ref after the job began: its window is closed, and the bot
   # says once on the issue what the round left (the first [end] after the job began is its round). The window's session may stay open after the take-back (watchbill#706).
   # wbq never accepts a plan.

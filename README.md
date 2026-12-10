@@ -324,6 +324,18 @@ motion the gap and the outline show, with no sliding); a figure that changes eas
 between updates. All of it takes 150–300 ms, takes no click, and none of it plays where the browser asks for reduced
 motion (`prefers-reduced-motion`).
 
+**On a phone** (#92). Below 768 px wide (Tailwind's `md`) the page is one column. The charts are behind the menu
+button at the left of the header: a tap slides them over the page from the left, and a tap outside, the button again,
+Escape or a pane that opens shuts them. The activity takes the whole width, with the columns that matter; a long label
+or outcome is cut with an ellipsis, and nothing scrolls sideways. A row's detail opens over the page, full screen, with
+a back button at its top; closing it returns to the list where it was. Rows and buttons are at least 44 px high. A
+waiting job is dragged on the wide page only: on a phone a row's Stop, and Move up and Move down for a waiting job, are
+in its pane. At 768 px and over the page is as before.
+
+**The pane's bar** (#94). The title and the close of the pane stay at its top while it scrolls, with a thin line under
+them once scrolled; on a phone the bar holds the back button. Escape closes the pane (not while a text box is typed
+in); where the charts are open on a phone, it shuts them first.
+
 Above the groups, a filter: by kind, by text (every word must be found in the row: its label, `#<issue>`, its id, a
 word of its command, its issue's labels or its outcome), and for the history by outcome (done, failed: a build ended by a fault of the machine, a session with a non-zero exit
 or that waits for the owner; #78)

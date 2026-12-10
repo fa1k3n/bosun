@@ -750,7 +750,14 @@ function tr(key, cells, sub) {
 const ID = { builds: 'b', sessions: 's', plans: 'p', outside: 'pid ' };
 const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>`;
 const pill = (text, cls) => `<span class="rounded px-1.5 py-0.5 text-[11px] ${cls}">${esc(text)}</span>`;
+// A build's end (#78): its exit status as plain grey text, never red or green, nor "failed" or "done"; red only for a
+// fault of the machine (server.py's fault), in its words: "killed (OOM)", "stopped", "timed out", "could not run".
+function buildEnd(j) {
+  if (j.fault) return pill(j.fault, 'bg-rose-950 text-rose-300');
+  return j.exit != null ? `<span class="text-[11px] text-slate-400">exit ${esc(j.exit)}</span>` : '';
+}
 function outcomePill(j) {
+  if (j.queue === 'builds') return buildEnd(j);
   const o = j.outcome || (j.exit === '0' ? 'done' : j.exit != null ? `failed(${j.exit})` : '');
   const bad = j.exit && j.exit !== '0';
   // a session ended on a report that waits for the owner (#76): marked, with the report's first lines on hover
@@ -821,8 +828,8 @@ function arrange(group, byKey) {
 // A session's many short builds read as something restarting (#59's last comment). Under a running session, its
 // finished builds but the newest fold into one line, "6 earlier builds, all ok" or "6 earlier builds, 2 failed", below
 // the builds that run or wait (or, where none does, the newest finished one); a click on the line unfolds them. A failed
-// build stays in sight, folded or not. Fewer than two earlier builds are not folded. kids are newest first, each with where, its own group (history: finished).
-function failedOf(j) { return j.exit != null && j.exit !== '0'; }
+// build, one a fault of the machine ended (#78), stays in sight, folded or not. Fewer than two earlier builds are not folded. kids are newest first, each with where, its own group (history: finished).
+function failedOf(j) { return !!j.failed; }
 function foldEarlier(kids, unfolded) {
   const done = kids.filter((c) => c.where === 'history'), head = kids.filter((c) => c.where !== 'history');
   if (!head.length && done.length) head.push(done.shift());
@@ -1073,7 +1080,7 @@ function picks(j) { return !filter.kinds.size || filter.kinds.has(KIND[j.queue])
 // Every word of the text is found in the row: its label, issue (#n), id, command, the issue's labels or the outcome.
 function matches(j, finished) {
   if (filter.q) {
-    const hay = [j.label, j.issue ? '#' + j.issue : '', (ID[j.queue] || '') + j.id, j.cmd, ...(j.labels || []), j.outcome, KIND[j.queue], j.waits != null ? 'waits for you' : '']
+    const hay = [j.label, j.issue ? '#' + j.issue : '', (ID[j.queue] || '') + j.id, j.cmd, ...(j.labels || []), j.outcome, j.fault, KIND[j.queue], j.waits != null ? 'waits for you' : '']
       .join(' ').toLowerCase();
     if (!filter.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w))) return false;
   }
@@ -1282,7 +1289,7 @@ function renderDetail(d) {
     ['Blocked by', d.blockers ? d.blockers.map((b) => '#' + b).join(', ') : ''],
     ['Queued', at(d.enqueued)], ['Started', at(d.start)], ['Ended', at(d.end)],
     ['Length', len != null ? dur(len) : ''],
-    ['Outcome', (d.outcome ? esc(d.outcome) : d.exit != null ? (d.exit === '0' ? 'done' : `failed (${esc(d.exit)})`) : '') +
+    ['Outcome', (d.queue === 'builds' ? buildEnd(d) : d.outcome ? esc(d.outcome) : d.exit != null ? (d.exit === '0' ? 'done' : `failed (${esc(d.exit)})`) : '') +
       (d.waits != null ? ' ' + pill('waits for you', 'bg-amber-950 text-amber-300') : '')],
     ['Plan', d.plan ? `<code class="text-xs">${esc(d.plan)}</code>` : ''],
     ['Command', d.cmd ? `<code class="break-all text-xs text-slate-400">${esc(d.cmd)}</code>` : ''],
@@ -1299,7 +1306,7 @@ function renderDetail(d) {
   if (d.builds) {
     html += h3('Builds') + table(['Build', 'State', 'Time', 'Exit'], d.builds.map((b) => tr(`builds/${b.id}`, [
       `${icon('container')} <span class="text-slate-100">${esc(b.label)}</span> <span class="text-xs text-slate-500">b${b.id}</span>`, esc(b.state),
-      b.state === 'running' ? `<span data-since="${b.start}"></span>` : dur(b.run), esc(b.exit ?? '')])), 'No build of this session in the queue.');
+      b.state === 'running' ? `<span data-since="${b.start}"></span>` : dur(b.run), buildEnd(b)])), 'No build of this session in the queue.');
   }
   if (d.rounds && d.rounds.length) {
     html += h3('Rounds of the plan') + `<ul class="space-y-0.5">${d.rounds.map((r) => `<li class="flex gap-2"><span class="w-20 shrink-0 text-slate-500 tabular-nums">${at(r.t)}</span><span>${

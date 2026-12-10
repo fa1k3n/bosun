@@ -42,7 +42,7 @@ H15 = 'held          waits      issue-15                         after #99'
 S48 = 'sessions 48   failed(1)  issue-10                 0h30m   '
 S47 = 'sessions 47   done       issue-9                  0h04m   '
 B7 = 'builds   7    running    issue-11/suite           0h15m   '
-B6 = 'builds   6    failed(2)  issue-9/check            0h01m   '
+B6 = 'builds   6    exit 2     issue-9/check            0h01m   '
 P3 = 'plans    3    running    plan-20                  0h39m   '
 
 
@@ -98,7 +98,7 @@ class Wbq(Base):
         self.assertEqual(self.wbq(), [HEAD, B7.rstrip(), S49, S50, S51, P3.rstrip(), H14, H15, '', 'windows:'])
 
     def test_filters(self):
-        self.assertEqual(self.wbq('done'), [HEAD, B6.rstrip(), 'builds   5    done       tidy                     0h00m',
+        self.assertEqual(self.wbq('done'), [HEAD, B6.rstrip(), 'builds   5    exit 0     tidy                     0h00m',
                                             S48.rstrip(), S47.rstrip()])
         self.assertEqual(self.wbq('queued'), [HEAD, S51, H14, H15])
         self.assertEqual(self.wbq('issue-11'), [HEAD, B7.rstrip(), S49])

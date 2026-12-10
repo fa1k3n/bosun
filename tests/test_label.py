@@ -51,7 +51,7 @@ class Wbq(unittest.TestCase):
             self.assertEqual((r.returncode, r.stderr), (0, ''))
             return [line.rstrip() for line in r.stdout.splitlines()]
         out = wbq('-v', 'builds', 'done')
-        self.assertIn('builds   8    done       issue-11/loop            0h00m', out)
+        self.assertIn('builds   8    exit 0     issue-11/loop            0h00m', out)
         self.assertIn('         sh -c for i in 1 2; do [ "$i" = 30 ] && break; done', out)
         self.assertIn('builds   9    queued', wbq('builds', 'queued'))
         self.assertIn('builds   10   running    issue-12/check', wbq('builds', 'running'))

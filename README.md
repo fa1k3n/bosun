@@ -251,6 +251,17 @@ builds, 2 failed", below the build that runs or waits (or, where none does, the 
 builds do not read as something restarting; a click on the line unfolds them, and a failed build stays in sight folded
 or not. Two or more earlier builds fold; while the filter picks rows, nothing folds.
 
+**A build's exit status is shown plainly** (#78). A build's tests that fail are its session's: it runs them, reads them
+and acts on them, and a session built tests first fails its builds on purpose. So a finished build shows its exit
+status as grey text ("exit 0", "exit 101") in its row and its detail, never red or green, nor "failed" or "done". Red
+is for a fault of the machine alone, in words: "stopped" (`wbq stop`, from the watcher's log), "killed (OOM)" (a kill,
+signal 9, of a build with a cap of memory), "killed by signal N" (task-spooler's "killed by signal N", or an exit of 129
+to 192, as `wbq run-build`'s shell gives for its command), "timed out" (124, `timeout`'s) and "could not run"
+(task-spooler's -1 with no signal, as for "Failed to find executable"). "failed" in the History filter and the fold
+line counts these faults and the sessions that did not end well or that wait for the owner; a session's outcome shows
+as before. `wbq` lists a finished build the same way: `exit 101`, `stopped`, `signal 9`, `timed out`, `not run`. A
+build's log is unchanged: its failure is still shown first.
+
 **Stop** (#62). Where a token is set, each running or queued build and session has a Stop button, on its row and in
 its pane; a planner round has none. A dialog says what is lost ("s55 issue-660 has run 40m; what it has not committed is
 lost") and asks the token once, as the settings do. The page runs `wbq stop` (see above), and the watcher's log has the
@@ -279,7 +290,8 @@ between updates. All of it takes 150–300 ms, takes no click, and none of it pl
 motion (`prefers-reduced-motion`).
 
 Above the groups, a filter: by kind, by text (every word must be found in the row: its label, `#<issue>`, its id, a
-word of its command, its issue's labels or its outcome), and for the history by outcome (done, failed: a non-zero exit)
+word of its command, its issue's labels or its outcome), and for the history by outcome (done, failed: a build ended by a fault of the machine, a session with a non-zero exit
+or that waits for the owner; #78)
 and time (today, 7 days, all). The filter applies to every row: a build that matches shows with its session above it,
 open, even where the session does not match. It is kept in the page's address (`?kind=build&outcome=failed&q=659&when=7d`, beside
 `#job/<queue>/<id>` of the open detail), so a filtered view can be bookmarked.

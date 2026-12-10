@@ -894,6 +894,81 @@ def waits_for_you(job, log):
     return None
 
 
+# ---- Waits for you (#83): every finished session that stopped for the owner, until its piece moves on ----
+
+ONE_LINE = 200   # the most characters of a row's decision
+WAIT_LINE = re.compile(r'waits for the owner', re.I)
+CHANGES_RE = re.compile(r'^PR #\d+ changes requested$')
+COMMENT_RE = re.compile(r'^#\d+ waits for the owner$')   # the watcher's line of the comment (wbq's finished())
+
+
+def plain_line(line):
+    """A line of markdown as plain words: no heading marks, quotes, bold or backticks."""
+    return re.sub(r'\*\*|__|`', '', re.sub(r'^\s*(?:#+|>)\s*', '', line)).strip()
+
+
+def decision(head):
+    """The one line of a report that waits for the owner: its first line that says so, else its first line that has
+    words."""
+    lines = [plain_line(x) for x in (head or '').splitlines()]
+    lines = [x for x in lines if x]
+    line = next((x for x in lines if WAIT_LINE.search(x)), lines[0] if lines else '')
+    return line[:ONE_LINE]
+
+
+def first_sentence(line):
+    """The first sentence of a comment's first line, without its "[session]" mark."""
+    text = plain_line(re.sub(r'^\[session\]\s*', '', line or ''))
+    m = re.search(r'[.!?](?=\s|$)', text)
+    return (text[:m.end()] if m else text)[:ONE_LINE]
+
+
+def for_you(done, starts, issues, comments, pr_of_issue):
+    """The rows of Waits for you, the newest stop first. done: the finished rows of History; starts: every session
+    started ({id, label, issue, start}: the queue's and the watcher's log's; the log says a start a few seconds after
+    the queue, so a session's own id is never newer than itself); issues: the watcher's issues file;
+    comments: kpi/comments.json, whose "session" is the issue's last [session] comment; pr_of_issue(n): its pull
+    request. A session is in where its report waits for the owner (#76), it ended on a review that requests changes, or
+    the issue's last [session] comment, said after it began, waits for the owner (or the watcher said it ended on one).
+    It leaves where a session of its label or issue started after it, its issue's pull request was merged after it
+    began, or its issue is closed. Nothing is kept: it is worked out from these each time."""
+    out = []
+    for d in done:
+        if d.get('queue') != 'sessions' or d.get('start') is None:
+            continue
+        n, st, o = d.get('issue'), d['start'], d.get('outcome') or ''
+        last = (comments.get(str(n)) or {}).get('session') if n else None
+        said = last if last and kpi.WAIT.match(last.get('first') or '') and last['t'] >= st else None
+        if d.get('waits') is not None:
+            why, text = 'report', decision(d['waits'])
+        elif said or COMMENT_RE.match(o):
+            why, text = 'comment', first_sentence(said['first']) if said else o
+        elif CHANGES_RE.match(o):
+            why, text = 'changes requested', o
+        else:
+            continue
+        if any(x['start'] is not None and x['start'] > st and x.get('id') != d['id'] and
+               (x['label'] == d['label'] or (n and x.get('issue') == n)) for x in starts):
+            continue
+        if n and (issues.get(str(n)) or {}).get('state') == 'CLOSED':
+            continue
+        pr = pr_of_issue(n) if n else None
+        if pr and pr['state'] == 'MERGED' and (pr.get('merged') or 0) > st:
+            continue
+        if said:
+            url, link = said.get('url'), 'comment'
+        elif pr:
+            url, link = pr['url'], f"PR #{pr['number']}"
+        elif n:
+            url, link = f'https://github.com/{REPO}/issues/{n}', f'#{n}'
+        else:
+            url, link = None, None
+        out.append({'queue': d['queue'], 'id': d['id'], 'label': d['label'], 'issue': n, 'why': why, 'text': text,
+                    'url': url, 'link': link, 'stopped': d.get('end')})
+    out.sort(key=lambda w: (w['stopped'] or 0, w['id']), reverse=True)
+    return out
+
+
 def outcome(job, log):
     """What the watcher said ended a session or a planner round, after it began."""
     st = job.get('start') or 0
@@ -1095,12 +1170,23 @@ def collect():
         done.append({**base(x), 'start': x['start'], 'end': x['end'], 'run': int(x['end'] - x['start']),
                      'exit': None, 'outcome': x['why'], 'source': 'log'})
     done.sort(key=lambda x: (x.get('end') or 0, x['id']), reverse=True)
-    done = done[:HISTORY_ROWS]
     for d in done:
         if d['queue'] == 'sessions':
             w = waits_for_you(d, log)
             if w is not None:
                 d['waits'] = w
+    # Waits for you (#83): of every finished session, before History is cut to its rows; History keeps them too.
+    starts = [{'id': j['id'], 'label': j['label'], 'issue': issue_of(j['label']), 'start': j.get('start')}
+              for j in queues['sessions'] if j['state'] in ('running', 'finished')] + \
+        [{'id': x['id'], 'label': x['label'], 'issue': x['issue'], 'start': x['start']}
+         for x in done if x['queue'] == 'sessions']
+    for ln in log:
+        m = re.match(r'^\S+: started as s(\d+)', ln['text'])
+        if m:
+            starts.append({'id': int(m.group(1)), 'label': ln['name'], 'issue': issue_of(ln['name']), 'start': ln['t']})
+    for_you_ = for_you(done, starts, issues, KPI_COMMENTS.get(), pr_of)
+    done = done[:HISTORY_ROWS]
+    for d in done:
         d['failed'] = failed(d)   # the log tells no exit: a session it saw end is done, unless it waits for the owner
         pr = pr_of(d['issue']) if d['issue'] and d['queue'] != 'builds' else None
         d['pr'] = {'number': pr['number'], 'state': pr['state'], 'url': pr['url']} if pr else None
@@ -1151,6 +1237,7 @@ def collect():
                       **({'outside': sum(1 for o in outs if o['slot'])} if q == 'sessions' else {})} for q in SOCKS},
         'outside': outs,
         'stop': res.token() is not None,   # the Stop buttons show only where a token is set
+        'waits_for_you': for_you_,
         'running': running, 'queued': queued, 'held': held, 'history': done, 'nest': nest(running, queued, done),
         'history_from': {'keep': KEEP, 'rows': HISTORY_ROWS, 'oldest': oldest,
                          'log_since': log[0]['t'] if log else None},

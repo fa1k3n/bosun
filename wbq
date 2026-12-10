@@ -111,6 +111,20 @@ word_of() { case $1 in "$B") echo builds ;; "$S") echo sessions ;; "$P") echo pl
 id_of() { case $1 in "$B") echo b ;; "$S") echo s ;; "$P") echo p ;; esac; }
 init
 
+# A finished build's end (#78): its exit status, plainly ("exit 101": tests that fail are its session's), or the fault of
+# the machine that ended it: stopped (wbq stop, in the watcher's log), killed by a signal (task-spooler's -1 with "killed
+# by signal N", or an exit of 129 to 192 from wbq run-build's shell), timed out (124), not run (-1 with no signal), as
+# web/server.py's fault. $1 socket, $2 id, $3 label, $4 exit.
+build_end() {
+  if [ -n "$3" ] && grep -qF " $3: b$2 stopped by the owner" "$W/watch.log" 2>/dev/null; then echo stopped; return; fi
+  case $4 in
+    -1) s=$(info "$1" "$2" | sed -n 's/^Exit status: killed by signal \([0-9]*\).*/\1/p')
+        if [ -n "$s" ]; then echo "signal $s"; else echo "not run"; fi ;;
+    124) echo "timed out" ;;
+    *) if [ "$4" -ge 129 ] 2>/dev/null && [ "$4" -le 192 ]; then echo "signal $(($4 - 128))"; else echo "exit $4"; fi ;;
+  esac
+}
+
 # One line a job: queue, id, state, exit, label, time running or waited; the command with -v.
 list() { # $1 socket, $2 queue word, $3 verbose
   jobs "$1" | while read -r id state rest; do
@@ -118,7 +132,8 @@ list() { # $1 socket, $2 queue word, $3 verbose
     cmd=$(command_of "$state" "$rest" | sed 's/^\[[^]]*\]//; s|^[^ ]*/wbq run-build ||')
     case $state in
       finished) e=$(printf '%s\n' "$rest" | awk '{print $2}'); t=$(printf '%s\n' "$rest" | awk '{split($3,a,"/"); print int(a[1])}');
-                [ "$e" = 0 ] && st="done" || st="failed($e)" ;;
+                if [ "$2" = builds ]; then st=$(build_end "$1" "$id" "$label" "$e")
+                elif [ "$e" = 0 ]; then st="done"; else st="failed($e)"; fi ;;
       running)  t=$(info "$1" "$id" | sed -n 's/^Time running: \([0-9]*\).*/\1/p'); st=running
                 [ -e "$W/$label-s$id.stalled" ] && st=stalled ;;
       *)        t=""; st=$state ;;
@@ -136,7 +151,7 @@ show() {
       -v) verbose=1 ;;
       builds|sessions|plans) queues=$a ;;
       running|queued) states=$a ;;
-      done) states="done failed" ;;
+      done) states="done failed exit signal stopped timed not" ;;
       *) word=$a ;;
     esac
   done
@@ -150,7 +165,7 @@ show() {
     { if ($0 ~ /^         /) { if (keep) print; next }
       keep = 1
       if (s != "") { keep = 0; m = split(s, x, " "); for (i = 1; i <= m; i++) if (index($3, x[i]) == 1) keep = 1; if ($1 == "held" && s == "queued") keep = 1 }
-      else if ($3 == "done" || $3 ~ /^failed/) keep = 0   # by default, finished jobs only when asked
+      else if ($3 ~ /^(done|failed|exit|signal|stopped|timed|not)/) keep = 0   # by default, finished jobs only when asked
       if (w != "" && index($0, w) == 0) keep = 0
       if (!keep) next
       if ($1 == "sessions" && ($4 in eta)) { printf "%-57s %s\n", substr($0, 1, 57), eta[$4]; next }

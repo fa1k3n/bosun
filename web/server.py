@@ -911,6 +911,49 @@ def outcome(job, log):
     return None
 
 
+CAP_RE = re.compile(r'MemoryMax=|(^|\s)--memory[=\s]')   # a command with a cap of memory, as wbq's cap_of reads it
+SIGNAL_RE = re.compile(r'^killed by signal (\d+)')
+
+
+def fault(job, log):
+    """What of the machine ended a finished build, in words (#78); None where its command ended by itself, whatever its
+    exit status: tests that fail are the session's. Stopped (wbq stop, in the watcher's log after the build began);
+    killed by a signal (task-spooler's "killed by signal N", or an exit of 128 and above, as wbq run-build's shell gives
+    for its command), a kill (9) under a cap of memory being out of memory; timed out (124, timeout(1)'s); could not run
+    (task-spooler's -1 with no signal, as for "Failed to find executable")."""
+    st = job.get('start') or 0
+    for ln in log:
+        if ln['t'] >= st and ln['name'] == job['label'] and \
+                re.match(rf"^\S+: b{job['id']} stopped by the owner", ln['text']):
+            return 'stopped'
+    m = SIGNAL_RE.match(job.get('exit_status') or '')
+    try:
+        e = int(job.get('exit'))
+    except (TypeError, ValueError):
+        return None
+    sig = int(m.group(1)) if m else e - 128 if 129 <= e <= 192 else None
+    if sig == 9 and CAP_RE.search(job.get('cmd') or ''):
+        return 'killed (OOM)'
+    if sig is not None:
+        return f'killed by signal {sig}'
+    if e == -1:
+        return 'could not run'
+    if e == 124:
+        return 'timed out'
+    if e >= 128:
+        return f'ended abnormally (exit {e})'
+    return None
+
+
+def failed(d):
+    """A History row that counts as failed (#78): a build ended by a fault of the machine; a session or planner round
+    that did not end well (a non-zero exit, as before) or that waits for the owner."""
+    if d['queue'] == 'builds':
+        return d.get('fault') is not None
+    return (d['exit'] is not None and d['exit'] != '0') or d.get('waits') is not None or \
+        'waits for the owner' in (d.get('outcome') or '')
+
+
 # ---- a session's builds under it ----
 
 _plans = {'t': 0, 'refs': {}}
@@ -999,7 +1042,7 @@ def collect():
         for j in queues[q]:
             if j['state'] in ('running', 'finished', 'queued'):
                 info = tsp_info(j)
-                j.update(start=info['start'], end=info['end'], enqueued=info['enqueued'])
+                j.update(start=info['start'], end=info['end'], enqueued=info['enqueued'], exit_status=info['exit_status'])
     hist = eta.history(log)
     etas, held, meds = eta.forecast(int(now // 60 * 60), queues['sessions'], sl.get('sessions', 2), hist, issues,
                                     blocked(), SIZES)
@@ -1046,7 +1089,8 @@ def collect():
                 queued.append(r)
             elif j['state'] == 'finished':
                 done.append({**base(j), 'start': j.get('start'), 'end': j.get('end'), 'run': j.get('run'),
-                             'exit': j.get('exit'), 'outcome': outcome(j, log) if q != 'builds' else None})
+                             'exit': j.get('exit'), 'outcome': outcome(j, log) if q != 'builds' else None,
+                             **({'fault': fault(j, log)} if q == 'builds' else {})})
     for x in logged:
         done.append({**base(x), 'start': x['start'], 'end': x['end'], 'run': int(x['end'] - x['start']),
                      'exit': None, 'outcome': x['why'], 'source': 'log'})
@@ -1057,7 +1101,7 @@ def collect():
             w = waits_for_you(d, log)
             if w is not None:
                 d['waits'] = w
-        d['failed'] = d['exit'] is not None and d['exit'] != '0'   # the log tells no exit: a session it saw end is done
+        d['failed'] = failed(d)   # the log tells no exit: a session it saw end is done, unless it waits for the owner
         pr = pr_of(d['issue']) if d['issue'] and d['queue'] != 'builds' else None
         d['pr'] = {'number': pr['number'], 'state': pr['state'], 'url': pr['url']} if pr else None
     oldest = {q: min((j.get('end') or j.get('start') or now for j in queues[q] if j['state'] == 'finished'), default=None)
@@ -1147,6 +1191,8 @@ def detail(queue, ident):
         job = {'queue': queue, 'id': ident, 'label': j['label'], 'state': j['state'], 'cmd': j['cmd'],
                'exit': j.get('exit'), 'run': j.get('run'), 'enqueued': info.get('enqueued'), 'start': info.get('start'),
                'end': info.get('end'), 'issue': issue_of(j['label']), **resources(j)}
+        if queue == 'builds' and j['state'] == 'finished':
+            job['fault'] = fault({**j, 'start': info.get('start'), 'exit_status': info.get('exit_status')}, log)
         if j['state'] == 'running' and os.path.exists(f"{W}/{j['label']}-s{ident}.stalled"):
             job['state'] = 'stalled'
         head, sep, _ = j['label'].partition('/')
@@ -1174,7 +1220,9 @@ def detail(queue, ident):
                 if b['label'].startswith(j['label'] + '/'):
                     bi = tsp_info(b) if b['state'] in ('running', 'finished') else {}
                     job['builds'].append({'id': b['id'], 'label': b['label'], 'state': b['state'], 'exit': b.get('exit'),
-                                          'run': b.get('run'), 'start': bi.get('start')})
+                                          'run': b.get('run'), 'start': bi.get('start'),
+                                          'fault': fault({**b, 'start': bi.get('start'), 'exit_status': bi.get('exit_status')},
+                                                         log) if b['state'] == 'finished' else None})
             _, sessions = TOKENS.summary()
             m = match_sessions([((queue, ident), info.get('start'))], sessions) if info.get('start') else {}
             if m:

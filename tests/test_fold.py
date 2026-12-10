@@ -11,10 +11,11 @@ from test_motion import function, read
 NODE = shutil.which('node')
 
 
-def kid(ident, where, exit_=None):
+def kid(ident, where, exit_=None, fault=None):
     j = {'queue': 'builds', 'id': ident, 'label': f'issue-660/t{ident}'}
     if exit_ is not None:
         j['exit'] = exit_
+        j['fault'], j['failed'] = fault, fault is not None   # as server.py sends a finished build (#78)
     return {'j': j, 'where': where}
 
 
@@ -36,7 +37,9 @@ class Fold(unittest.TestCase):
         self.assertEqual(self.fold(kids, True), [20, {'fold': True, 'n': 6, 'failed': 0, 'open': True}, 19, 18, 17, 16, 15, 14])
 
     def test_a_failed_build_stays_in_sight(self):
-        kids = [kid(20, 'running')] + [kid(i, 'history', '101' if i in (18, 15) else '0') for i in range(19, 13, -1)]
+        # failed: a fault of the machine (#78); a build whose tests fail (exit 101) is not
+        kids = [kid(20, 'running')] + [kid(i, 'history', '-1', 'killed (OOM)') if i in (18, 15) else
+                                       kid(i, 'history', '101' if i == 17 else '0') for i in range(19, 13, -1)]
         self.assertEqual(self.fold(kids), [20, {'fold': True, 'n': 6, 'failed': 2, 'open': False}, 18, 15])
 
     def test_with_none_running_the_newest_is_shown(self):

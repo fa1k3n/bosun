@@ -47,7 +47,7 @@ class Collect(unittest.TestCase):
         self.assertEqual((s47['outcome'], s47['failed'], s47['pr']['number']),
                          ('PR #109 approved at 9a8b7c6', False, 109))
         self.assertEqual((s48['outcome'], s48['failed'], s48['exit']), (None, True, '1'))
-        self.assertEqual((b6['failed'], b6['outcome'], b6['pr']), (True, None, None))
+        self.assertEqual((b6['failed'], b6['outcome'], b6['pr']), (False, None, None))   # exit 2: its tests, not the machine (#78)
         # sessions the queue no longer keeps, from the watcher's log, short ones included
         logged = [(r['label'], r['outcome']) for r in self.s['history'] if r.get('source') == 'log']
         self.assertEqual(logged, [('issue-6', 'report'), ('issue-5', 'PR #105 changes requested'),

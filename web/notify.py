@@ -2,7 +2,7 @@
 """A notification to the owner's phone when a session comes to wait for the owner (#90).
 
 The watcher runs `notify.py pass` (or `notify.py pass -n`) at the end of its own pass. A row coming into Waits for you
-(#83), the same rows the page shows (server.waits_now), sends one notification, through an ntfy server: a POST to
+(#83), the same rows the page shows (server.for_you_now), sends one notification, through an ntfy server: a POST to
 <server>/<topic> with the text "<label> waits for you", and the page's address as its Click, so that a tap opens it.
 No words of the decision or the report are sent. Each row is notified once: the watcher's log has the line
 "<label>: s<id> waits for you; notified the owner's phone", written after the row stopped, and the next pass reads it.
@@ -93,7 +93,7 @@ def run(dry):
     if not conf:
         return 0
     log = server.LOG.get()
-    for row in server.waits_now():
+    for row in server.for_you_now():
         if told(row, log):
             continue
         name = f"{row['label']}: s{row['id']}"

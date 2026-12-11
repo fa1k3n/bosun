@@ -1,5 +1,5 @@
 """A notification to the owner's phone (#90): a row coming into Waits for you (#83) sends one, once, from the watcher's
-pass. The rows are the page's own (server.waits_now, the same as collect()'s). The text is the row's label and "waits
+pass. The rows are the page's own (server.for_you_now, the same as collect()'s). The text is the row's label and "waits
 for you", never words of the decision; a tap opens the page. Off unless the server's address and the topic are set in
 ~/.config/wbq/notify.env. The topic is a secret: it is never in the log nor in what the watcher prints.
 Once is remembered in the watcher's log. The sender is a stand-in, an HTTP server on 127.0.0.1; nothing real is asked."""
@@ -84,7 +84,7 @@ class Rows(unittest.TestCase):
                     mock.patch('time.time', return_value=NOW):
                 server._info_cache.clear()
                 page = server.collect()['waits_for_you']
-                rows = server.waits_now()
+                rows = server.for_you_now()
         finally:
             back()
         self.assertEqual([w['label'] for w in page], ['issue-10'])

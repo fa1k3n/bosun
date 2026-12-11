@@ -1015,7 +1015,7 @@ def waiting(sessions, done, log, issues):
     return for_you(done, starts, issues, KPI_COMMENTS.get(), pr_of)
 
 
-def waits_now():
+def for_you_now():
     """The rows of Waits for you as the page has them, without the rest of the page: the sessions' queue, the watcher's
     log and files, and the reports. The watcher's pass reads them for the notification to the owner's phone (#90)."""
     log, issues = LOG.get(), ISSUES.get()

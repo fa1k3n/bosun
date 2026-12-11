@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
@@ -121,7 +122,7 @@ class Watch(unittest.TestCase):
 
     def test_a_report_that_waits_for_the_owner_says_so(self):
         self.sessions('vsc-83')
-        self.report('vsc-83-report.md', START + 600, '# vsc-83\n\nThe piece **Waits for the owner**: which colour?\n')
+        self.report('vsc-83-report.md', START + 600, '# vsc-83\n\n**Waits for the owner**: which colour?\n')
         self.watch()
         self.assertEqual(self.acts(), ['tmux kill-window -t watchbill:vsc-83'])
         self.assertIn('vsc-83: finished (report): waits for the owner; closed its window', self.logged())
@@ -131,6 +132,63 @@ class Watch(unittest.TestCase):
         self.report('vsc-83-report.md', START + 600, 'a\nb\nc\nd\ne\nf\nIt waits for the owner.\n')
         self.watch()
         self.assertIn('vsc-83: finished (report); closed its window', self.logged())
+
+    def test_a_report_that_says_nothing_waits_does_not_wait(self):
+        # bosun-89's third line (#99)
+        self.sessions('bosun-89')
+        self.report('bosun-89-report.md', START + 600, '# bosun-89\n\nDone; nothing waits for the owner.\n')
+        self.watch()
+        self.assertEqual(self.acts(), ['tmux kill-window -t watchbill:bosun-89'])
+        self.assertIn('bosun-89: finished (report); closed its window', self.logged())
+
+    def test_a_line_that_begins_with_waits_for_the_owner_waits(self):
+        for i, text in enumerate(('waits for the owner: A or B?\n', '# Waits for the owner\n',
+                                  'x\n**waits for the owner**: merge #701 first?\n')):
+            label = f'vsc-{i}'
+            self.sessions(label)
+            self.report(f'{label}-report.md', START + 600, text)
+            self.watch()
+            self.assertIn(f'{label}: finished (report): waits for the owner; closed its window', self.logged(), text)
+
+    def watch_with(self, gh, extra=None):
+        bin_ = os.path.join(self.root, 'bin')
+        os.makedirs(bin_, exist_ok=True)
+        with open(os.path.join(bin_, 'gh'), 'w') as f:
+            f.write(gh)
+        os.chmod(os.path.join(bin_, 'gh'), 0o755)
+        env = {**self.env, 'PATH': bin_ + ':' + self.env['PATH'], 'WBQ_ROOT': self.root,
+               'WBQ_REPORTS': os.path.join(self.root, 'reports'), 'WBQ_TEST_TSP': os.path.join(self.root, 'tsp')}
+        return subprocess.run([WBQ, 'watch', *(extra or [])], env=env, capture_output=True, text=True, timeout=60)
+
+    def test_the_pass_keeps_the_state_of_the_pull_request_a_waiting_report_names(self):
+        # bosun-89 ended two hours ago, its report waits and names its pull request; the stand-in gh says it is merged
+        end = int(time.time()) - 2 * 3600
+        fmt = lambda t: time.strftime('%a %b %d %H:%M:%S %Y', time.gmtime(t))
+        with open(os.path.join(self.root, 'tsp', 'sessions-l.txt'), 'w') as f:
+            f.write('ID   State      Output               E-Level  Times(r/u/s)   Command [run=0/2]\n'
+                    '70   finished   /var/tmp/wbq/ts-out.ZZ 0        600.00/0.10/0.20 '
+                    '[bosun-89]/home/user/.local/bin/wbq run-session bosun-89 x.md\n')
+        with open(os.path.join(self.root, 'tsp', 'sessions-i-70.txt'), 'w') as f:
+            f.write(f'Command: x\nSlots required: 1\nEnqueue time: {fmt(end - 700)}\nStart time: {fmt(end - 600)}\n'
+                    f'End time: {fmt(end)}\nTime run: 600.000000s\n')
+        open(os.path.join(self.root, 'sessions.sock'), 'w').close()   # the page asks a queue whose socket is there
+        with open(os.path.join(self.root, 'watch', 'watch.log'), 'w') as f:
+            f.write(time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(end + 30)) +
+                    ' bosun-89: finished (report): waits for the owner; closed its window\n')
+        self.report('bosun-89-report.md', end, '# bosun-89\n\nWaits for the owner: merge it?\n\n'
+                                               'https://github.com/fa1k3n/bosun/pull/96\n')
+        gh = ('#!/bin/sh\ncase "$1 $2" in\n  "pr view") echo "gh $*" >> "$WBQ_ROOT/acts"\n'
+              '    echo \'{"state":"MERGED","mergedAt":"2026-12-10T10:00:00Z","closedAt":"2026-12-10T10:00:00Z"}\' ;;\n'
+              'esac\nexit 0\n')
+        kept = os.path.join(self.root, 'watch', 'report-prs.tsv')
+        r = self.watch_with(gh, ['-n'])
+        self.assertFalse(os.path.exists(kept), r.stderr)
+        self.assertIn('fa1k3n/bosun#96 MERGED', r.stdout)
+        self.watch_with(gh)
+        with open(kept) as f:
+            self.assertEqual(f.read(), 'fa1k3n/bosun\t96\tMERGED\t2026-12-10T10:00:00Z\t2026-12-10T10:00:00Z\n')
+        with open(os.path.join(self.root, 'acts')) as f:
+            self.assertIn('gh pr view 96 -R fa1k3n/bosun --json state,mergedAt,closedAt', f.read())
 
     def test_a_label_that_is_not_a_plain_name_is_never_read_nor_ended(self):
         self.sessions('../reports/x', '.hidden')
@@ -160,7 +218,7 @@ class Watch(unittest.TestCase):
 
     def test_an_issue_session_whose_report_waits_for_the_owner(self):
         self.sessions('issue-722')
-        self.report('wb-722-report.md', START + 600, 'Issue 722 waits for the owner.\n')
+        self.report('wb-722-report.md', START + 600, 'Waits for the owner: issue 722, A or B?\n')
         self.watch()
         self.assertIn('issue-722: finished (report): waits for the owner; closed its window', self.logged())
 

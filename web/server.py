@@ -44,6 +44,7 @@ import resources as res  # noqa: E402  the resources' rules: needs, what fits, C
 import kpi  # noqa: E402  the charts of quality: defects by the release found in, the stops for a person
 import buildlog  # noqa: E402  a build's log: where it may be read from, what failed, its sections (#59)
 import outside  # noqa: E402  the sessions running on the host outside the queues, from /proc (#66)
+import waits as wait_rule  # noqa: E402  a report that waits for the owner, and the pull request it names (#99)
 
 PORT = int(os.environ.get('WBQ_WEB_PORT', '8642'))
 BIND = os.environ.get('WBQ_WEB_BIND', '127.0.0.1')
@@ -114,7 +115,17 @@ def report_head(label, lines):
         return None
 
 
-WAITS_HEAD = 5   # the lines of a report the watcher reads for "waits for the owner", and the hover shows
+WAITS_HEAD = wait_rule.HEAD   # the lines of a report the watcher reads for "waits for the owner", and the hover shows
+
+
+def report_pr_of(label):
+    """The pull request a session's report names, (repository, number), as waits.py reads it; None where none."""
+    p = report_path(label)
+    try:
+        with open(p, encoding='utf-8', errors='replace') as f:
+            return wait_rule.report_pr(f.read(), REPO)
+    except (OSError, TypeError):
+        return None
 
 
 # ---- task-spooler, read whole, within 10 seconds (a reader that stops freezes a queue's server) ----
@@ -304,6 +315,7 @@ def parse_prs(text):
 LOG = Reread(W + '/watch.log', eta.parse_log)
 ISSUES = Reread(W + '/issues', eta.parse_issues)
 PRS = Reread(W + '/prs.tsv', parse_prs)
+REPORT_PRS = Reread(W + '/' + wait_rule.FILE, wait_rule.parse)   # the pull requests the waiting reports name (#99)
 
 
 def json_or(default):
@@ -319,6 +331,15 @@ def json_or(default):
 KPI_ISSUES = Reread(W + '/kpi/issues.json', json_or([]))
 KPI_FOUND = Reread(W + '/kpi/found-in.json', json_or({}))
 KPI_COMMENTS = Reread(W + '/kpi/comments.json', json_or({}))
+
+
+def pr_of_report(label):
+    """The pull request a session's report names, with its state as the watcher's pass keeps it in report-prs.tsv
+    (waits.py); None where the report names none. Its state is None until the watcher has asked."""
+    ref = report_pr_of(label)
+    if not ref:
+        return None
+    return {'repo': ref[0], 'number': ref[1], 'state': (REPORT_PRS.get().get(ref) or {}).get('state')}
 
 
 def pr_of(n):
@@ -894,18 +915,23 @@ WAITS_RE = re.compile(r'^\S+: finished \(report\): waits for the owner;')
 
 
 def waits_for_you(job, log):
-    """Where the watcher ended a session on a report that waits for the owner: the report's first lines; else None."""
+    """Where the watcher ended a session on a report that waits for the owner: the report's first lines; else None.
+    A report read there that does not wait by waits.py's rule is not (the watcher before #99 read "nothing waits for
+    the owner" as a wait)."""
     st = job.get('start') or 0
     for ln in log:
         if ln['t'] >= st and ln['name'] == job['label'] and re.match(r'^\S+: finished ', ln['text']):
-            return (report_head(job['label'], WAITS_HEAD) or '') if WAITS_RE.match(ln['text']) else None
+            if not WAITS_RE.match(ln['text']):
+                return None
+            head = report_head(job['label'], WAITS_HEAD)
+            return None if head is not None and not wait_rule.waits(head) else (head or '')
     return None
 
 
 # ---- Waits for you (#83): every finished session that stopped for the owner, until its piece moves on ----
 
 ONE_LINE = 200   # the most characters of a row's decision
-WAIT_LINE = re.compile(r'waits for the owner', re.I)
+AGED = 7 * 86400   # a row whose label names no issue leaves after this long from its end (#99)
 CHANGES_RE = re.compile(r'^PR #\d+ changes requested$')
 COMMENT_RE = re.compile(r'^#\d+ waits for the owner$')   # the watcher's line of the comment (wbq's finished())
 
@@ -916,12 +942,18 @@ def plain_line(line):
 
 
 def decision(head):
-    """The one line of a report that waits for the owner: its first line that says so, else its first line that has
-    words."""
-    lines = [plain_line(x) for x in (head or '').splitlines()]
-    lines = [x for x in lines if x]
-    line = next((x for x in lines if WAIT_LINE.search(x)), lines[0] if lines else '')
+    """The one line of a report that waits for the owner: its first line that begins so (waits.py's rule), else its
+    first line that has words."""
+    said = wait_rule.line(head)
+    lines = [x for x in (plain_line(y) for y in (head or '').splitlines()) if x]
+    line = plain_line(said) if said else lines[0] if lines else ''
     return line[:ONE_LINE]
+
+
+def aged(d, now):
+    """A finished session whose label names no issue, ended 7 days ago or more: it has left Waits for you (#99)."""
+    t = d.get('end') or d.get('start')
+    return d.get('issue') is None and t is not None and now - t >= AGED
 
 
 def first_sentence(line):
@@ -931,15 +963,19 @@ def first_sentence(line):
     return (text[:m.end()] if m else text)[:ONE_LINE]
 
 
-def for_you(done, starts, issues, comments, pr_of_issue):
+def for_you(done, starts, issues, comments, pr_of_issue, pr_of_report=lambda label: None, now=None):
     """The rows of Waits for you, the newest stop first. done: the finished rows of History; starts: every session
     started ({id, label, issue, start}: the queue's and the watcher's log's; the log says a start a few seconds after
     the queue, so a session's own id is never newer than itself); issues: the watcher's issues file;
     comments: kpi/comments.json, whose "session" is the issue's last [session] comment; pr_of_issue(n): its pull
-    request. A session is in where its report waits for the owner (#76), it ended on a review that requests changes, or
+    request; pr_of_report(label): the pull request its report names, with its state (#99); now: the time.
+    A session is in where its report waits for the owner (#76), it ended on a review that requests changes, or
     the issue's last [session] comment, said after it began, waits for the owner (or the watcher said it ended on one).
     It leaves where a session of its label or issue started after it or waits in the queue (#85), its issue's pull request was merged after it
-    began, or its issue is closed. Nothing is kept: it is worked out from these each time."""
+    began, or its issue is closed. A session whose label names no issue leaves where the pull request its report names
+    is merged or closed, whenever that was, and 7 days after it ended in any case (#99).
+    Nothing is kept: it is worked out from these each time."""
+    now = time.time() if now is None else now
     out = []
     for d in done:
         if d.get('queue') != 'sessions' or d.get('start') is None:
@@ -959,6 +995,8 @@ def for_you(done, starts, issues, comments, pr_of_issue):
                (x['label'] == d['label'] or (n and x.get('issue') == n)) for x in starts):
             continue
         if n and (issues.get(str(n)) or {}).get('state') == 'CLOSED':
+            continue
+        if not n and (aged(d, now) or ((pr_of_report(d['label']) or {}).get('state') in ('MERGED', 'CLOSED'))):
             continue
         pr = pr_of_issue(n) if n else None
         if pr and pr['state'] == 'MERGED' and (pr.get('merged') or 0) > st:
@@ -994,14 +1032,18 @@ def logged_only(sessions, log):
             for x in logged_sessions(log) if x['id'] not in in_tsp]
 
 
-def waiting(sessions, done, log, issues):
+def waiting(sessions, done, log, issues, now=None):
     """The rows of Waits for you, from the sessions' queue, the finished rows (done: of any queue, the sessions' with
-    their outcome), the watcher's log and its issues file. Sets "waits" on each finished session that waits."""
+    their outcome), the watcher's log and its issues file. Sets "waits" on each finished session that waits, and
+    "waits_aged" on one that has left after 7 days (#99), which History says."""
+    now = time.time() if now is None else now
     for d in done:
         if d['queue'] == 'sessions':
             w = waits_for_you(d, log)
             if w is not None:
                 d['waits'] = w
+                if aged(d, now):
+                    d['waits_aged'] = True
     starts = [{'id': j['id'], 'label': j['label'], 'issue': issue_of(j['label']), 'start': j.get('start')}
               for j in sessions if j['state'] in ('running', 'finished')] + \
         [{'id': j['id'], 'label': j['label'], 'issue': issue_of(j['label']), 'start': None, 'queued': True}
@@ -1012,7 +1054,7 @@ def waiting(sessions, done, log, issues):
         m = re.match(r'^\S+: started as s(\d+)', ln['text'])
         if m:
             starts.append({'id': int(m.group(1)), 'label': ln['name'], 'issue': issue_of(ln['name']), 'start': ln['t']})
-    return for_you(done, starts, issues, KPI_COMMENTS.get(), pr_of)
+    return for_you(done, starts, issues, KPI_COMMENTS.get(), pr_of, pr_of_report, now)
 
 
 def waits_now():
@@ -1225,7 +1267,7 @@ def collect():
                      'exit': None, 'outcome': x['why'], 'source': 'log'})
     done.sort(key=lambda x: (x.get('end') or 0, x['id']), reverse=True)
     # Waits for you (#83): of every finished session, before History is cut to its rows; History keeps them too.
-    for_you_ = waiting(queues['sessions'], done, log, issues)
+    for_you_ = waiting(queues['sessions'], done, log, issues, now)
     done = done[:HISTORY_ROWS]
     for d in done:
         d['failed'] = failed(d)   # the log tells no exit: a session it saw end is done, unless it waits for the owner
@@ -1345,6 +1387,8 @@ def detail(queue, ident):
             w = waits_for_you({**j, 'start': info.get('start')}, log) if j['state'] == 'finished' else None
             if w is not None:
                 job['waits'] = w
+                if aged(job, time.time()):
+                    job['waits_aged'] = True
             if 'logged' in j:
                 job['source'] = 'log'
             job['builds'] = []

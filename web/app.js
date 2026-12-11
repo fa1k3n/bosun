@@ -1397,7 +1397,7 @@ function renderDetail(d) {
 // it once scrolled (the pane's data-scrolled). On a phone (#92), where the pane is full screen, it holds a back
 // button before the title in place of the ×. Its padding, line and margin keep the 12 px under the title of before.
 function closeBar(title) {
-  return `<div class="sticky top-0 z-10 -mx-4 mb-[3px] flex items-start justify-between gap-2 border-b border-transparent bg-slate-900 px-4 pt-4 pb-2 group-data-scrolled/pane:border-slate-800 max-md:items-center max-md:pt-1 max-md:pb-1">
+  return `<div class="sticky top-0 z-10 -mx-4 mb-[3px] flex items-start justify-between gap-2 border-b border-transparent bg-slate-900 px-4 pt-4 pb-2 group-data-scrolled/pane:border-slate-800 max-md:items-center max-md:pt-[calc(0.25rem+env(safe-area-inset-top))] max-md:pb-1">
     <button type="button" data-close="back" aria-label="Back to the list" title="Back to the list" class="-ml-2 flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-800 hover:text-slate-200 md:hidden"><svg viewBox="0 0 16 16" class="h-5 w-5" aria-hidden="true"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <div class="min-w-0 flex-1">${title}</div>
     <button type="button" data-close="cross" title="Close" class="hidden rounded px-2 text-lg leading-none text-slate-500 hover:bg-slate-800 hover:text-slate-200 md:block">×</button></div>`;

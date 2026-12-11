@@ -183,7 +183,7 @@ class Watch(unittest.TestCase):
         kept = os.path.join(self.root, 'watch', 'report-prs.tsv')
         r = self.watch_with(gh, ['-n'])
         self.assertFalse(os.path.exists(kept), r.stderr)
-        self.assertIn('fa1k3n/bosun#96 MERGED', r.stdout)
+        self.assertIn('fa1k3n/bosun#96 MERGED', r.stdout, r.stderr)
         self.watch_with(gh)
         with open(kept) as f:
             self.assertEqual(f.read(), 'fa1k3n/bosun\t96\tMERGED\t2026-12-10T10:00:00Z\t2026-12-10T10:00:00Z\n')

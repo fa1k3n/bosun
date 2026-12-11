@@ -972,6 +972,9 @@ function drawTables() {
     ['history', his.hits, his.all]]) {
     setText($('count-' + id), n === of ? (n ? `(${n})` : '') : `(${n} of ${of})`);
   }
+  // a group that holds a match of a word, an outcome or a time is shown open while the filter is set (#105)
+  groupMatch = narrowing() ? { running: run.hits > 0, queued: que.hits + hel.length > 0, history: his.hits > 0 } : {};
+  showFolds();
   const sl = s.slots;
   morph($('slots'), Object.keys(QUEUE).map((k) => `<span><span style="color:${QUEUE[k]}">●</span> ${k} <span class="tabular-nums">${sl[k].used}/${sl[k].total ?? '?'}</span>${sl[k].outside ? ` <span title="Sessions running on the host outside the queues" class="text-slate-500">+${sl[k].outside} outside</span>` : ''}</span>`).join(''));
   $('host').textContent = `${s.host} · ${s.repo}`;
@@ -1759,7 +1762,7 @@ document.addEventListener('click', (e) => {
   const nb = e.target.closest('[data-nest]');
   if (nb) { toggleNest(nb.dataset.nest, nb.dataset.open === 'true'); return; }
   const f = e.target.closest('[data-fold]');
-  if (f) { fold(f.dataset.fold, !folded.has(f.dataset.fold)); return; }
+  if (f) { fold(f.dataset.fold); return; }
   const kb = e.target.closest('[data-kpi]');
   if (kb) { if (kb.dataset.kpi === kpiKey) closePane(); else openPane('kpi/' + kb.dataset.kpi); return; }
   const wr = e.target.closest('[data-open-job]');   // a row of Waits for you opens its session, as its History row
@@ -1771,20 +1774,51 @@ document.addEventListener('click', (e) => {
   }
 });
 
-// ---- the groups fold open and shut from their headings; the choice is kept in this browser ----
-const FOLD_KEY = 'wbq-web.folded';
-const folded = new Set((() => { try { return JSON.parse(localStorage.getItem(FOLD_KEY)) || []; } catch (e) { return []; } })());
-function fold(id, shut) {
-  if (shut) folded.add(id); else folded.delete(id);
-  try { localStorage.setItem(FOLD_KEY, JSON.stringify([...folded])); } catch (e) { /* kept for this page only */ }
+// ---- the groups fold open and shut from their headings (#105); each one's choice is kept in this browser ----
+// By default every group is folded but Running: its heading alone, with its count and chevron. A click on a heading (or
+// Enter or Space: it is a button) folds or unfolds its group, and that group's choice is kept; a group never chosen
+// takes its default. While a word, an outcome or a time picks rows, a group that holds a match is open whatever its
+// choice, as a session is whose build matches (#59).
+const FOLD_KEY = 'wbq-web.groups', OLD_FOLD_KEY = 'wbq-web.folded';
+// The choices kept, { group: true (shut) or false (open) }. Before #105 the page kept a list of the groups a click had
+// shut, open being the default: those are read as choices to shut, and the others take the new default.
+function foldChoices(kept, old) {
+  let v = null;
+  try { v = JSON.parse(kept); } catch (e) { v = null; }
+  if (v && typeof v === 'object' && !Array.isArray(v)) return Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === 'boolean'));
+  try { v = JSON.parse(old); } catch (e) { v = null; }
+  if (Array.isArray(v)) return Object.fromEntries(v.filter((g) => typeof g === 'string').map((g) => [g, true]));
+  return {};
+}
+// Whether a group is shut: open while it holds a match of the filter, else its choice, else its default.
+function groupShut(id, choices, matched) {
+  if (matched) return false;
+  return Object.prototype.hasOwnProperty.call(choices, id) ? choices[id] : id !== 'running';
+}
+// The choices once a group is chosen shut or open.
+function chooseFold(choices, id, shut) {
+  return { ...choices, [id]: shut };
+}
+let foldChoice = (() => { try { return foldChoices(localStorage.getItem(FOLD_KEY), localStorage.getItem(OLD_FOLD_KEY)); } catch (e) { return {}; } })();
+let groupMatch = {};   // the groups that hold a match while a word, an outcome or a time picks rows; drawTables sets it
+function fold(id) {
+  if (groupMatch[id]) return;   // open while it holds a match of the filter
+  foldChoice = chooseFold(foldChoice, id, !groupShut(id, foldChoice, false));
+  try { localStorage.setItem(FOLD_KEY, JSON.stringify(foldChoice)); localStorage.removeItem(OLD_FOLD_KEY); } catch (e) { /* kept for this page only */ }
   showFolds(id);
 }
 // A group folds and unfolds with its height; its chevron turns (a CSS transition).
+// A group is touched only where what it shows changes, so that a push does not cut a fold that is moving.
 function showFolds(changed) {
   document.querySelectorAll('[data-fold]').forEach((h) => {
-    const shut = folded.has(h.dataset.fold), el = $(h.dataset.fold);
-    if (h.dataset.fold === changed) slide(el, !shut); else el.hidden = shut;
+    const id = h.dataset.fold, forced = !!groupMatch[id], shut = groupShut(id, foldChoice, forced), el = $(id);
+    if (h.dataset.shut !== String(shut)) {
+      if (id === changed) slide(el, !shut); else { el.getAnimations().forEach((a) => a.cancel()); el.style.overflow = el.style.pointerEvents = ''; el.hidden = shut; }
+      h.dataset.shut = String(shut);
+    }
     h.setAttribute('aria-expanded', String(!shut));
+    h.setAttribute('aria-disabled', String(forced));
+    h.title = forced ? 'Open: it holds a match of the filter' : shut ? 'Show the group' : 'Fold the group';
     h.querySelector('.chevron').style.transform = shut ? 'rotate(-90deg)' : '';
   });
 }

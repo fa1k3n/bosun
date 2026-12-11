@@ -258,8 +258,10 @@ tagged with its kind: **Running** (time against the median of its label, orange 
 (queued and held), and **History** (finished; a session ended on a report that waits for the owner is marked
 **waits for you**, with the report's first lines on hover). The history holds the newest `WBQ_KEEP` (50) finished jobs of each queue,
 as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
-and no build); the page says how far back each goes, and shows the newest 300. A heading folds its group open or shut,
-with its count; the page keeps the choice in the browser.
+and no build); the page says how far back each goes, and shows the newest 300. Every group is folded but Running by
+default, its heading alone with its count; a click on a heading (or Enter or Space on it) folds or unfolds it, and the
+page keeps each group's choice in the browser, so a reload keeps it (#105). While a word, an outcome or a time picks
+rows, a group that holds a match is shown open.
 
 Above them, **Waits for you** (#83), shown only while it holds something: every finished session that stopped for the
 owner, until its piece moves on. A session is in where a line of its report's first 5 begins with `waits for the owner` (#76, #99),

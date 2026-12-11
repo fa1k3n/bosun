@@ -37,7 +37,7 @@ def wait_comment(t=NOW - 3 * H, first='[session] waits for the owner: which of t
 
 def for_you(done, starts=(), issues=None, comments=None, prs=None):
     prs = prs or {}
-    return server.for_you(done, list(starts), issues or {}, comments or {}, lambda n: prs.get(n))
+    return server.for_you(done, list(starts), issues or {}, comments or {}, lambda n: prs.get(n), now=NOW)
 
 
 class WaysIn(unittest.TestCase):

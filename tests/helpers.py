@@ -64,7 +64,7 @@ class Stub:
 
 def on_samples():
     """Point the dashboard at the samples. Returns a function that puts it back."""
-    saved = {k: getattr(server, k) for k in ('W', 'LOG', 'ISSUES', 'PRS', 'ORG', 'TOKENS', 'SAMPLES', 'tsp', 'git',
+    saved = {k: getattr(server, k) for k in ('W', 'LOG', 'ISSUES', 'PRS', 'REPORT_PRS', 'ORG', 'TOKENS', 'SAMPLES', 'tsp', 'git',
                                              'windows', 'host', 'LIMITS', 'KPI_ISSUES', 'KPI_FOUND', 'KPI_COMMENTS',
                                              'PROC', 'tmux_panes', 'OUTSIDE')}
     w = os.path.join(SAMPLES, 'watch')
@@ -72,6 +72,7 @@ def on_samples():
     server.LOG = server.Reread(w + '/watch.log', eta.parse_log)
     server.ISSUES = server.Reread(w + '/issues', eta.parse_issues)
     server.PRS = server.Reread(w + '/prs.tsv', server.parse_prs)
+    server.REPORT_PRS = server.Reread(w + '/report-prs.tsv', server.wait_rule.parse)   # none in the samples
     server.KPI_ISSUES = server.Reread(w + '/kpi/issues.json', server.json_or([]))   # none in the samples
     server.KPI_FOUND = server.Reread(w + '/kpi/found-in.json', server.json_or({}))
     server.KPI_COMMENTS = server.Reread(w + '/kpi/comments.json', server.json_or({}))

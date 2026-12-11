@@ -422,11 +422,12 @@ plain() { case $1 in ''|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac; }
 report_of() { plain "$1" && [ "$1" != home ] || return 1
   case $1 in issue-*) echo "$REPORTS/wb-${1#issue-}-report.md" ;; *) echo "$REPORTS/$1-report.md" ;; esac; }
 finished() { # $1 a session's label, $2 its start (epoch): its report is written after it began, or, for issue-<n>, its
-  # last step is on GitHub. A report whose first 5 lines say it waits for the owner sets $waits.
+  # last step is on GitHub. A report one of whose first 5 lines begins with "waits for the owner" sets $waits:
+  # web/waits.py has the rule, which the page reads too (#99); "nothing waits for the owner" does not.
   name=$1; st=$2; waits=""
   r=$(report_of "$name") || return 1
   if [ -f "$r" ] && [ "$(stat -c %Y "$r")" -gt "$st" ]; then
-    why="report"; head -n 5 "$r" | grep -qi 'waits for the owner' && waits=": waits for the owner"
+    why="report"; head -n 5 "$r" | python3 "$WEB/waits.py" head && waits=": waits for the owner"
     return 0
   fi
   n=${name#issue-}; [ "$n" != "$name" ] || return 1
@@ -574,6 +575,10 @@ watch() {
       [ "$dry" = 1 ] || : > "$W/$name-s$id.stalled"
     fi
   done
+  # A row of Waits for you whose label names no issue leaves when the pull request its report names is merged or
+  # closed (#99): its state is asked here, for those rows alone, and kept in $W/report-prs.tsv for the page, which asks
+  # no network; one known merged or closed is not asked again. web/waits.py has the rule; -n writes nothing.
+  if [ "$dry" = 1 ]; then python3 "$WEB/waits.py" fetch "$W" -n; else python3 "$WEB/waits.py" fetch "$W"; fi
   # A row coming into Waits for you sends one notification to the owner's phone, where ~/.config/wbq/notify.env sets
   # it (#90); web/notify.py has the rule. Each line it prints is a line of the log, which tells the next pass it was sent.
   if [ "$dry" = 1 ]; then python3 "$WEB/notify.py" pass -n; else python3 "$WEB/notify.py" pass; fi |

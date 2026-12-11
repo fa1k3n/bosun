@@ -138,8 +138,10 @@ no CPU time for an hour (the last two from what the dashboard has seen since it 
 - **A finished session** has its window closed, which frees its slot. A session of any label is finished when its
   report is written after it started: `/var/tmp/<label>-report.md` (`vsc-93` writes `/var/tmp/vsc-93-report.md`), and
   for `issue-<n>` `/var/tmp/wb-<n>-report.md`. A report from before the session started is an earlier run's, and
-  ignored. A report whose first 5 lines say it waits for the owner is logged `<label>: finished (report): waits for
-  the owner`, and the page marks the job "waits for you"; it is ended all the same. An `issue-<n>` session is also
+  ignored. A report one of whose first 5 lines begins with `waits for the owner` (case ignored, after any marks of
+  Markdown: `#`, `*`, `>`, `_`, backticks) is logged `<label>: finished (report): waits for the owner`, and the page
+  marks the job "waits for you"; it is ended all the same. "Nothing waits for the owner" does not wait. The watcher and
+  the page read it from one pattern, in `web/waits.py` (#99). An `issue-<n>` session is also
   finished when its last step is on GitHub after it started: the bot's approval at the pull request's head, its review
   that requests changes, a comment on the issue starting `[session] waits for the owner`, the pull request merged or
   closed. A session's label is a plain name, `[A-Za-z0-9._-]+` not starting with a dot: `wbq session` refuses another,
@@ -260,12 +262,16 @@ and no build); the page says how far back each goes, and shows the newest 300. A
 with its count; the page keeps the choice in the browser.
 
 Above them, **Waits for you** (#83), shown only while it holds something: every finished session that stopped for the
-owner, until its piece moves on. A session is in where its report says it waits for the owner in its first lines (#76),
+owner, until its piece moves on. A session is in where a line of its report's first 5 begins with `waits for the owner` (#76, #99),
 where it ended on a review that requests changes, or where its issue's last `[session]` comment, said after it began,
 starts `[session] waits for the owner` (or the watcher's log says it ended on one). It leaves by itself where a newer
-session of its label or issue started or waits in the queue (#85), its issue's pull request was merged after it began, or its issue was closed:
+session of its label or issue started or waits in the queue (#85), its issue's pull request was merged after it began, or its issue was closed.
+A session whose label names no issue (`bosun-89`, `vsc-101`) leaves where the pull request its report names is merged
+or closed (its first link to a pull request, else its first `<owner>/<repo>#<n>`, else its first `PR #<n>` in
+`WBQ_REPO`), and 7 days after it ended in any case; History then marks it "left after 7 days" (#99). The watcher's pass
+asks GitHub the state of those pull requests, for those rows alone, and keeps it in `report-prs.tsv`. So
 nothing is clicked away, and nothing is kept, as it is worked out each time from the watcher's log, the reports, and
-what the watcher keeps of GitHub. Each row has the decision in one line (the report's line that says it waits, else its
+what the watcher keeps of GitHub. Each row has the decision in one line (the report's line that begins with it, else its
 first line; or the comment's first sentence), a link to the comment, or to the pull request where there is no comment
 (else to the issue), and when it stopped; a click opens the session on the right. The heading's count is amber, and
 the tab's title begins with it ("(2) Bosun"). The session keeps its row in History too. The last `[session]` comment

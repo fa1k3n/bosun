@@ -775,8 +775,9 @@ function outcomePill(j) {
   if (j.queue === 'builds') return buildEnd(j);
   const o = j.outcome || (j.exit === '0' ? 'done' : j.exit != null ? `failed(${j.exit})` : '');
   const bad = j.exit && j.exit !== '0';
-  // a session ended on a report that waits for the owner (#76): marked, with the report's first lines on hover
-  const w = j.waits != null ? ` <span class="rounded px-1.5 py-0.5 text-[11px] cursor-help bg-amber-950 text-amber-300" title="${esc(j.waits)}">waits for you</span>` : '';
+  // a session ended on a report that waits for the owner (#76): marked, with the report's first lines on hover; one
+  // whose label names no issue says "left after 7 days" once it has left Waits for you on that (#99), in slate
+  const m = j.waits_aged ? ['left after 7 days', 'bg-slate-800 text-slate-400'] : ['waits for you', 'bg-amber-950 text-amber-300'], w = j.waits != null ? ` <span class="rounded px-1.5 py-0.5 text-[11px] cursor-help ${m[1]}" title="${esc(j.waits)}">${esc(m[0])}</span>` : '';
   return (o ? pill(o, bad ? 'bg-rose-950 text-rose-300' : 'bg-slate-800 text-slate-300') : '') + w;
 }
 const prLink = (pr) => pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${pr.number}</a> <span class="text-[11px] text-slate-500">${esc(pr.state.toLowerCase())}</span>` : '';
@@ -1135,7 +1136,7 @@ function picks(j) { return !filter.kinds.size || filter.kinds.has(KIND[j.queue])
 // Every word of the text is found in the row: its label, issue (#n), id, command, the issue's labels or the outcome.
 function matches(j, finished) {
   if (filter.q) {
-    const hay = [j.label, j.issue ? '#' + j.issue : '', (ID[j.queue] || '') + j.id, j.cmd, ...(j.labels || []), j.outcome, j.fault, KIND[j.queue], j.waits != null ? 'waits for you' : '']
+    const hay = [j.label, j.issue ? '#' + j.issue : '', (ID[j.queue] || '') + j.id, j.cmd, ...(j.labels || []), j.outcome, j.fault, KIND[j.queue], j.waits != null ? (j.waits_aged ? 'left after 7 days' : 'waits for you') : '']
       .join(' ').toLowerCase();
     if (!filter.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w))) return false;
   }
@@ -1347,7 +1348,7 @@ function renderDetail(d) {
     ['Queued', at(d.enqueued)], ['Started', at(d.start)], ['Ended', at(d.end)],
     ['Length', len != null ? dur(len) : ''],
     ['Outcome', (d.queue === 'builds' ? buildEnd(d) : d.outcome ? esc(d.outcome) : d.exit != null ? (d.exit === '0' ? 'done' : `failed (${esc(d.exit)})`) : '') +
-      (d.waits != null ? ' ' + pill('waits for you', 'bg-amber-950 text-amber-300') : '')],
+      (d.waits != null ? ' ' + (d.waits_aged ? pill('left after 7 days', 'bg-slate-800 text-slate-400') : pill('waits for you', 'bg-amber-950 text-amber-300')) : '')],
     ['Plan', d.plan ? `<code class="text-xs">${esc(d.plan)}</code>` : ''],
     ['Command', d.cmd ? `<code class="break-all text-xs text-slate-400">${esc(d.cmd)}</code>` : ''],
   ]);

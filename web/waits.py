@@ -107,7 +107,7 @@ def main(argv):
         return 0 if waits(sys.stdin.read()) else 1
     if argv[:1] == ['fetch'] and len(argv) >= 2:
         import server   # the rows of Waits for you, as the page has them (server.py imports this file)
-        refs = [server.report_pr_of(r['label']) for r in server.waits_now() if r.get('issue') is None]
+        refs = [server.report_pr_of(r['label']) for r in server.for_you_now() if r.get('issue') is None]
         dry = '-n' in argv[2:]
         for s in fetch(argv[1], [x for x in refs if x], dry=dry):
             if dry:

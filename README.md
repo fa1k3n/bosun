@@ -258,8 +258,10 @@ tagged with its kind: **Running** (time against the median of its label, orange 
 (queued and held), and **History** (finished; a session ended on a report that waits for the owner is marked
 **waits for you**, with the report's first lines on hover). The history holds the newest `WBQ_KEEP` (50) finished jobs of each queue,
 as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
-and no build); the page says how far back each goes, and shows the newest 300. A heading folds its group open or shut,
-with its count; the page keeps the choice in the browser.
+and no build); the page says how far back each goes, and shows the newest 300. Every group is folded but Running by
+default, its heading alone with its count; a click on a heading (or Enter or Space on it) folds or unfolds it, and the
+page keeps each group's choice in the browser, so a reload keeps it (#105). While a word, an outcome or a time picks
+rows, a group that holds a match is shown open.
 
 Above them, **Waits for you** (#83), shown only while it holds something: every finished session that stopped for the
 owner, until its piece moves on. A session is in where a line of its report's first 5 begins with `waits for the owner` (#76, #99),
@@ -341,6 +343,15 @@ in its pane. At 768 px and over the page is as before.
 **The pane's bar** (#94). The title and the close of the pane stay at its top while it scrolls, with a thin line under
 them once scrolled; on a phone the bar holds the back button. Escape closes the pane (not while a text box is typed
 in); where the charts are open on a phone, it shuts them first.
+
+**On the home screen** (#104). Added to an iPhone's home screen, the page shows Bosun's icon, `web/icon-180.png`
+(`web/icon-512.png` for the manifest, `web/manifest.webmanifest`), and opens full screen, without Safari's bars, the
+status bar over the header. The header, the charts and the pane keep clear of the notch and the home indicator. The
+icons are drawn once from `docs/bosun.svg` on its own dark background, with no transparency (iOS would fill it with
+black), and committed; nothing draws them at run time.
+<!-- The icons were made with ImageMagick 7:
+for s in 180 512; do magick -density 576 -background '#0f172a' docs/bosun.svg -resize ${s}x${s} -alpha remove -alpha off PNG24:web/icon-$s.png; done
+-->
 
 Above the groups, a filter: by kind, by text (every word must be found in the row: its label, `#<issue>`, its id, a
 word of its command, its issue's labels or its outcome), and for the history by outcome (done, failed: a build ended by a fault of the machine, a session with a non-zero exit

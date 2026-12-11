@@ -1682,7 +1682,10 @@ def token_scanner():
 
 
 STATIC = {'/': ('index.html', 'text/html; charset=utf-8'), '/index.html': ('index.html', 'text/html; charset=utf-8'),
-          '/app.css': ('app.css', 'text/css; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8')}
+          '/app.css': ('app.css', 'text/css; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+          # the home screen's icon and the manifest (#104): made once from docs/bosun.svg, see the README
+          '/icon-180.png': ('icon-180.png', 'image/png'), '/icon-512.png': ('icon-512.png', 'image/png'),
+          '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json; charset=utf-8')}
 
 
 class Handler(BaseHTTPRequestHandler):

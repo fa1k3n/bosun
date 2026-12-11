@@ -633,17 +633,19 @@ function claudeTitle(r) {
 // The resources of the left column: one line each, and for each queue a box per slot; a click opens the resource.
 // A resource over its threshold: a "!" in a yellow badge, red at or past 100 %, its tooltip what is over and by how
 // much. A warning only shows; it starts and stops nothing.
-function badge(w) {
+function badge(w, small) {
   if (!w) return '';
   const red = w.level === 'over';
-  return `<span data-key="warning" title="${esc(w.text)}" aria-label="${esc(w.text)}" role="img" class="warn-pulse ml-1.5 inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full align-middle text-[10px] font-bold leading-none ${red ? 'bg-red-500 text-white' : 'bg-yellow-400 text-slate-950'}">!</span>`;
+  const html = `<span data-key="warning" title="${esc(w.text)}" aria-label="${esc(w.text)}" role="img" class="warn-pulse ml-1.5 inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full align-middle text-[10px] font-bold leading-none ${red ? 'bg-red-500 text-white' : 'bg-yellow-400 text-slate-950'}">!</span>`;
+  // small: beside a resource's line of 11 px (#102), 12 px across and its sign scaled with it, the room #80 gave kept
+  return small ? html.replace('h-4 w-4', 'h-3 w-3').replace('text-[10px]', 'text-[7.5px]') : html;
 }
 // The resources of the left column: memory, cores and Claude a line each, then each queue's slots as boxes in two
 // columns; a click opens the resource, or the job of a box.
 function resourcesCard() {
   const rows = (state.resources || []).map((r) => {
     const head = `<div data-resource="${esc(r.name)}" title="${esc(r.kind === 'claude' ? claudeTitle(r) : r.title)}" class="flex cursor-pointer items-baseline justify-between gap-2 rounded px-1 text-[11px] hover:bg-slate-800${resOpen(r.name) ? ' bg-slate-800 ring-1 ring-slate-600' : ''}">
-      <span class="text-slate-400"><span style="color:${resColour(r.name)}">●</span> ${esc(r.kind === 'slots' ? r.name : r.title)}${badge(r.warning)}</span><span class="tabular-nums text-slate-300">${resLine(r)}</span></div>`;
+      <span class="text-slate-400"><span style="color:${resColour(r.name)}">●</span> ${esc(r.kind === 'slots' ? r.name : r.title)}${badge(r.warning, true)}</span><span class="tabular-nums text-slate-300">${resLine(r)}</span></div>`;
     return r.kind === 'slots' ? `<div>${head}<div class="mt-0.5 grid grid-cols-2 gap-1.5">${slotBoxes(r)}</div></div>` : head;
   });
   return `<div ${cardAttrs('resources')}>
@@ -882,13 +884,20 @@ function runningCells(x) {
   if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
   return head.concat([since(j.start), progress(j),
     j.eta ? (j.over ? '<span class="text-orange-400">over its median</span>' : '~' + at(j.eta)) : '',
-    (j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : '')) + waitNote(j.wait)]);
+    (j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
 }
 // What a running session or planner round waits on, where it has waited on one command longer than a few minutes
 // (#89): the command's own words and for how long, from the server's look at its process tree. The page only says it.
-function waitNote(w) {
+// In a row (#102) a line of its own, cut with … and whole on hover: it asks its cell for 12rem (7rem on a phone), not
+// its whole length, and fills what the row gives beyond that. In the session's pane (whole) all of it, wrapped.
+function waitNote(w, whole) {
   if (!w) return '';
-  return `<span class="block max-w-2xl truncate text-xs text-orange-300" title="${esc(w.cmd)}">waiting <span data-since="${w.since}" class="tabular-nums"></span> on ${esc(w.cmd)}</span>`;
+  const cls = whole ? 'block break-words' : 'block w-48 max-md:w-28 min-w-full truncate';
+  return `<span class="${cls} text-xs text-orange-300"${whole ? '' : ` title="${esc(w.cmd)}"`}>waiting <span data-since="${w.since}" class="tabular-nums"></span> on ${esc(w.cmd)}</span>`;
+}
+// A running row's wait goes under its last cell, below its state and its Stop.
+function withWait(cells, w) {
+  return w ? cells.slice(0, -1).concat(cells[cells.length - 1] + waitNote(w)) : cells;
 }
 function queuedCells(x) {
   const j = x.j, head = [`<span class="inline-flex items-center whitespace-nowrap">${rowGrip(x)}${kindTag(j.queue)}</span>`, activity(x), icons(j)];
@@ -941,7 +950,7 @@ function drawTables() {
   drawWaits(s.waits_for_you || []);
   const run = arrange('running', byKey), rh = ['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''], rn = narrowOf(rh);
   morph($('running'), table(rh,
-    run.rows.map((x) => x.fold ? foldRow(x, 7) : tr(x.key, withStop(runningCells(x), x), x.parent, rn)), empty('Nothing runs in the queues.', run.all), rn) +
+    run.rows.map((x) => x.fold ? foldRow(x, 7) : tr(x.key, withWait(withStop(runningCells(x), x), x.j.wait), x.parent, rn)), empty('Nothing runs in the queues.', run.all), rn) +
     outsideTable(s.outside || []));
 
   const que = arrange('queued', byKey), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
@@ -963,6 +972,9 @@ function drawTables() {
     ['history', his.hits, his.all]]) {
     setText($('count-' + id), n === of ? (n ? `(${n})` : '') : `(${n} of ${of})`);
   }
+  // a group that holds a match of a word, an outcome or a time is shown open while the filter is set (#105)
+  groupMatch = narrowing() ? { running: run.hits > 0, queued: que.hits + hel.length > 0, history: his.hits > 0 } : {};
+  showFolds();
   const sl = s.slots;
   morph($('slots'), Object.keys(QUEUE).map((k) => `<span><span style="color:${QUEUE[k]}">●</span> ${k} <span class="tabular-nums">${sl[k].used}/${sl[k].total ?? '?'}</span>${sl[k].outside ? ` <span title="Sessions running on the host outside the queues" class="text-slate-500">+${sl[k].outside} outside</span>` : ''}</span>`).join(''));
   $('host').textContent = `${s.host} · ${s.repo}`;
@@ -1339,11 +1351,11 @@ function renderDetail(d) {
   if (d.state === 'queued' && state && state.stop) html += paneMoves(`${d.queue}/${d.id}`, dragItems('rows', d.queue).map(itemId));
   html += dl([
     ['State', esc(d.state) + (d.source === 'log' ? ' <span class="text-xs text-slate-500">(from the watcher\'s log: the queue no longer keeps this job)</span>' : '')],
+    ['Waits on', waitNote(d.wait, true)],
     ['Issue', d.issue ? `<a href="${esc(d.issue_url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${d.issue}</a>` : ''],
     ['Pull request', d.pr ? `${prLink(d.pr)} <span class="text-xs text-slate-500">${esc(d.pr.branch)}</span>` : ''],
     ['Session', d.session ? `<a href="#job/${esc(d.session.key)}" class="text-sky-400 hover:underline">${esc(d.session.label)}</a> <span class="text-xs text-slate-500">${esc((ID[d.session.key.split('/')[0]] || '') + d.session.key.split('/')[1])}</span>` : ''],
     ['Window', d.window ? `<code class="text-xs">${esc(d.window)}</code> ${d.window_open ? pill('open', 'bg-emerald-950 text-emerald-300') : pill('closed', 'bg-slate-800 text-slate-400')}` : ''],
-    ['Waits on', waitNote(d.wait)],
     ['Blocked by', d.blockers ? d.blockers.map((b) => '#' + b).join(', ') : ''],
     ['Queued', at(d.enqueued)], ['Started', at(d.start)], ['Ended', at(d.end)],
     ['Length', len != null ? dur(len) : ''],
@@ -1388,7 +1400,7 @@ function renderDetail(d) {
 // it once scrolled (the pane's data-scrolled). On a phone (#92), where the pane is full screen, it holds a back
 // button before the title in place of the ×. Its padding, line and margin keep the 12 px under the title of before.
 function closeBar(title) {
-  return `<div class="sticky top-0 z-10 -mx-4 mb-[3px] flex items-start justify-between gap-2 border-b border-transparent bg-slate-900 px-4 pt-4 pb-2 group-data-scrolled/pane:border-slate-800 max-md:items-center max-md:pt-1 max-md:pb-1">
+  return `<div class="sticky top-0 z-10 -mx-4 mb-[3px] flex items-start justify-between gap-2 border-b border-transparent bg-slate-900 px-4 pt-4 pb-2 group-data-scrolled/pane:border-slate-800 max-md:items-center max-md:pt-[calc(0.25rem+env(safe-area-inset-top))] max-md:pb-1">
     <button type="button" data-close="back" aria-label="Back to the list" title="Back to the list" class="-ml-2 flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-800 hover:text-slate-200 md:hidden"><svg viewBox="0 0 16 16" class="h-5 w-5" aria-hidden="true"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <div class="min-w-0 flex-1">${title}</div>
     <button type="button" data-close="cross" title="Close" class="hidden rounded px-2 text-lg leading-none text-slate-500 hover:bg-slate-800 hover:text-slate-200 md:block">×</button></div>`;
@@ -1750,7 +1762,7 @@ document.addEventListener('click', (e) => {
   const nb = e.target.closest('[data-nest]');
   if (nb) { toggleNest(nb.dataset.nest, nb.dataset.open === 'true'); return; }
   const f = e.target.closest('[data-fold]');
-  if (f) { fold(f.dataset.fold, !folded.has(f.dataset.fold)); return; }
+  if (f) { fold(f.dataset.fold); return; }
   const kb = e.target.closest('[data-kpi]');
   if (kb) { if (kb.dataset.kpi === kpiKey) closePane(); else openPane('kpi/' + kb.dataset.kpi); return; }
   const wr = e.target.closest('[data-open-job]');   // a row of Waits for you opens its session, as its History row
@@ -1762,20 +1774,51 @@ document.addEventListener('click', (e) => {
   }
 });
 
-// ---- the groups fold open and shut from their headings; the choice is kept in this browser ----
-const FOLD_KEY = 'wbq-web.folded';
-const folded = new Set((() => { try { return JSON.parse(localStorage.getItem(FOLD_KEY)) || []; } catch (e) { return []; } })());
-function fold(id, shut) {
-  if (shut) folded.add(id); else folded.delete(id);
-  try { localStorage.setItem(FOLD_KEY, JSON.stringify([...folded])); } catch (e) { /* kept for this page only */ }
+// ---- the groups fold open and shut from their headings (#105); each one's choice is kept in this browser ----
+// By default every group is folded but Running: its heading alone, with its count and chevron. A click on a heading (or
+// Enter or Space: it is a button) folds or unfolds its group, and that group's choice is kept; a group never chosen
+// takes its default. While a word, an outcome or a time picks rows, a group that holds a match is open whatever its
+// choice, as a session is whose build matches (#59).
+const FOLD_KEY = 'wbq-web.groups', OLD_FOLD_KEY = 'wbq-web.folded';
+// The choices kept, { group: true (shut) or false (open) }. Before #105 the page kept a list of the groups a click had
+// shut, open being the default: those are read as choices to shut, and the others take the new default.
+function foldChoices(kept, old) {
+  let v = null;
+  try { v = JSON.parse(kept); } catch (e) { v = null; }
+  if (v && typeof v === 'object' && !Array.isArray(v)) return Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === 'boolean'));
+  try { v = JSON.parse(old); } catch (e) { v = null; }
+  if (Array.isArray(v)) return Object.fromEntries(v.filter((g) => typeof g === 'string').map((g) => [g, true]));
+  return {};
+}
+// Whether a group is shut: open while it holds a match of the filter, else its choice, else its default.
+function groupShut(id, choices, matched) {
+  if (matched) return false;
+  return Object.prototype.hasOwnProperty.call(choices, id) ? choices[id] : id !== 'running';
+}
+// The choices once a group is chosen shut or open.
+function chooseFold(choices, id, shut) {
+  return { ...choices, [id]: shut };
+}
+let foldChoice = (() => { try { return foldChoices(localStorage.getItem(FOLD_KEY), localStorage.getItem(OLD_FOLD_KEY)); } catch (e) { return {}; } })();
+let groupMatch = {};   // the groups that hold a match while a word, an outcome or a time picks rows; drawTables sets it
+function fold(id) {
+  if (groupMatch[id]) return;   // open while it holds a match of the filter
+  foldChoice = chooseFold(foldChoice, id, !groupShut(id, foldChoice, false));
+  try { localStorage.setItem(FOLD_KEY, JSON.stringify(foldChoice)); localStorage.removeItem(OLD_FOLD_KEY); } catch (e) { /* kept for this page only */ }
   showFolds(id);
 }
 // A group folds and unfolds with its height; its chevron turns (a CSS transition).
+// A group is touched only where what it shows changes, so that a push does not cut a fold that is moving.
 function showFolds(changed) {
   document.querySelectorAll('[data-fold]').forEach((h) => {
-    const shut = folded.has(h.dataset.fold), el = $(h.dataset.fold);
-    if (h.dataset.fold === changed) slide(el, !shut); else el.hidden = shut;
+    const id = h.dataset.fold, forced = !!groupMatch[id], shut = groupShut(id, foldChoice, forced), el = $(id);
+    if (h.dataset.shut !== String(shut)) {
+      if (id === changed) slide(el, !shut); else { el.getAnimations().forEach((a) => a.cancel()); el.style.overflow = el.style.pointerEvents = ''; el.hidden = shut; }
+      h.dataset.shut = String(shut);
+    }
     h.setAttribute('aria-expanded', String(!shut));
+    h.setAttribute('aria-disabled', String(forced));
+    h.title = forced ? 'Open: it holds a match of the filter' : shut ? 'Show the group' : 'Fold the group';
     h.querySelector('.chevron').style.transform = shut ? 'rotate(-90deg)' : '';
   });
 }

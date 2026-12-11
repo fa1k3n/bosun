@@ -255,7 +255,7 @@ def outside_now(now):
         return OUTSIDE.add(e)
 
 
-def waits_now(now):
+def waits_on(now):
     """What each running session and planner round waits on, by its window (watchbill:<label>), from the process table
     and tmux's panes as they are now (outside.waits). Nothing is kept between passes."""
     return outside.waits(outside.read(PROC), outside.parse_panes(tmux_panes()), now)
@@ -1195,7 +1195,7 @@ def collect():
     # Every kind of activity (session, planner round, build) in each group: running, queued, finished.
     running, queued, done = [], [], []
     build_kinds, plan_median = job_medians(queues)
-    on = waits_now(now) if any(j['state'] == 'running' for q in ('sessions', 'plans') for j in queues[q]) else {}
+    on = waits_on(now) if any(j['state'] == 'running' for q in ('sessions', 'plans') for j in queues[q]) else {}
     for q in ('sessions', 'plans', 'builds'):
         for j in queues[q]:
             if j['state'] == 'running':
@@ -1338,7 +1338,7 @@ def detail(queue, ident):
             job['window'] = j['label']
             job['window_open'] = j['label'] in windows()
             if j['state'] == 'running':
-                w = waits_now(time.time()).get(f"watchbill:{j['label']}")
+                w = waits_on(time.time()).get(f"watchbill:{j['label']}")
                 if w:
                     job['wait'] = w
             job['outcome'] = outcome({**j, 'start': info.get('start')}, log) if j['state'] == 'finished' else None

@@ -266,7 +266,7 @@ class Page(unittest.TestCase):
     def test_the_slots_are_boxes_in_two_columns_and_the_badge_is_on_the_queues_line(self):
         card = re.search(r'function resourcesCard\(\) \{(.*?)\n\}', self.js, re.S).group(1)
         self.assertIn('grid grid-cols-2 gap-1.5', card)
-        self.assertIn('badge(r.warning)', card)
+        self.assertIn('badge(r.warning, true)', card)   # the small mark, as every line of the card (#102)
         boxes = re.search(r'function slotBoxes\(r\) \{(.*?)\n\}', self.js, re.S).group(1)
         self.assertNotIn('badge', boxes)
         self.assertNotIn('flex-1', boxes)

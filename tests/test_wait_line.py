@@ -83,9 +83,12 @@ class Text(unittest.TestCase):
         self.assertEqual(rows[rows.index('State') + 1], 'Waits on')
         self.assertIn("['Waits on', waitNote(d.wait, true)]", d)
 
-    def test_MARK_the_resource_lines_take_the_small_mark_and_the_queues_the_big(self):
+    def test_MARK_every_line_of_the_card_takes_the_small_mark(self):
+        # the check at 1280 and 390 px showed the queues' 16 px mark out of step under the 12 px ones of cores and
+        # Claude, so the queues' heading takes the small mark too, as #102 says; the resource's pane and page keep #80's
         card = function(self.js, 'resourcesCard')
-        self.assertIn("r.kind === 'slots' ? badge(r.warning) : badge(r.warning, true)", card)
+        self.assertIn('badge(r.warning, true)', card)
+        self.assertNotRegex(card, r'badge\(r\.warning\)')
 
     def test_MARK_and_WAIT_the_stylesheet_has_the_new_classes(self):
         for sel in (r'\.h-3\{', r'\.w-3\{', r'\.text-\\\[7\\\.5px\\\]\{', r'\.w-48\{', r'\.max-md\\:w-28\{', r'\.min-w-full\{', r'\.break-words\{'):

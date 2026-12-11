@@ -645,7 +645,7 @@ function badge(w, small) {
 function resourcesCard() {
   const rows = (state.resources || []).map((r) => {
     const head = `<div data-resource="${esc(r.name)}" title="${esc(r.kind === 'claude' ? claudeTitle(r) : r.title)}" class="flex cursor-pointer items-baseline justify-between gap-2 rounded px-1 text-[11px] hover:bg-slate-800${resOpen(r.name) ? ' bg-slate-800 ring-1 ring-slate-600' : ''}">
-      <span class="text-slate-400"><span style="color:${resColour(r.name)}">●</span> ${esc(r.kind === 'slots' ? r.name : r.title)}${r.kind === 'slots' ? badge(r.warning) : badge(r.warning, true)}</span><span class="tabular-nums text-slate-300">${resLine(r)}</span></div>`;
+      <span class="text-slate-400"><span style="color:${resColour(r.name)}">●</span> ${esc(r.kind === 'slots' ? r.name : r.title)}${badge(r.warning, true)}</span><span class="tabular-nums text-slate-300">${resLine(r)}</span></div>`;
     return r.kind === 'slots' ? `<div>${head}<div class="mt-0.5 grid grid-cols-2 gap-1.5">${slotBoxes(r)}</div></div>` : head;
   });
   return `<div ${cardAttrs('resources')}>

@@ -633,17 +633,19 @@ function claudeTitle(r) {
 // The resources of the left column: one line each, and for each queue a box per slot; a click opens the resource.
 // A resource over its threshold: a "!" in a yellow badge, red at or past 100 %, its tooltip what is over and by how
 // much. A warning only shows; it starts and stops nothing.
-function badge(w) {
+function badge(w, small) {
   if (!w) return '';
   const red = w.level === 'over';
-  return `<span data-key="warning" title="${esc(w.text)}" aria-label="${esc(w.text)}" role="img" class="warn-pulse ml-1.5 inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full align-middle text-[10px] font-bold leading-none ${red ? 'bg-red-500 text-white' : 'bg-yellow-400 text-slate-950'}">!</span>`;
+  const html = `<span data-key="warning" title="${esc(w.text)}" aria-label="${esc(w.text)}" role="img" class="warn-pulse ml-1.5 inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full align-middle text-[10px] font-bold leading-none ${red ? 'bg-red-500 text-white' : 'bg-yellow-400 text-slate-950'}">!</span>`;
+  // small: beside a resource's line of 11 px (#102), 12 px across and its sign scaled with it, the room #80 gave kept
+  return small ? html.replace('h-4 w-4', 'h-3 w-3').replace('text-[10px]', 'text-[7.5px]') : html;
 }
 // The resources of the left column: memory, cores and Claude a line each, then each queue's slots as boxes in two
 // columns; a click opens the resource, or the job of a box.
 function resourcesCard() {
   const rows = (state.resources || []).map((r) => {
     const head = `<div data-resource="${esc(r.name)}" title="${esc(r.kind === 'claude' ? claudeTitle(r) : r.title)}" class="flex cursor-pointer items-baseline justify-between gap-2 rounded px-1 text-[11px] hover:bg-slate-800${resOpen(r.name) ? ' bg-slate-800 ring-1 ring-slate-600' : ''}">
-      <span class="text-slate-400"><span style="color:${resColour(r.name)}">●</span> ${esc(r.kind === 'slots' ? r.name : r.title)}${badge(r.warning)}</span><span class="tabular-nums text-slate-300">${resLine(r)}</span></div>`;
+      <span class="text-slate-400"><span style="color:${resColour(r.name)}">●</span> ${esc(r.kind === 'slots' ? r.name : r.title)}${r.kind === 'slots' ? badge(r.warning) : badge(r.warning, true)}</span><span class="tabular-nums text-slate-300">${resLine(r)}</span></div>`;
     return r.kind === 'slots' ? `<div>${head}<div class="mt-0.5 grid grid-cols-2 gap-1.5">${slotBoxes(r)}</div></div>` : head;
   });
   return `<div ${cardAttrs('resources')}>
@@ -882,13 +884,20 @@ function runningCells(x) {
   if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
   return head.concat([since(j.start), progress(j),
     j.eta ? (j.over ? '<span class="text-orange-400">over its median</span>' : '~' + at(j.eta)) : '',
-    (j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : '')) + waitNote(j.wait)]);
+    (j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
 }
 // What a running session or planner round waits on, where it has waited on one command longer than a few minutes
 // (#89): the command's own words and for how long, from the server's look at its process tree. The page only says it.
-function waitNote(w) {
+// In a row (#102) a line of its own, cut with … and whole on hover: it asks its cell for 12rem (7rem on a phone), not
+// its whole length, and fills what the row gives beyond that. In the session's pane (whole) all of it, wrapped.
+function waitNote(w, whole) {
   if (!w) return '';
-  return `<span class="block max-w-2xl truncate text-xs text-orange-300" title="${esc(w.cmd)}">waiting <span data-since="${w.since}" class="tabular-nums"></span> on ${esc(w.cmd)}</span>`;
+  const cls = whole ? 'block break-words' : 'block w-48 max-md:w-28 min-w-full truncate';
+  return `<span class="${cls} text-xs text-orange-300"${whole ? '' : ` title="${esc(w.cmd)}"`}>waiting <span data-since="${w.since}" class="tabular-nums"></span> on ${esc(w.cmd)}</span>`;
+}
+// A running row's wait goes under its last cell, below its state and its Stop.
+function withWait(cells, w) {
+  return w ? cells.slice(0, -1).concat(cells[cells.length - 1] + waitNote(w)) : cells;
 }
 function queuedCells(x) {
   const j = x.j, head = [`<span class="inline-flex items-center whitespace-nowrap">${rowGrip(x)}${kindTag(j.queue)}</span>`, activity(x), icons(j)];
@@ -941,7 +950,7 @@ function drawTables() {
   drawWaits(s.waits_for_you || []);
   const run = arrange('running', byKey), rh = ['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''], rn = narrowOf(rh);
   morph($('running'), table(rh,
-    run.rows.map((x) => x.fold ? foldRow(x, 7) : tr(x.key, withStop(runningCells(x), x), x.parent, rn)), empty('Nothing runs in the queues.', run.all), rn) +
+    run.rows.map((x) => x.fold ? foldRow(x, 7) : tr(x.key, withWait(withStop(runningCells(x), x), x.j.wait), x.parent, rn)), empty('Nothing runs in the queues.', run.all), rn) +
     outsideTable(s.outside || []));
 
   const que = arrange('queued', byKey), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
@@ -1339,11 +1348,11 @@ function renderDetail(d) {
   if (d.state === 'queued' && state && state.stop) html += paneMoves(`${d.queue}/${d.id}`, dragItems('rows', d.queue).map(itemId));
   html += dl([
     ['State', esc(d.state) + (d.source === 'log' ? ' <span class="text-xs text-slate-500">(from the watcher\'s log: the queue no longer keeps this job)</span>' : '')],
+    ['Waits on', waitNote(d.wait, true)],
     ['Issue', d.issue ? `<a href="${esc(d.issue_url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${d.issue}</a>` : ''],
     ['Pull request', d.pr ? `${prLink(d.pr)} <span class="text-xs text-slate-500">${esc(d.pr.branch)}</span>` : ''],
     ['Session', d.session ? `<a href="#job/${esc(d.session.key)}" class="text-sky-400 hover:underline">${esc(d.session.label)}</a> <span class="text-xs text-slate-500">${esc((ID[d.session.key.split('/')[0]] || '') + d.session.key.split('/')[1])}</span>` : ''],
     ['Window', d.window ? `<code class="text-xs">${esc(d.window)}</code> ${d.window_open ? pill('open', 'bg-emerald-950 text-emerald-300') : pill('closed', 'bg-slate-800 text-slate-400')}` : ''],
-    ['Waits on', waitNote(d.wait)],
     ['Blocked by', d.blockers ? d.blockers.map((b) => '#' + b).join(', ') : ''],
     ['Queued', at(d.enqueued)], ['Started', at(d.start)], ['Ended', at(d.end)],
     ['Length', len != null ? dur(len) : ''],

@@ -403,6 +403,19 @@ in its pane. At 768 px and over the page is as before.
 them once scrolled; on a phone the bar holds the back button. Escape closes the pane (not while a text box is typed
 in); where the charts are open on a phone, it shuts them first.
 
+**Notices** (#112). With the page open, a job added (queued, or started at once), failed or done gives a short notice
+in the corner (bottom right; along the bottom on a phone): `issue-771 queued`, `b116 issue-757/757-el9 failed (exit
+101)`, `issue-758 done`. It closes by itself after 5 seconds (a failure 10), or on its ×, and waits while the pointer is
+over it; a click on its words opens the row's pane. Red is a failure (a build's exit other than 0 or a fault of the
+machine, a session's or planner round's exit other than 0) and a session that ends waiting for you, amber a job the owner
+stopped, neutral the rest; the words say the same. At most three show at once; more in one moment become one per queue
+and outcome (`4 builds done`). The first load gives none; after the stream was lost, what came meanwhile is one notice
+(`While away: 2 queued, 1 done`). The page works them out from one push of the state and the next; nothing is kept on the
+server. The bell in the header lists the last 20, newest first, with a count of those since it was last opened; the
+Settings page chooses which kinds give a notice. Both are kept in the browser (`localStorage`, `wbq-web.notices` and
+`wbq-web.notice-kinds`). They are not the browser's notifications: those stay ntfy's, for the phone. On a phone the
+header shows the logo without the word Bosun, to make room for the bell.
+
 **On the home screen** (#104). Added to an iPhone's home screen, the page shows Bosun's icon, `web/icon-180.png`
 (`web/icon-512.png` for the manifest, `web/manifest.webmanifest`), and opens full screen, without Safari's bars, the
 status bar over the header. The header, the charts and the pane keep clear of the notch and the home indicator. The
@@ -499,6 +512,6 @@ the lead time, per milestone, the 15-minute cache of the project), the notificat
 stand-in ntfy on `127.0.0.1`, never the network), the sessions outside the queues (on a process table
 of the tests' own, `WBQ_PROC`; every other test is given an empty one, whatever runs on the machine), Agent delegation (what a check reads, what is a change, when one is due, the page's buttons, the header's words and colours), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
-ANSI colours to escaped HTML) run in node where it is installed; `wbq` itself
+ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list) run in node where it is installed; `wbq` itself
 runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`WBQ_ROOT` points it at a copy of the
 watcher's files). A pull request runs them, and ShellCheck, on Fedora (`.github/workflows/checks.yml`).

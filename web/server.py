@@ -19,7 +19,7 @@ lines, states, start times, memory, CPU time and terminals, and tmux list-panes 
 same table it reads what a running session or planner round waits on (#89): the command of its claude's newest tool
 call, and since when, where that is longer than a few minutes. It does nothing to the session.
 It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py) and -S, and a
-queue whose socket is not there is not asked at all (tsp would start a server for it). A Stop runs `wbq stop`, which does the stopping, and a drop `wbq move`. Agent delegation's Start, Stop and Check now run `wbq delegate` (#113); its state, /var/tmp/wbq/delegate.json, is read as the watcher keeps it. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
+queue whose socket is not there is not asked at all (tsp would start a server for it). A Stop runs `wbq stop`, which does the stopping, and a drop `wbq move`. Agent delegation's Start, Stop and Check now, and the Settings page's autonomy, run `wbq delegate` (#113, #120); its state, /var/tmp/wbq/delegate.json, is read as the watcher keeps it. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
 keeping 7 days, and, from its settings page with the token, ~/.config/wbq/resources; the watcher applies the slots
 with tsp -S on its next pass. Python's standard library only.
 """
@@ -1541,7 +1541,8 @@ def settings():
     return {'values': conf, 'defaults': {k: d for k, (d, _, _) in res.KEYS.items()}, 'keys': list(res.KEYS),
             'fits': res.fits(conf, mem_total, cpus), 'host': {'memory_gb': round(mem_total / res.GIB, 1), 'cores': cpus},
             'writable': res.token() is not None, 'path': res.path(),
-            'delegate_repos': len(delegate.repos())}   # the repositories a check of Agent delegation reads (#115)
+            'delegate_repos': len(delegate.repos()),   # the repositories a check of Agent delegation reads (#115)
+            'autonomy': delegate.autonomy_of(delegate.load(DELEGATE))}   # the Mate's autonomy and its texts (#120)
 
 
 def change_settings(auth, body):
@@ -1641,16 +1642,17 @@ def move_job(auth, queue, ident, where, other, addr):
     return (409 if r.returncode == 1 else 400), {'error': r.stderr.strip() or f'wbq move ended with {r.returncode}'}
 
 
-# ---- Agent delegation (#113): the page's Start, Stop and Check now run `wbq delegate …`, the same code as the command line ----
+# ---- Agent delegation (#113): the page's Start, Stop and Check now, and the autonomy (#120), run `wbq delegate …`, the same code as the command line ----
 
-DELEGATE_ACTS = ('start', 'stop', 'check')
+DELEGATE_ACTS = ('start', 'stop', 'check', 'autonomy')
 
 
 def delegate_action(auth, action, body, addr):
-    """Run wbq delegate start, stop or check: (HTTP status, answer). It needs the token, as Stop does. Start takes the
-    issues as a text of digits and spaces only, in JSON ({"issues": "757 758"}); nothing else given is passed on. Start
-    waits for its window's claude before it types the brief, and a check asks GitHub: past STOP_ANSWER seconds, the
-    page is told it is under way, and wbq goes on."""
+    """Run wbq delegate start, stop, check or autonomy: (HTTP status, answer). It needs the token, as Stop does. Start
+    takes the issues as a text of digits and spaces only, in JSON ({"issues": "757 758"}); autonomy, one of the levels
+    ({"level": "watch"}), the Settings page's dropdown (#120), and its answer carries the autonomy in effect after it;
+    nothing else given is passed on. Start waits for its window's claude before it types the brief, and a check asks
+    GitHub: past STOP_ANSWER seconds, the page is told it is under way, and wbq goes on."""
     expected = res.token()
     if expected is None:
         return 403, {'error': 'Agent delegation needs the token: no WBQ_WEB_TOKEN in ~/.config/wbq/web.env'}
@@ -1669,6 +1671,15 @@ def delegate_action(auth, action, body, addr):
         if ns is None:
             return 400, {'error': 'the issues are numbers, with spaces between them'}
         args = [str(n) for n in ns]
+    if action == 'autonomy':
+        try:
+            given = json.loads(body or b'{}')
+        except ValueError:
+            return 400, {'error': 'not JSON'}
+        lv = given.get('level') if isinstance(given, dict) else None
+        if not isinstance(lv, str) or delegate.level_refusal(lv):
+            return 400, {'error': delegate.level_refusal(str(lv))}
+        args = [lv]
     try:
         p = subprocess.Popen([WBQ, 'delegate', action, *args],
                              env={**os.environ, 'WBQ_DELEGATE_FROM': f'the page at {addr}'},
@@ -1682,6 +1693,8 @@ def delegate_action(auth, action, body, addr):
         threading.Thread(target=p.communicate, daemon=True).start()
         return 202, {'message': f'wbq delegate {action} is under way.'}
     out = (out or '').strip()
+    if p.returncode == 0 and action == 'autonomy':
+        return 200, {'message': out, 'autonomy': delegate.autonomy_of(delegate.load(DELEGATE))}
     if p.returncode == 0:
         return 200, {'message': out}
     return (409 if p.returncode == 1 else 400), {'error': out or f'wbq delegate {action} ended with {p.returncode}'}
@@ -1840,7 +1853,7 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             code, obj = stop_job(self.headers.get('Authorization'), m.group(1), int(m.group(2)), self.client_address[0])
             return self.json(obj, code)
-        m = re.fullmatch(r'/api/delegate/(start|stop|check)', urlparse(self.path).path)
+        m = re.fullmatch(r'/api/delegate/(start|stop|check|autonomy)', urlparse(self.path).path)
         if m:
             try:
                 n = int(self.headers.get('Content-Length') or 0)

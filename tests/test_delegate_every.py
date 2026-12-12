@@ -1,4 +1,4 @@
-"""Agent delegation's check every n minutes (#115): the interval is a setting, delegate_every_min (1 to 30, 4 by
+"""Agent delegation's check every n minutes (#115): the interval is a setting, delegate_every_min (2 to 30, 4 by
 default), kept with the other settings in the resources file, which the watcher reads at each pass; `wbq delegate start
 --every <minutes>` sets it for that start. A check is due one interval after the last; the page is given the interval
 in effect, and "late" (amber) is two intervals since the last check. The Settings page has the field, and its help
@@ -32,15 +32,15 @@ class Setting(unittest.TestCase):
         self.assertEqual(resources.read(os.path.join(tempfile.mkdtemp(), 'none'))['delegate_every_min'], 4)
         self.assertEqual(conf(2)['delegate_every_min'], 2)
 
-    def test_from_1_to_30_minutes_and_a_value_outside_is_refused_with_the_range_named(self):
-        for ok in ('1', '2', '30'):
+    def test_from_2_to_30_minutes_and_a_value_outside_is_refused_with_the_range_named(self):
+        for ok in ('2', '30'):
             self.assertEqual(resources.value('delegate_every_min', ok), int(ok))
-        for bad in ('0', '31', '45'):
+        for bad in ('0', '1', '31', '45'):
             with self.assertRaises(ValueError) as e:
                 resources.value('delegate_every_min', bad)
-            self.assertEqual(str(e.exception), f'delegate_every_min: {bad} is out of range (1 to 30 minutes)')
+            self.assertEqual(str(e.exception), f'delegate_every_min: {bad} is out of range (2 to 30 minutes)')
         _, err = resources.change(resources.read(), {'delegate_every_min': '45'})
-        self.assertEqual(err, 'delegate_every_min: 45 is out of range (1 to 30 minutes)')
+        self.assertEqual(err, 'delegate_every_min: 45 is out of range (2 to 30 minutes)')
         _, err = resources.change(resources.read(), {'delegate_every_min': ''})
         self.assertEqual(err, 'delegate_every_min needs a value')
         _, err = resources.change(resources.read(), {'delegate_every_min': 'x'})
@@ -103,7 +103,6 @@ class Interval(unittest.TestCase):
         self.assertIn('checks every 2 minutes (the setting)', delegate.show({}, NOW, False, conf(2)))
         self.assertIn('checks every 4 minutes (the setting)', delegate.show(self.on(), NOW, True, conf(4)))
         self.assertIn('checks every 3 minutes (set at the start)', delegate.show(self.on(every=3), NOW, True, conf(4)))
-        self.assertIn('checks every 1 minute (the setting)', delegate.show({}, NOW, False, conf(1)))
 
 
 class Command(unittest.TestCase):
@@ -144,10 +143,10 @@ class Command(unittest.TestCase):
         self.assertIn('checks every 2 minutes (set at the start)', self.wbq('delegate').stdout)
 
     def test_start_every_outside_the_range_or_not_a_number_is_refused(self):
-        for bad in ('45', '0', 'x', ''):
+        for bad in ('45', '0', '1', 'x', ''):
             r = self.wbq('delegate', 'start', '--every', bad, '757')
             self.assertEqual(r.returncode, 2, bad)
-            self.assertIn('1 to 30', r.stderr, bad)
+            self.assertIn('2 to 30', r.stderr, bad)
             self.assertFalse(os.path.exists(os.path.join(self.root, 'delegate.json')))
             self.assertEqual(self.acts(), [])
         self.assertEqual(self.wbq('delegate', 'start', '--every').returncode, 2)

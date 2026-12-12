@@ -51,16 +51,20 @@
 #                                     first three words of over 3 letters of the issue's title. -n says what it would do.
 #                                     The watcher closes the window after the round's [end] and comments [planned]
 # wbq --version                       the revision of wbq that is installed
-# wbq delegate [start [--every <minutes>] <issue>...|stop|check]
+# wbq delegate [start [--every <minutes>] [--autonomy <level>] <issue>...|stop|check|autonomy <level>]
 #                                     Agent delegation (#113): start opens the window delegate (outside the queues' slots,
 #                                     claude --model opus), where the Mate runs (#116), and types "Read
 #                                     /var/tmp/delegate-brief.md and run it."; the brief names the issues. While it is on,
 #                                     the watcher checks GitHub every n minutes (web/delegate.py has what it reads) and
 #                                     types each change into the window, once, as "[bosun] <what changed>", and as a line
-#                                     of its log. The interval is the setting delegate_every_min (1 to 30, 4 by default),
+#                                     of its log. The interval is the setting delegate_every_min (2 to 30, 4 by default),
 #                                     or --every for that start (#115); the check runs at the watcher's passes, every
-#                                     2 minutes, so under 2 means a check at each pass. check checks now; stop sends
-#                                     /exit, closes the window and sets it off; with no word, the state. Its file is
+#                                     2 minutes. check checks now; stop sends /exit, closes the window and sets it off;
+#                                     with no word, the state, the autonomy on a line "autonomy: <level> (...)". The
+#                                     autonomy (#120), what the Mate may do without asking, is watch, recommend (the
+#                                     default) or act; --autonomy sets it with a start, autonomy <level> at any time, on
+#                                     or off, and a start or a stop keeps it. Each change is a line of the log and, while
+#                                     it is on, is typed into the window as "[bosun] autonomy: <level>". Its file is
 #                                     $WBQ_ROOT/delegate.json
 # wbq watch [-n]                      once: start an issue assigned to the bot or a review requested from it,
 #                                     take a queued issue out of the queue when it is closed or the bot unassigned,
@@ -386,22 +390,32 @@ tell_delegate() { # the lines of a check, on standard input
   done
 }
 delegate() {
-  dry=0; usage='wbq delegate [start [--every <minutes>] <issue>...|stop|check]'
+  dry=0; usage='wbq delegate [start [--every <minutes>] [--autonomy <level>] <issue>...|stop|check|autonomy <level>]'
   who="by the owner, from ${WBQ_DELEGATE_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
+  levels='watch, recommend or act'
   case ${1:-} in
     ''|show) python3 "$WEB/delegate.py" show ;;
-    start) shift; every=
-      if [ "${1:-}" = --every ]; then
-        [ $# -ge 2 ] || { echo "wbq delegate start: --every needs minutes; $usage" >&2; return 2; }
-        why=$(python3 "$WEB/resources.py" check delegate_every_min "$2") ||
-          { echo "wbq delegate start: --every: $why; $usage" >&2; return 2; }
-        every=$2; shift 2
-      fi
+    start) shift; every=; level=
+      while :; do case ${1:-} in   # --every and --autonomy, in either order
+        --every)
+          [ $# -ge 2 ] || { echo "wbq delegate start: --every needs minutes; $usage" >&2; return 2; }
+          why=$(python3 "$WEB/resources.py" check delegate_every_min "$2") ||
+            { echo "wbq delegate start: --every: $why; $usage" >&2; return 2; }
+          every=$2; shift 2 ;;
+        --autonomy)
+          [ $# -ge 2 ] || { echo "wbq delegate start: --autonomy needs a level ($levels); $usage" >&2; return 2; }
+          case $2 in watch|recommend|act) ;;
+            *) echo "wbq delegate start: --autonomy: $2 is not a level ($levels); $usage" >&2; return 2 ;; esac
+          level=$2; shift 2 ;;
+        *) break ;;
+      esac; done
       for i in "$@"; do case $i in ''|*[!0-9]*) echo "wbq delegate start: the issues are numbers; $usage" >&2; return 2 ;; esac; done
       brief=$REPORTS/$DWIN-brief.md
       [ -f "$brief" ] || { echo "wbq delegate start: write the brief $brief first; it names the issues" >&2; return 1; }
       dwindow && { echo "wbq delegate start: a window $DWIN is already open; close it first" >&2; return 1; }
-      python3 "$WEB/delegate.py" start ${every:+--every "$every"} "$@" || return
+      o=$(python3 "$WEB/delegate.py" start ${every:+--every "$every"} ${level:+--autonomy "$level"} "$@") || return
+      # a level the start changed is logged; the Mate reads it from wbq delegate before its first act
+      [ -z "$o" ] || log "delegate: autonomy $level, $who"
       w=$(tmux new-window -d -P -F '#{window_id}' -t watchbill: -n "$DWIN" -c "$CHECKOUT") ||
         { python3 "$WEB/delegate.py" stop; echo "wbq delegate start: no window could be opened in the tmux session watchbill" >&2; return 1; }
       printf '{"statusLine":{"type":"command","command":"%s statusline"}}\n' "$0" > "$ROOT/claude-settings.json"
@@ -409,6 +423,7 @@ delegate() {
       tmux send-keys -t "$w" -l "Read $brief and run it."; tmux send-keys -t "$w" Enter
       n=$(for i in "$@"; do printf ' #%s' "$i"; done)
       log "delegate: on, window $DWIN, issues awaited:${n:- none}, $who"
+      # a level the start changed: logged; the Mate reads it from wbq delegate before its first act
       echo "Agent delegation: on; window $DWIN; issues awaited:${n:- none}" ;;
     stop)
       python3 "$WEB/delegate.py" stop || return
@@ -425,6 +440,19 @@ delegate() {
         tmux kill-window -t "$win" 2>/dev/null
       fi
       echo "Agent delegation: off; the window $DWIN is closed" ;;
+    autonomy) shift   # the Mate's autonomy (#120), on or off; a change is logged and, while it is on, typed into its window
+      [ $# = 1 ] || { echo "wbq delegate autonomy: one level ($levels); $usage" >&2; return 2; }
+      case $1 in watch|recommend|act) ;;
+        *) echo "wbq delegate autonomy: $1 is not a level ($levels); $usage" >&2; return 2 ;; esac
+      o=$(python3 "$WEB/delegate.py" autonomy "$1") || return
+      [ -n "$o" ] || { echo "Agent delegation: the autonomy is $1 already; nothing changed"; return 0; }
+      log "delegate: autonomy $1, $who"
+      if python3 "$WEB/delegate.py" show | head -n 1 | grep -q '^Mate: on' && dwindow; then
+        printf '[bosun] %s\n' "$o" | tell_delegate
+        echo "Agent delegation: autonomy $1; typed into the window $DWIN"
+      else
+        echo "Agent delegation: autonomy $1"
+      fi ;;
     check) o=$(python3 "$WEB/delegate.py" check) || return 1
       printf '%s\n' "$o" | tell_delegate
       python3 "$WEB/delegate.py" show | head -n 2 ;;

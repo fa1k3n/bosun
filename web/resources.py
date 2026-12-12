@@ -19,7 +19,7 @@ a key that is missing takes its default:
                                        over each of the last two samples, so that one spike does not warn (100)
   warn_claude_pct                      a warning when the 5-hour window or the week is over this per cent (80)
   warn_wait_min                        a warning when a job has waited longer than this for a slot, minutes (30)
-  delegate_every_min                   Agent delegation: minutes between two checks of GitHub, 1 to 30 (4); the
+  delegate_every_min                   Agent delegation: minutes between two checks of GitHub, 2 to 30 (4); the
                                        watcher reads it at its next pass (web/delegate.py, #115)
 
 A warning only shows: it starts and stops nothing. It is yellow over its threshold, and red at or past 100 % (the
@@ -64,7 +64,7 @@ KEYS = {
     'claude_budget_5h': (None, 1, True), 'claude_budget_7d': (None, 1, True),
     'warn_load_pct': (90, 1, False), 'warn_available_pct': (15, 1, False), 'warn_swapin_per_s': (100, 0, False),
     'warn_claude_pct': (80, 1, False), 'warn_wait_min': (30, 1, False),
-    'delegate_every_min': (4, 1, False),
+    'delegate_every_min': (4, 2, False),
 }
 MOST = {'warn_available_pct': 100, 'delegate_every_min': 30}   # a key's most allowed, where it has one
 UNIT = {'delegate_every_min': ' minutes'}   # the unit a refusal names with the range, where it has one
@@ -100,7 +100,7 @@ def value(key, raw):
 
 
 def span(key):
-    """The range of a key's values, in words: "1 to 30 minutes", or "at least 1" where it has no most."""
+    """The range of a key's values, in words: "2 to 30 minutes", or "at least 1" where it has no most."""
     least = KEYS[key][1]
     most = MAX_SLOTS if key.endswith('_slots') else MOST.get(key)
     return f'{least} to {most}{UNIT.get(key, "")}' if most is not None else f'at least {least}'

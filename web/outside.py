@@ -19,8 +19,15 @@ sessions_cores) is held on the host before the slots are fitted (resources.py's 
 after Ctrl-Z) holds its memory but not its cores. An Ollama runner is shown with its memory, and takes no slot: it is a
 model's server, used by a session, not a session of its own.
 
+An outside `wb start <role> …` is watched for the length of its run (#109): the watcher's pass (outside.py pass) says in
+its log when it first sees one, "outside: <command> (pid <pid> from <start>): seen", and when it no longer sees it,
+"…: ended; <role> ran <seconds>s", from its first sight. The log is all that is kept; eta.py reads the lengths, and the
+page gives the row of a role with three runs or more the bar of its median and an ETA. Other outside commands are not
+watched.
+
 Run as a program:
   outside.py list        a line each: the command, its state, since when, its time, its memory, its terminal, its pid
+  outside.py pass [-n]   the watcher's lines of the outside wb starts first seen or ended since its last pass
 """
 import os
 import re
@@ -116,6 +123,11 @@ def kind_of(argv):
     return None
 
 
+def role_of(argv):
+    """The role of a wb start: its first word after start that is no option (wb start --unattended reviewer x)."""
+    return next((a for a in argv[2:] if not a.startswith('-')), None)
+
+
 def command_of(argv, kind, width=120):
     """The command as it is shown: the program's name and its words, wb start's role and plan alone."""
     if kind == 'wb':
@@ -174,7 +186,8 @@ def find(procs, queue_pids=(), queue_ttys=(), panes=None):
             term = p['tty'] or 'no terminal'
         found.append({'pid': p['pid'], 'kind': k, 'cmd': command_of(p['argv'], k), 'start': round(p['start']),
                       'rss': sum(procs[x]['rss'] for x in t), 'cpu': round(sum(procs[x]['cpu'] for x in t), 2),
-                      'state': 'suspended' if p['state'] == 'T' else 'running', 'terminal': term, 'slot': k != 'ollama'})
+                      'state': 'suspended' if p['state'] == 'T' else 'running', 'terminal': term, 'slot': k != 'ollama',
+                      **({'role': role_of(p['argv'])} if k == 'wb' else {})})
     return sorted(found, key=lambda e: (e['start'], e['pid']))
 
 
@@ -361,6 +374,48 @@ def warnings(e, longest, now):
     return out
 
 
+# ---- the lengths of the outside wb starts, in the watcher's log (#109) ----
+
+WATCH_RE = re.compile(r'^outside: (.*) \(pid (\d+) from (\d+)\): (seen|ended)')
+
+
+def watch_lines(entries, log, now):
+    """The lines the watcher's pass logs of the outside wb starts: "seen" for each it has not seen before, and for each
+    it saw and no longer sees, "ended" with its role and how long it ran from the time of its "seen" line. log: the
+    watcher's log, parsed (eta.parse_log). A run is its pid and its start: a pid used again is another run."""
+    open_ = {}
+    for ln in log:
+        m = WATCH_RE.match(ln['text'])
+        if not m:
+            continue
+        key = (int(m.group(2)), int(m.group(3)))
+        if m.group(4) == 'seen':
+            open_[key] = (ln['t'], m.group(1))
+        else:
+            open_.pop(key, None)
+    now_ = {(e['pid'], e['start']): e for e in entries if e['kind'] == 'wb' and e.get('role')}
+    out = []
+    for (pid, start), (t, cmd) in open_.items():
+        if (pid, start) not in now_:
+            role = role_of(cmd.split()) or '?'
+            out.append(f'outside: {cmd} (pid {pid} from {start}): ended; {role} ran {max(0, int(now - t))}s')
+    for (pid, start), e in now_.items():
+        if (pid, start) not in open_:
+            out.append(f"outside: {e['cmd']} (pid {pid} from {start}): seen")
+    return out
+
+
+def watch_pass():
+    """The watcher's pass: the lines of watch_lines, on the process table and the watcher's log as they are now."""
+    import eta   # beside this file: the log's reading
+    try:
+        with open(os.path.join(root_dir(), 'watch', 'watch.log'), encoding='utf-8', errors='replace') as f:
+            log = eta.parse_log(f.read())
+    except OSError:
+        log = []
+    return watch_lines(scan(), log, time.time())
+
+
 # ---- the listing of wbq ----
 
 def memory(b):
@@ -379,7 +434,11 @@ def main(argv):
         for e in scan():
             print(line(e, now))
         return 0
-    print('outside.py list', file=sys.stderr)
+    if argv in (['pass'], ['pass', '-n']):   # it writes nothing itself: wbq logs each line, or with -n says it
+        for x in watch_pass():
+            print(x)
+        return 0
+    print('outside.py list | outside.py pass [-n]', file=sys.stderr)
     return 2
 
 

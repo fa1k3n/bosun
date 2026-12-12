@@ -4,6 +4,16 @@
 @source "./index.html";
 @source "./app.js";
 
+/* A phone (#92, #111): narrower than md, or a touch device whose short side is below 500 px, which is wider than md on
+   its side. There the left panel slides over the page behind the header's button, and a session's builds are folded.
+   wide is the rest, where the button and Ctrl+B hide the panel by choice (#110). app.js asks the same (PHONE). */
+@custom-variant phone {
+  @media (width < 48rem), (pointer: coarse) and (height < 500px) { @slot; }
+}
+@custom-variant wide {
+  @media (width >= 48rem) and (pointer: fine), (width >= 48rem) and (pointer: none), (width >= 48rem) and (height >= 500px) { @slot; }
+}
+
 /* Motion (#56). An element of these classes animates as it enters the page, once: a live update patches the page and
    keeps what stays (app.js, morph), so only what is new plays. Transitions ease what changes. 150–300 ms. */
 @keyframes wb-in { from { opacity: 0; } }

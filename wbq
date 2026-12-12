@@ -51,12 +51,15 @@
 #                                     first three words of over 3 letters of the issue's title. -n says what it would do.
 #                                     The watcher closes the window after the round's [end] and comments [planned]
 # wbq --version                       the revision of wbq that is installed
-# wbq delegate [start <issue>...|stop|check]
+# wbq delegate [start [--every <minutes>] <issue>...|stop|check]
 #                                     Agent delegation (#113): start opens the window delegate (outside the queues' slots,
-#                                     claude --model opus) and types "Read /var/tmp/delegate-brief.md and run it."; the
-#                                     brief names the issues. While it is on, the watcher checks GitHub every 4 minutes
-#                                     (web/delegate.py has what it reads) and types each change into the window, once, as
-#                                     "[bosun] <what changed>", and as a line of its log. check checks now; stop sends
+#                                     claude --model opus), where the Mate runs (#116), and types "Read
+#                                     /var/tmp/delegate-brief.md and run it."; the brief names the issues. While it is on,
+#                                     the watcher checks GitHub every n minutes (web/delegate.py has what it reads) and
+#                                     types each change into the window, once, as "[bosun] <what changed>", and as a line
+#                                     of its log. The interval is the setting delegate_every_min (1 to 30, 4 by default),
+#                                     or --every for that start (#115); the check runs at the watcher's passes, every
+#                                     2 minutes, so under 2 means a check at each pass. check checks now; stop sends
 #                                     /exit, closes the window and sets it off; with no word, the state. Its file is
 #                                     $WBQ_ROOT/delegate.json
 # wbq watch [-n]                      once: start an issue assigned to the bot or a review requested from it,
@@ -383,16 +386,22 @@ tell_delegate() { # the lines of a check, on standard input
   done
 }
 delegate() {
-  dry=0; usage='wbq delegate [start <issue>...|stop|check]'
+  dry=0; usage='wbq delegate [start [--every <minutes>] <issue>...|stop|check]'
   who="by the owner, from ${WBQ_DELEGATE_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
   case ${1:-} in
     ''|show) python3 "$WEB/delegate.py" show ;;
-    start) shift
+    start) shift; every=
+      if [ "${1:-}" = --every ]; then
+        [ $# -ge 2 ] || { echo "wbq delegate start: --every needs minutes; $usage" >&2; return 2; }
+        why=$(python3 "$WEB/resources.py" check delegate_every_min "$2") ||
+          { echo "wbq delegate start: --every: $why; $usage" >&2; return 2; }
+        every=$2; shift 2
+      fi
       for i in "$@"; do case $i in ''|*[!0-9]*) echo "wbq delegate start: the issues are numbers; $usage" >&2; return 2 ;; esac; done
       brief=$REPORTS/$DWIN-brief.md
       [ -f "$brief" ] || { echo "wbq delegate start: write the brief $brief first; it names the issues" >&2; return 1; }
       dwindow && { echo "wbq delegate start: a window $DWIN is already open; close it first" >&2; return 1; }
-      python3 "$WEB/delegate.py" start "$@" || return
+      python3 "$WEB/delegate.py" start ${every:+--every "$every"} "$@" || return
       w=$(tmux new-window -d -P -F '#{window_id}' -t watchbill: -n "$DWIN" -c "$CHECKOUT") ||
         { python3 "$WEB/delegate.py" stop; echo "wbq delegate start: no window could be opened in the tmux session watchbill" >&2; return 1; }
       printf '{"statusLine":{"type":"command","command":"%s statusline"}}\n' "$0" > "$ROOT/claude-settings.json"

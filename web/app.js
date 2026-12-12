@@ -1341,11 +1341,21 @@ const SETTING_GROUPS = [
   ['Claude\'s budget', 'Tokens a window, used only while no session has given the plan\'s own usage; empty, none.', ['claude_budget_5h', 'claude_budget_7d']],
   ['Warnings', 'A resource over its threshold gets a yellow "!" (red past 100 %). A warning only shows; it starts and stops nothing.',
     ['warn_load_pct', 'warn_available_pct', 'warn_swapin_per_s', 'warn_claude_pct', 'warn_wait_min']],
+  ['Agent delegation', everyNote, ['delegate_every_min']],
 ];
+// A note may be a function of the settings: here the calls one check of Agent delegation asks of GitHub (delegate.py's
+// snapshot), so that the rate limit is in sight (#115).
+function everyNote(d) {
+  const n = (d && d.delegate_repos) || 3;
+  return `How often the Mate's check asks GitHub what changed, 1 to 30 minutes; --every of wbq delegate start holds over it for that start. ` +
+    `One check asks GitHub 2 calls a repository (${2 * n} for the ${n}), 1 for each issue awaited, 1 search, and 1 for each item the bot commented on ` +
+    `(more where one has over 100 comments); GitHub allows 5,000 an hour. ` +
+    'The check runs at the watcher\'s passes, every 2 minutes, so under 2 minutes is a check at each pass.';
+}
 const WARN_LABEL = { warn_load_pct: 'the 5-minute load, % of the cores', warn_available_pct: 'memory available under, % (red under 5)',
   warn_swapin_per_s: 'pages swapped in a second, two samples running',
   warn_claude_pct: 'Claude, 5 hours or 7 days, %', warn_wait_min: 'a job waiting for a slot (minutes)' };
-const SETTING_LABEL = (k) => WARN_LABEL[k] || k.replace(/_gb$/, ' (GiB)').replace(/_5h$/, ', 5 hours').replace(/_7d$/, ', 7 days').replace(/_/g, ' ');
+const SETTING_LABEL = (k) => WARN_LABEL[k] || (k === 'delegate_every_min' ? 'Check every (minutes)' : '') || k.replace(/_gb$/, ' (GiB)').replace(/_5h$/, ', 5 hours').replace(/_7d$/, ', 7 days').replace(/_/g, ' ');
 function renderSettings() {
   if (view !== 'settings') return;
   const d = settingsData;
@@ -1364,7 +1374,7 @@ function renderSettings() {
       <a href="#resources" data-view="resources" class="text-xs text-sky-400 hover:underline">Resources</a></div>
     <p class="text-[11px] text-slate-500">In <code>${esc(d.path)}</code>. This host: ${fmtNum(d.host.memory_gb)} GiB, ${d.host.cores} cores. The watcher sets the slots with tsp -S on its next pass (every 2 minutes); a running job is never stopped.</p>
     ${SETTING_GROUPS.map(([title, note, keys]) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">${esc(title)}</div>
-      <div class="mb-1 text-[11px] text-slate-500">${esc(note)}</div>${keys.map(field).join('')}</div>`).join('')}
+      <div class="mb-1 text-[11px] text-slate-500">${esc(typeof note === 'function' ? note(d) : note)}</div>${keys.map(field).join('')}</div>`).join('')}
     ${tokenRow}
     ${ro ? '' : '<button type="button" id="settings-save" class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Save</button>'}
     <p id="settings-note" class="text-[11px] text-slate-400">${esc(settingsNote)}</p></div>`;
@@ -1391,17 +1401,24 @@ async function saveSettings() {
 // ---- Agent delegation (#113): its state in the header; its pane with Check now, Stop and Start. The watcher does the
 // checking (web/delegate.py); the buttons run the fixed `wbq delegate …` on the server, with the token, as Stop does. ----
 // The header shows it as a small agent symbol beside the live dot, as the dot shows the stream (the owner, on #114):
-// green when on, grey and ghosted (an outline, low opacity) when off, amber where the last check is more than two periods
-// old, red where the window delegate is gone while it is on (nothing can be sent; #108). The words are its tooltip and
-// aria-label, so a reader who does not see colour reads the same; the open questions are a badge on it.
+// green when on, grey and ghosted (an outline, low opacity) when off, amber where the last check is more than two
+// intervals old (the interval in effect, #115), red where the window delegate is gone while it is on (nothing can be
+// sent; #108). The words are its tooltip and aria-label, so a reader who does not see colour reads the same; they name
+// the Mate, the session that acts for the owner (#116). The open questions are a badge on it.
 function delegateMark(d, t) {
-  if (!d || !d.on) return { label: 'Agent delegation: off', state: 'off', count: 0 };
-  const parts = ['Agent delegation: on'], q = (d.questions || []).filter((x) => !x.answered).length;   // an answered one waits for the session's reply
-  if (!d.window) parts.push('window gone');
-  parts.push(d.last_check ? `checked ${dur(t - d.last_check)} ago` : 'not checked yet');
-  if (q) parts.push(`${q} question${q === 1 ? '' : 's'} open`);
+  if (!d || !d.on) return { label: 'Mate: off', state: 'off', count: 0 };
+  const q = (d.questions || []).filter((x) => !x.answered).length;   // an answered one waits for the session's reply
   const late = t - (d.last_check || d.since) > 2 * d.period;
-  return { label: parts.join(' · '), state: !d.window ? 'gone' : late ? 'late' : 'on', count: q };
+  const st = !d.window ? 'gone' : late ? 'late' : 'on';
+  const parts = [st === 'gone' ? 'Mate: its window is gone' : st === 'late' ? 'Mate: a check is late'
+    : 'Mate: on · ' + (d.last_check ? `checked ${dur(t - d.last_check)} ago` : 'not checked yet')];
+  if (q) parts.push(`${q} question${q === 1 ? '' : 's'} open`);
+  return { label: parts.join(' · '), state: st, count: q };
+}
+// The interval in effect, for the pane: "4 minutes", and where --every of the start set it, that it did.
+function everyText(d) {
+  if (!d || !d.every) return '';
+  return `${d.every} minute${d.every === 1 ? '' : 's'}` + (d.every_from === 'start' ? ', set at the start' : '');
 }
 const DELEGATE_COLOUR = { on: '#34d399', late: '#f59e0b', gone: '#f43f5e', off: '#64748b' };
 // The symbol, 16 px: an agent's head with its antenna, filled when on (its eyes and mouth cut out of it), an outline when
@@ -1425,8 +1442,7 @@ function renderDelegate() {
   if (!el || !state) return;
   const m = delegateMark(state.delegate, now());
   morph(el, delegateIcon(m.state, m.count));
-  const why = m.state === 'gone' ? ': the window delegate is gone, so no change is sent' : m.state === 'late' ? ': the last check is late' : '';
-  if (el.title !== m.label + why) { el.title = m.label + why; el.setAttribute('aria-label', m.label + why); }
+  if (el.title !== m.label) { el.title = m.label; el.setAttribute('aria-label', m.label); }
 }
 function ghLink(where, url) {
   const [r, n] = where.split('#'), owner = ((state && state.repo) || '').split('/')[0];
@@ -1440,11 +1456,13 @@ function renderDelegatePane() {
     ['Window', d.window ? 'delegate' : '<span class="text-rose-300">gone: no change is sent until it is back</span>'],
     ['Last check', d.last_check ? `<span data-since="${d.last_check}"></span> ago, at ${esc(at(d.last_check))}` : 'not yet'],
     ['Result', esc(d.result || '')],
-    ['Next check', d.last_check ? '~' + esc(at(d.last_check + d.period)) : "at the watcher's next pass"]]
-    : [['Last on', d.until ? `${esc(at(d.since))} to ${esc(at(d.until))}` : 'never']];
+    ['Next check', d.last_check ? '~' + esc(at(d.last_check + d.period)) : "at the watcher's next pass"],
+    ['Every', esc(everyText(d))]]
+    : [['Last on', d.until ? `${esc(at(d.since))} to ${esc(at(d.until))}` : 'never'], ['Every', esc(everyText(d))]];
   const issues = d.issues || [], qs = d.questions || [], sent = (d.sent || []).slice().reverse();
   const li = (x) => `<li class="flex gap-2">${x}</li>`;
-  let html = closeBar(`<span class="text-base font-semibold text-slate-100">Agent delegation</span> <span class="${colour}">${esc(m.label.replace(/^Agent delegation: /, ''))}</span>`) + dl(rows);
+  let html = closeBar(`<span class="text-base font-semibold text-slate-100">Agent delegation</span> <span class="${colour}">${esc(m.label.replace(/^Mate: /, ''))}</span>` +
+    '<div class="mt-0.5 text-[11px] text-slate-400">The Mate acts for you within your limits while you are away.</div>') + dl(rows);
   if (d.on) {
     html += h3(`Issues awaited (${issues.length})`) + (issues.length ? `<ul class="space-y-1">${issues.map((i) =>
       li(ghLink(i.where) + ' ' + pill(i.state === 'CLOSED' ? 'closed' : 'open', i.state === 'CLOSED' ? 'bg-slate-800 text-slate-400' : 'bg-slate-800 text-slate-300'))).join('')}</ul>`

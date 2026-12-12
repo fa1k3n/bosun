@@ -212,14 +212,15 @@ class Rule(unittest.TestCase):
         self.assertTrue(p['window'])
         self.assertEqual(p['period'], 240)
         self.assertEqual(p['issues'], [{'where': 'watchbill#757', 'state': 'CLOSED'}, {'where': 'watchbill#758', 'state': 'OPEN'}])
-        self.assertEqual(delegate.page({}, False), {'on': False, 'window': False, 'period': 240})
+        self.assertEqual(delegate.page({}, False), {'on': False, 'window': False, 'period': 240, 'every': 4,
+                                                    'every_from': 'setting'})
 
     def test_wbq_delegate_says_the_state_in_words(self):
-        self.assertEqual(delegate.show({}, NOW, False).splitlines()[0], 'Agent delegation: off')
+        self.assertEqual(delegate.show({}, NOW, False).splitlines()[0], 'Mate: off')
         self.started()
         self.check(FakeGh())
         text = delegate.show(delegate.load(self.path), NOW + 120, True)
-        self.assertIn('Agent delegation: on since', text)
+        self.assertIn('Mate: on since', text)
         self.assertIn('checked 2m ago', text)
         self.assertIn('watchbill#757 open', text)
 
@@ -271,7 +272,7 @@ class Page(unittest.TestCase):
                 s = server.collect()
         finally:
             back()
-        self.assertEqual(s['delegate'], {'on': False, 'window': False, 'period': 240})
+        self.assertEqual(s['delegate'], {'on': False, 'window': False, 'period': 240, 'every': 4, 'every_from': 'setting'})
 
 
 @unittest.skipUnless(NODE, 'node is not installed')
@@ -299,18 +300,18 @@ class Header(unittest.TestCase):
 
     def test_off_is_grey(self):
         self.assertEqual(self.mark({'on': False, 'window': False, 'period': 240}),
-                         {'label': 'Agent delegation: off', 'state': 'off', 'count': 0})
+                         {'label': 'Mate: off', 'state': 'off', 'count': 0})
 
     def test_on_is_green_and_the_words_are_its_label(self):
         q = [{'where': 'watchbill#771', 'url': 'u'}]
         self.assertEqual(self.mark(self.on(questions=q)),
-                         {'label': 'Agent delegation: on · checked 2m ago · 1 question open', 'state': 'on', 'count': 1})
+                         {'label': 'Mate: on · checked 2m ago · 1 question open', 'state': 'on', 'count': 1})
         self.assertEqual(self.mark(self.on(questions=q * 2))['label'],
-                         'Agent delegation: on · checked 2m ago · 2 questions open')
+                         'Mate: on · checked 2m ago · 2 questions open')
         m = self.mark(self.on(questions=[{'where': 'watchbill#771', 'url': 'u', 'answered': True}]))
-        self.assertEqual((m['label'], m['count']), ('Agent delegation: on · checked 2m ago', 0))   # answered: waits for the reply
+        self.assertEqual((m['label'], m['count']), ('Mate: on · checked 2m ago', 0))   # answered: waits for the reply
         self.assertEqual(self.mark(self.on(last_check=None, since=NOW - 100)),
-                         {'label': 'Agent delegation: on · not checked yet', 'state': 'on', 'count': 0})
+                         {'label': 'Mate: on · not checked yet', 'state': 'on', 'count': 0})
 
     def test_amber_where_a_check_is_late(self):
         self.assertEqual(self.mark(self.on(last_check=NOW - 481))['state'], 'late')
@@ -318,7 +319,7 @@ class Header(unittest.TestCase):
     def test_red_where_the_window_is_gone_while_it_is_on(self):
         m = self.mark(self.on(window=False, last_check=NOW - 481))
         self.assertEqual(m['state'], 'gone')
-        self.assertIn('window gone', m['label'])
+        self.assertIn('window is gone', m['label'])
 
     def test_the_symbol_is_filled_when_on_an_outline_when_off_and_coloured_by_its_state(self):
         icon = lambda st, n=0: self.run_js(f'delegateIcon({json.dumps(st)}, {n})')
@@ -350,7 +351,7 @@ class Header(unittest.TestCase):
         self.assertIn('id="delegate"', m.group(1))
         self.assertLess(m.group(1).index('id="delegate"'), m.group(1).index('id="dot"'))
         button = re.search(r'<button[^>]*id="delegate"[^>]*>(.*?)</button>', html, re.S)
-        self.assertIn('aria-label="Agent delegation"', button.group(0))
+        self.assertIn('aria-label="Mate: off"', button.group(0))
         self.assertNotRegex(re.sub(r'<[^>]+>', '', button.group(1)).strip(), r'\w')   # no words, the symbol alone
         js = read('app.js')
         for what in ("'/api/delegate/'", 'renderDelegatePane', 'data-delegate-act', "setAttribute('aria-label'"):

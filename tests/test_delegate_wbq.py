@@ -199,9 +199,9 @@ class Delegate(unittest.TestCase):
     def test_wbq_delegate_says_the_state(self):
         r = self.wbq('delegate')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines()[0], 'Agent delegation: off')
+        self.assertEqual(r.stdout.splitlines()[0], 'Mate: off')
         self.wbq('delegate', 'start', '757')
-        self.assertIn('Agent delegation: on since', self.wbq('delegate').stdout)
+        self.assertIn('Mate: on since', self.wbq('delegate').stdout)
 
     def test_a_word_it_does_not_know_is_refused(self):
         self.assertEqual(self.wbq('delegate', 'begin').returncode, 2)

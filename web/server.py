@@ -1540,7 +1540,8 @@ def settings():
     mem_total, cpus = host()
     return {'values': conf, 'defaults': {k: d for k, (d, _, _) in res.KEYS.items()}, 'keys': list(res.KEYS),
             'fits': res.fits(conf, mem_total, cpus), 'host': {'memory_gb': round(mem_total / res.GIB, 1), 'cores': cpus},
-            'writable': res.token() is not None, 'path': res.path()}
+            'writable': res.token() is not None, 'path': res.path(),
+            'delegate_repos': len(delegate.repos())}   # the repositories a check of Agent delegation reads (#115)
 
 
 def change_settings(auth, body):

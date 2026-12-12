@@ -1183,6 +1183,7 @@ document.addEventListener('input', (e) => { if (e.target.id === 'filter-q') setF
 // The times and bars move every second between pushes.
 function tick() {
   const t = now();
+  renderDelegate();
   document.querySelectorAll('[data-since]').forEach((e) => { const s = +e.dataset.since; e.textContent = s ? dur(t - s) : ''; });
   document.querySelectorAll('[data-bar]').forEach((e) => {
     const f = (t - e.dataset.bar) / e.dataset.median;
@@ -1335,6 +1336,113 @@ async function saveSettings() {
   renderSettings();
 }
 
+// ---- Agent delegation (#113): its state in the header; its pane with Check now, Stop and Start. The watcher does the
+// checking (web/delegate.py); the buttons run the fixed `wbq delegate …` on the server, with the token, as Stop does. ----
+// The header shows it as a small agent symbol beside the live dot, as the dot shows the stream (the owner, on #114):
+// green when on, grey and ghosted (an outline, low opacity) when off, amber where the last check is more than two periods
+// old, red where the window delegate is gone while it is on (nothing can be sent; #108). The words are its tooltip and
+// aria-label, so a reader who does not see colour reads the same; the open questions are a badge on it.
+function delegateMark(d, t) {
+  if (!d || !d.on) return { label: 'Agent delegation: off', state: 'off', count: 0 };
+  const parts = ['Agent delegation: on'], q = (d.questions || []).filter((x) => !x.answered).length;   // an answered one waits for the session's reply
+  if (!d.window) parts.push('window gone');
+  parts.push(d.last_check ? `checked ${dur(t - d.last_check)} ago` : 'not checked yet');
+  if (q) parts.push(`${q} question${q === 1 ? '' : 's'} open`);
+  const late = t - (d.last_check || d.since) > 2 * d.period;
+  return { label: parts.join(' · '), state: !d.window ? 'gone' : late ? 'late' : 'on', count: q };
+}
+const DELEGATE_COLOUR = { on: '#34d399', late: '#f59e0b', gone: '#f43f5e', off: '#64748b' };
+// The symbol, 16 px: an agent's head with its antenna, filled when on (its eyes and mouth cut out of it), an outline when
+// off; and the badge of the open questions, in the red of what waits for the owner (#108).
+function delegateIcon(st, n) {
+  const c = DELEGATE_COLOUR[st] || DELEGATE_COLOUR.off, off = !(st in DELEGATE_COLOUR) || st === 'off';
+  const ink = off ? 'currentColor' : '#0f172a';
+  const badge = n > 0 ? `<span data-badge style="position:absolute;top:5px;left:23px;min-width:14px;height:14px;padding:0 3px;border-radius:7px;background:#e11d48;color:#fff;font-size:9px;font-weight:600;line-height:14px;text-align:center">${n > 9 ? '9+' : n}</span>` : '';
+  return `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" style="color:${c}${off ? ';opacity:0.5' : ''}">` +
+    '<path d="M8 1.6V4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="1.6" r="1.2" fill="currentColor"/>' +
+    `<rect data-head fill="${off ? 'none' : 'currentColor'}" x="2" y="4.7" width="12" height="9.6" rx="2.6" stroke="currentColor" stroke-width="1.4"/>` +
+    `<circle cx="5.7" cy="8.9" r="1.3" fill="${ink}"/><circle cx="10.3" cy="8.9" r="1.3" fill="${ink}"/>` +
+    `<path d="M6.2 11.7h3.6" stroke="${ink}" stroke-width="1.2" stroke-linecap="round"/></svg>` + badge;
+}
+// The field of issues takes digits and spaces only; the server refuses anything else too.
+function issuesOk(s) { return /^[0-9 ]*$/.test(s); }
+let delegateOpen = false;   // the pane shows Agent delegation
+let delegateNote = '', delegateBusy = false;
+function renderDelegate() {
+  const el = $('delegate');
+  if (!el || !state) return;
+  const m = delegateMark(state.delegate, now());
+  morph(el, delegateIcon(m.state, m.count));
+  const why = m.state === 'gone' ? ': the window delegate is gone, so no change is sent' : m.state === 'late' ? ': the last check is late' : '';
+  if (el.title !== m.label + why) { el.title = m.label + why; el.setAttribute('aria-label', m.label + why); }
+}
+function ghLink(where, url) {
+  const [r, n] = where.split('#'), owner = ((state && state.repo) || '').split('/')[0];
+  return `<a href="${esc(url || `https://github.com/${owner}/${r}/issues/${n}`)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">${esc(where)}</a>`;
+}
+function renderDelegatePane() {
+  if (!state) return;
+  const d = state.delegate || { on: false }, m = delegateMark(d, now()), can = !!state.stop;
+  const colour = m.state === 'gone' ? 'text-rose-300' : m.state === 'late' ? 'text-amber-300' : 'text-slate-300';
+  const rows = d.on ? [['Since', esc(at(d.since))],
+    ['Window', d.window ? 'delegate' : '<span class="text-rose-300">gone: no change is sent until it is back</span>'],
+    ['Last check', d.last_check ? `<span data-since="${d.last_check}"></span> ago, at ${esc(at(d.last_check))}` : 'not yet'],
+    ['Result', esc(d.result || '')],
+    ['Next check', d.last_check ? '~' + esc(at(d.last_check + d.period)) : "at the watcher's next pass"]]
+    : [['Last on', d.until ? `${esc(at(d.since))} to ${esc(at(d.until))}` : 'never']];
+  const issues = d.issues || [], qs = d.questions || [], sent = (d.sent || []).slice().reverse();
+  const li = (x) => `<li class="flex gap-2">${x}</li>`;
+  let html = closeBar(`<span class="text-base font-semibold text-slate-100">Agent delegation</span> <span class="${colour}">${esc(m.label.replace(/^Agent delegation: /, ''))}</span>`) + dl(rows);
+  if (d.on) {
+    html += h3(`Issues awaited (${issues.length})`) + (issues.length ? `<ul class="space-y-1">${issues.map((i) =>
+      li(ghLink(i.where) + ' ' + pill(i.state === 'CLOSED' ? 'closed' : 'open', i.state === 'CLOSED' ? 'bg-slate-800 text-slate-400' : 'bg-slate-800 text-slate-300'))).join('')}</ul>`
+      : '<p class="text-slate-500">None: no build waits on an issue.</p>');
+    html += h3(`Questions (${qs.length})`) + (qs.length ? `<ul class="space-y-1">${qs.map((q) =>
+      li(ghLink(q.where, q.url) + `<span class="min-w-0 break-words text-slate-200">${esc(q.title || '')}</span>` +
+        (q.answered ? ' ' + pill('answered; waits for the reply', 'bg-slate-800 text-slate-400') : ''))).join('')}</ul>`
+      : '<p class="text-slate-500">No [decide] waits for an answer.</p>');
+  }
+  html += h3('Last changes sent') + (sent.length ? `<ul class="space-y-1">${sent.map((x) =>
+    li(`<span class="w-14 shrink-0 tabular-nums text-slate-500">${esc(at(x.t))}</span><span class="min-w-0 break-words text-slate-200">${esc(x.line)}</span>`)).join('')}</ul>`
+    : '<p class="text-slate-500">None yet.</p>');
+  const btn = (act, label, cls) => `<button type="button" data-delegate-act="${act}"${delegateBusy ? ' disabled' : ''} class="min-h-11 rounded border px-3 text-xs disabled:opacity-60 ${cls}">${label}</button>`;
+  if (can) {
+    const token = storedToken() ? '' : `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="delegate-token" type="password" autocomplete="off" placeholder="WBQ_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>`;
+    html += `<div class="mt-5 flex flex-wrap items-center gap-2">` + (d.on
+      ? btn('check', 'Check now', 'border-slate-700 text-slate-300 hover:bg-slate-800') + btn('stop', 'Stop', 'border-rose-900 text-rose-300 hover:bg-rose-950')
+      : `<input id="delegate-issues" inputmode="numeric" autocomplete="off" placeholder="issues awaited: 757 758" class="w-48 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none">` +
+        btn('start', 'Start', 'border-slate-700 text-slate-300 hover:bg-slate-800')) + `</div>${token}`;
+  } else {
+    html += '<p class="mt-5 text-[11px] text-slate-500">Start, Stop and Check now need a <code class="text-xs">WBQ_WEB_TOKEN</code> in <code class="text-xs">~/.config/wbq/web.env</code>; from the command line: <code class="text-xs">wbq delegate</code>.</p>';
+  }
+  html += `<p class="mt-3 min-h-[1rem] text-[11px] text-slate-300">${esc(delegateNote)}</p>`;
+  morph($('pane'), html);
+  tick();
+}
+async function delegateAct(act) {
+  const t = $('delegate-token') ? $('delegate-token').value.trim() : storedToken();
+  if (!t) { delegateNote = 'The token is needed.'; renderDelegatePane(); return; }
+  let body = '';
+  if (act === 'start') {
+    const v = $('delegate-issues') ? $('delegate-issues').value.trim() : '';
+    if (!issuesOk(v)) { delegateNote = 'The issues are numbers, with spaces between them.'; renderDelegatePane(); return; }
+    body = JSON.stringify({ issues: v });
+  }
+  delegateBusy = true; delegateNote = ''; renderDelegatePane();
+  try {
+    const r = await fetch('/api/delegate/' + act, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body });
+    const a = await r.json();
+    if (r.ok) {
+      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
+      delegateNote = a.message || 'Done.';
+    } else {
+      if (r.status === 401) forgetToken();
+      delegateNote = 'Not done: ' + (a.error || r.status);
+    }
+  } catch (e) { delegateNote = 'Not done: the server did not answer.'; }
+  delegateBusy = false;
+  if (delegateOpen) renderDelegatePane();
+}
 // ---- the right pane ----
 function dl(rows) {
   return `<dl class="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1">${rows.filter((r) => r[1] !== '' && r[1] != null).map(([k, v]) =>
@@ -1688,7 +1796,7 @@ function showPane(open) {
 // The address's hash: the page in the middle and the pane, as "#<view>;<pane>": #resources, #settings,
 // #job/<queue>/<id>, #resource/<name>, or both, as #resources;resource/memory.
 const VIEWS = ['resources', 'settings'];
-const paneKey = () => detailKey ? 'job/' + detailKey : resourceKey ? 'resource/' + resourceKey : kpiKey ? 'kpi/' + kpiKey : null;
+const paneKey = () => detailKey ? 'job/' + detailKey : resourceKey ? 'resource/' + resourceKey : kpiKey ? 'kpi/' + kpiKey : delegateOpen ? 'delegate' : null;
 function setHash(v, pane) {
   const h = [VIEWS.includes(v) ? v : '', pane || ''].filter(Boolean).join(';');
   history.replaceState(null, '', location.pathname + location.search + (h ? '#' + h : ''));
@@ -1700,13 +1808,14 @@ function fromHash() {
   const parts = location.hash.replace(/^#/, '').split(';');
   const was = view;
   view = VIEWS.includes(parts[0]) ? parts[0] : 'main';
-  const pane = parts.find((p) => /^(job|resource|kpi)\//.test(p)) || '';
+  const pane = parts.find((p) => /^(job|resource|kpi)\//.test(p) || p === 'delegate') || '';
   const m = pane.match(/^job\/((?:builds|sessions|plans|held)\/\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
   detailKey = m ? m[1] : null;
   resourceKey = r ? r[1] : null;
   const kk = pane.match(/^kpi\/((?:defects|stops)\/[^/]+\/[a-z]+|pieces\/[^/]+)$/);
   kpiKey = kk ? kk[1] : null;
-  showPane(!!(detailKey || resourceKey || kpiKey));
+  delegateOpen = pane === 'delegate';
+  showPane(!!(detailKey || resourceKey || kpiKey || delegateOpen));
   if (paneKey()) setCharts(chartsAfter(chartsOpen, 'pane'));   // on a phone the pane opens over the page, the charts shut
   for (const v of ['main', ...VIEWS]) $('view-' + v).hidden = v !== view;
   document.querySelectorAll('[data-view]').forEach((a) => a.classList.toggle('text-slate-100', a.dataset.view === view));
@@ -1716,6 +1825,7 @@ function fromHash() {
   if (detailKey) { if (!logView || logView.key !== detailKey) $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; loadDetail(); }
   else if (resourceKey) renderResourcePane();
   else if (kpiKey) { if (state) renderKpiPane(); else $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; }
+  else if (delegateOpen) { if (state) renderDelegatePane(); else $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; }
 }
 window.addEventListener('hashchange', fromHash);
 document.addEventListener('click', (e) => {
@@ -1733,6 +1843,9 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('#move-go')) { answerMove(true); return; }
   if (e.target.closest('#move-cancel')) { answerMove(false); return; }
   if (e.target.closest('#stop-dialog')) return;
+  const da = e.target.closest('[data-delegate-act]');
+  if (da) { delegateAct(da.dataset.delegateAct); return; }
+  if (e.target.closest('#delegate')) { if (delegateOpen) closePane(); else openPane('delegate'); return; }
   if (e.target.closest('[data-row-grip],[data-card-handle]')) return;   // a grip moves; it opens nothing
   const eb = e.target.closest('[data-earlier]');
   if (eb) { const k = eb.dataset.earlier; if (earlierOpen.has(k)) earlierOpen.delete(k); else earlierOpen.add(k); renderTables(); return; }
@@ -1873,6 +1986,8 @@ function connect() {
     if (detailKey) loadDetail();
     else if (resourceKey) renderResourcePane();
     else if (kpiKey) renderKpiPane();
+    else if (delegateOpen) renderDelegatePane();
+    renderDelegate();
   };
   es.onerror = () => {
     dot.style.background = '#f97316'; dot.title = 'reconnecting';

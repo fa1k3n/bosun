@@ -19,7 +19,7 @@ lines, states, start times, memory, CPU time and terminals, and tmux list-panes 
 same table it reads what a running session or planner round waits on (#89): the command of its claude's newest tool
 call, and since when, where that is longer than a few minutes. It does nothing to the session.
 It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py) and -S, and a
-queue whose socket is not there is not asked at all (tsp would start a server for it). A Stop runs `wbq stop`, which does the stopping, and a drop `wbq move`. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
+queue whose socket is not there is not asked at all (tsp would start a server for it). A Stop runs `wbq stop`, which does the stopping, and a drop `wbq move`. Agent delegation's Start, Stop and Check now run `wbq delegate` (#113); its state, /var/tmp/wbq/delegate.json, is read as the watcher keeps it. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
 keeping 7 days, and, from its settings page with the token, ~/.config/wbq/resources; the watcher applies the slots
 with tsp -S on its next pass. Python's standard library only.
 """
@@ -45,12 +45,14 @@ import kpi  # noqa: E402  the charts of quality: defects by the release found in
 import buildlog  # noqa: E402  a build's log: where it may be read from, what failed, its sections (#59)
 import outside  # noqa: E402  the sessions running on the host outside the queues, from /proc (#66)
 import waits as wait_rule  # noqa: E402  a report that waits for the owner, and the pull request it names (#99)
+import delegate  # noqa: E402  Agent delegation: its state, which the watcher keeps (#113)
 
 PORT = int(os.environ.get('WBQ_WEB_PORT', '8642'))
 BIND = os.environ.get('WBQ_WEB_BIND', '127.0.0.1')
 ROOT = os.environ.get('WBQ_ROOT', '/var/tmp/wbq')   # as wbq's
 W = ROOT + '/watch'
 REPORTS = os.environ.get('WBQ_REPORTS', '/var/tmp')   # where the sessions write their reports, as wbq's
+DELEGATE = ROOT + '/delegate.json'   # Agent delegation's state, as wbq delegate and the watcher keep it (#113)
 LOGS = ROOT + '/logs'   # each build's own log, b<id>.log, as `wbq run-build` writes it (#59)
 STATE_DIR = os.environ.get('WBQ_WEB_STATE', ROOT + '/web')  # a trial may point it elsewhere
 SOCKS = {q: f'{ROOT}/{q}.sock' for q in ('builds', 'sessions', 'plans')}
@@ -1321,6 +1323,7 @@ def collect():
         'outside': outs,
         'stop': res.token() is not None,   # the Stop buttons show only where a token is set
         'waits_for_you': for_you_,
+        'delegate': delegate.page(delegate.load(DELEGATE), delegate.WINDOW in wins),
         'running': running, 'queued': queued, 'held': held, 'history': done, 'nest': nest(running, queued, done),
         'history_from': {'keep': KEEP, 'rows': HISTORY_ROWS, 'oldest': oldest,
                          'log_since': log[0]['t'] if log else None},
@@ -1610,6 +1613,52 @@ def move_job(auth, queue, ident, where, other, addr):
     return (409 if r.returncode == 1 else 400), {'error': r.stderr.strip() or f'wbq move ended with {r.returncode}'}
 
 
+# ---- Agent delegation (#113): the page's Start, Stop and Check now run `wbq delegate …`, the same code as the command line ----
+
+DELEGATE_ACTS = ('start', 'stop', 'check')
+
+
+def delegate_action(auth, action, body, addr):
+    """Run wbq delegate start, stop or check: (HTTP status, answer). It needs the token, as Stop does. Start takes the
+    issues as a text of digits and spaces only, in JSON ({"issues": "757 758"}); nothing else given is passed on. Start
+    waits for its window's claude before it types the brief, and a check asks GitHub: past STOP_ANSWER seconds, the
+    page is told it is under way, and wbq goes on."""
+    expected = res.token()
+    if expected is None:
+        return 403, {'error': 'Agent delegation needs the token: no WBQ_WEB_TOKEN in ~/.config/wbq/web.env'}
+    given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
+    if not res.token_ok(given, expected):
+        return 401, {'error': 'the token is not right'}
+    if action not in DELEGATE_ACTS:
+        return 404, {'error': 'no such action'}
+    args = []
+    if action == 'start':
+        try:
+            given = json.loads(body or b'{}')
+        except ValueError:
+            return 400, {'error': 'not JSON'}
+        ns = delegate.issues_of(given.get('issues', '') if isinstance(given, dict) else None)
+        if ns is None:
+            return 400, {'error': 'the issues are numbers, with spaces between them'}
+        args = [str(n) for n in ns]
+    try:
+        p = subprocess.Popen([WBQ, 'delegate', action, *args],
+                             env={**os.environ, 'WBQ_DELEGATE_FROM': f'the page at {addr}'},
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             errors='replace', start_new_session=True)
+    except OSError as e:
+        return 500, {'error': f'wbq delegate could not run: {e}'}
+    try:
+        out, _ = p.communicate(timeout=STOP_ANSWER)
+    except subprocess.TimeoutExpired:
+        threading.Thread(target=p.communicate, daemon=True).start()
+        return 202, {'message': f'wbq delegate {action} is under way.'}
+    out = (out or '').strip()
+    if p.returncode == 0:
+        return 200, {'message': out}
+    return (409 if p.returncode == 1 else 400), {'error': out or f'wbq delegate {action} ended with {p.returncode}'}
+
+
 # ---- the server ----
 
 class Hub:
@@ -1762,6 +1811,17 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r'/api/stop/(builds|sessions|plans)/(\d{1,9})', urlparse(self.path).path)
         if m:
             code, obj = stop_job(self.headers.get('Authorization'), m.group(1), int(m.group(2)), self.client_address[0])
+            return self.json(obj, code)
+        m = re.fullmatch(r'/api/delegate/(start|stop|check)', urlparse(self.path).path)
+        if m:
+            try:
+                n = int(self.headers.get('Content-Length') or 0)
+            except ValueError:
+                n = -1
+            if not 0 <= n <= 1024:
+                return self.json({'error': 'too long'}, 413)
+            code, obj = delegate_action(self.headers.get('Authorization'), m.group(1), self.rfile.read(n),
+                                        self.client_address[0])
             return self.json(obj, code)
         if urlparse(self.path).path != '/api/settings':
             return self.send(404, b'not found', 'text/plain')

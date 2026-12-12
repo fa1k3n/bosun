@@ -3,13 +3,18 @@
 "watchbill" acts for them (the skill delegate): the Mate (#116). Bosun's watcher does its waiting: while it is on, it
 checks GitHub every n minutes, and wakes the session only on a change, with one line "[bosun] <what changed>" typed
 into its window. The interval (#115) is the one given at the start (wbq delegate start --every), else the setting
-delegate_every_min of the resources file (4 minutes by default), read at each pass; the check runs at the watcher's
-passes, every 2 minutes, so an interval under 2 minutes means a check at each pass.
+delegate_every_min of the resources file (2 to 30 minutes, 4 by default), read at each pass; the check runs at the
+watcher's passes, every 2 minutes.
+
+What the Mate may do without asking is one level, its autonomy (#120): watch, recommend (the default) or act, each
+explained in LEVELS, and at every level the line NEVER. It is kept in the state as `autonomy`, the one value in effect: a
+start and a stop keep it; wbq delegate start --autonomy and wbq delegate autonomy set it. The skill delegate reads it from
+`wbq delegate`, on its line "autonomy: <level> (...)", before each act.
 
 The state is one file, $WBQ_ROOT/delegate.json, and nothing else is kept: on or off, since when (and until when), the
 issues awaited, the last check that read GitHub and the result of the last one tried, what it saw (to tell a change),
-and the last changes sent (for the page). wbq delegate start, stop and check, and the watcher's pass, change it; the
-page reads it and asks no network.
+and the last changes sent (for the page), and the autonomy. wbq delegate start, stop, check and autonomy, and the
+watcher's pass, change it; the page reads it and asks no network.
 
 What a check reads, of each of the repositories (WBQ_DELEGATE_REPOS; fa1k3n/watchbill, fa1k3n/bosun and
 fa1k3n/watchbill-vscode):
@@ -26,8 +31,11 @@ closed, a new issue, an answer); a later one says what changed since the one bef
 check sends nothing and keeps what it saw before, so the change is sent once the window is back.
 
 Commands (the watcher and wbq delegate run them; each line printed is a change, for wbq to type):
-  delegate.py start [--every <minutes>] <issue>...
-                                 on, from now; --every: the interval for this start, over the setting
+  delegate.py start [--every <minutes>] [--autonomy <level>] <issue>...
+                                 on, from now; --every: the interval for this start, over the setting; --autonomy:
+                                 the level, kept after this start too. Prints "autonomy: <level>" where it changed it
+  delegate.py autonomy <level>   the level, on or off; prints "autonomy: <level>" where it changed it, nothing where it
+                                 was the level already
   delegate.py stop               off
   delegate.py check [-n]         check now
   delegate.py pass [-n]          check where one is due (the watcher's pass)
@@ -54,6 +62,23 @@ SENT_KEPT = 20        # the last changes sent that the page shows
 LOOK_BACK = 7 * 86400  # how far before the start the bot's [decide] comments are looked for
 RED = {'FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'}
 GREEN = {'SUCCESS', 'NEUTRAL', 'SKIPPED'}
+# The First Mate's autonomy (#120): each level, its name on the page, what it does without asking, and a short form for
+# wbq delegate; the page is given these texts with the state, so that it and wbq delegate say the same.
+LEVELS = (
+    ('watch', 'Watch', 'Reports and asks; decides nothing. Every change and every question goes to the owner as a '
+                       '[decide] comment with its push.',
+     'reports and asks; decides nothing'),
+    ('recommend', 'Recommend', 'Takes the recommended option where it follows from something written, and writes it on '
+                               'the issue; has conflicting pull requests rebased; sends red checks back to their '
+                               'sessions; files deferred points and new defects; queues a defect that blocks the running '
+                               'milestone; builds the RPMs once the awaited issues are merged.',
+     'the default; takes the recommended option where it follows from something written'),
+    ('act', 'Act', 'All of Recommend, and takes up open issues of the next milestone that have no open question.',
+     'all of recommend, and takes up open issues of the next milestone'),
+)
+LEVEL_NAMES = tuple(x[0] for x in LEVELS)
+DEFAULT_LEVEL = 'recommend'
+NEVER = 'At every level, never: merging, signing, accepting a plan, deleting, changing a JSON format, installing.'
 
 
 class GhError(Exception):
@@ -110,9 +135,44 @@ def save(path, st):
     os.replace(tmp, path)
 
 
-def start(st, issues, now, every=None):
+def level(st):
+    """The autonomy in effect: the state's, or recommend where it has none or one that is not a level."""
+    a = st.get('autonomy')
+    return a if isinstance(a, str) and a in LEVEL_NAMES else DEFAULT_LEVEL
+
+
+def level_refusal(word):
+    """Why a word is not a level, the levels named; None where it is one."""
+    if word in LEVEL_NAMES:
+        return None
+    return f"autonomy: {word} is not a level ({', '.join(LEVEL_NAMES[:-1])} or {LEVEL_NAMES[-1]})"
+
+
+def set_level(st, word):
+    """(new state, whether it changed); ValueError for a word that is not a level. A set to the level in effect
+    changes nothing."""
+    why = level_refusal(word)
+    if why:
+        raise ValueError(why)
+    if word == level(st):
+        return st, False
+    return {**st, 'autonomy': word}, True
+
+
+def autonomy_of(st):
+    """What the page is given of the autonomy: the level in effect, each level's name and text, the default, and the
+    line NEVER."""
+    return {'level': level(st), 'levels': [{'level': n, 'label': lb, 'text': t} for n, lb, t, _ in LEVELS],
+            'default': DEFAULT_LEVEL, 'never': NEVER}
+
+
+def start(st, issues, now, every=None, autonomy=None):
     """(new state, None), or (None, why it is refused). every: minutes between two checks for this start, over the
-    setting; None, the setting."""
+    setting; None, the setting. autonomy: the level, kept after this start too; None, the level already there."""
+    if autonomy is not None:
+        why = level_refusal(autonomy)
+        if why:
+            return None, why
     if st.get('on'):
         return None, f"Agent delegation is already on, since {time.strftime('%Y-%m-%d %H:%M', time.localtime(st['since']))}"
     if every is not None:
@@ -124,6 +184,8 @@ def start(st, issues, now, every=None):
            'seen': None, 'sent': []}
     if every is not None:
         new['every'] = every
+    if autonomy is not None or 'autonomy' in st:
+        new['autonomy'] = autonomy if autonomy is not None else st['autonomy']
     return new, None
 
 
@@ -332,7 +394,8 @@ def page(st, window, conf=None):
     file does; the interval in effect, in seconds (period) and minutes (every), and where it came from."""
     n, src = every(st, conf)
     if not st.get('on'):
-        out = {'on': False, 'window': bool(window), 'period': n * 60, 'every': n, 'every_from': src}
+        out = {'on': False, 'window': bool(window), 'period': n * 60, 'every': n, 'every_from': src,
+               'autonomy': autonomy_of(st)}
         if st.get('until'):
             out.update(since=st.get('since'), until=st['until'], sent=st.get('sent') or [])
         return out
@@ -341,7 +404,7 @@ def page(st, window, conf=None):
             'last_check': st.get('last_check'), 'tried': st.get('tried'), 'result': st.get('result'),
             'issues': [{'where': k, 'state': seen.get('issues', {}).get(k, 'OPEN')}
                        for k in (f'{short(repos()[0])}#{n}' for n in st.get('issues') or [])],
-            'questions': seen.get('questions', []), 'sent': st.get('sent') or []}
+            'questions': seen.get('questions', []), 'sent': st.get('sent') or [], 'autonomy': autonomy_of(st)}
 
 
 def ago(s):
@@ -354,6 +417,12 @@ def every_words(p):
             f"({'set at the start' if p['every_from'] == 'start' else 'the setting'})")
 
 
+def level_words(st):
+    """The line of the autonomy, for wbq delegate and the skill delegate: "autonomy: <level> (<what it does>)"."""
+    lv = level(st)
+    return f"autonomy: {lv} ({next(s for n, _, _, s in LEVELS if n == lv)})"
+
+
 def show(st, now, window, conf=None):
     """The state in words; the Mate is the session that acts for the owner (#116)."""
     p = page(st, window, conf)
@@ -362,11 +431,11 @@ def show(st, now, window, conf=None):
         if st.get('until'):
             lines.append(f"last on from {time.strftime('%Y-%m-%d %H:%M', time.localtime(st['since']))} "
                          f"to {time.strftime('%Y-%m-%d %H:%M', time.localtime(st['until']))}")
-        lines.append(every_words(p))
+        lines += [every_words(p), level_words(st)]
         return '\n'.join(lines) + '\n'
     head = f"Mate: on since {time.strftime('%Y-%m-%d %H:%M', time.localtime(p['since']))}, "
     head += f"checked {ago(now - p['last_check'])} ago" if p['last_check'] else 'not checked yet'
-    lines = [head, every_words(p)]
+    lines = [head, every_words(p), level_words(st)]
     if p['result']:
         lines.append(f"last check: {p['result']}")
     lines.append(f"window {WINDOW}: {'there' if window else 'gone'}")
@@ -393,25 +462,45 @@ def main(argv):
     cmd, rest = (argv[0] if argv else 'show'), argv[1:]
     now = time.time()
     if cmd == 'start':
-        n = None
-        if rest[:1] == ['--every']:
+        n = lv = None
+        while rest[:1] in (['--every'], ['--autonomy']):   # in either order
             if len(rest) < 2:
-                print('wbq delegate start: --every needs minutes', file=sys.stderr)
+                print(f"wbq delegate start: {rest[0]} needs {'minutes' if rest[0] == '--every' else 'a level'}",
+                      file=sys.stderr)
                 return 2
-            why = resources.refusal(EVERY, rest[1])
+            why = resources.refusal(EVERY, rest[1]) if rest[0] == '--every' else level_refusal(rest[1])
             if why:
-                print(f'wbq delegate start: --every: {why}', file=sys.stderr)
+                print(f'wbq delegate start: {rest[0]}: {why}', file=sys.stderr)
                 return 2
-            n, rest = resources.value(EVERY, rest[1]), rest[2:]
+            if rest[0] == '--every':
+                n = resources.value(EVERY, rest[1])
+            else:
+                lv = rest[1]
+            rest = rest[2:]
         ns = issues_of(' '.join(rest))
         if ns is None:
             print('wbq delegate start: the issues are numbers', file=sys.stderr)
             return 2
-        new, err = start(load(), ns, now, n)
+        st = load()
+        new, err = start(st, ns, now, n, lv)
         if err:
             print(f'wbq delegate start: {err}', file=sys.stderr)
             return 1
         save(FILE, new)
+        if level(new) != level(st):
+            print(f'autonomy: {level(new)}')
+        return 0
+    if cmd == 'autonomy':
+        why = level_refusal(rest[0]) if len(rest) == 1 else 'autonomy: one level (watch, recommend or act)'
+        if why:
+            print(f'wbq delegate autonomy: {why}', file=sys.stderr)
+            return 2
+        with open(FILE + '.lock', 'a') as lk:   # taken in turn with a check, which writes the state too
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            new, changed = set_level(load(), rest[0])
+            if changed:
+                save(FILE, new)
+                print(f'autonomy: {rest[0]}')
         return 0
     if cmd == 'stop':
         st = load()
@@ -436,7 +525,7 @@ def main(argv):
     if cmd == 'show':
         sys.stdout.write(show(load(), now, window_there()))
         return 0
-    print('delegate.py start|stop|check|pass|show', file=sys.stderr)
+    print('delegate.py start|stop|check|pass|show|autonomy', file=sys.stderr)
     return 2
 
 

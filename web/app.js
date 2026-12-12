@@ -1347,11 +1347,62 @@ const SETTING_GROUPS = [
 // snapshot), so that the rate limit is in sight (#115).
 function everyNote(d) {
   const n = (d && d.delegate_repos) || 3;
-  return `How often the Mate's check asks GitHub what changed, 1 to 30 minutes; --every of wbq delegate start holds over it for that start. ` +
+  return `How often the Mate's check asks GitHub what changed, 2 to 30 minutes; --every of wbq delegate start holds over it for that start. ` +
     `One check asks GitHub 2 calls a repository (${2 * n} for the ${n}), 1 for each issue awaited, 1 search, and 1 for each item the bot commented on ` +
     `(more where one has over 100 comments); GitHub allows 5,000 an hour. ` +
-    'The check runs at the watcher\'s passes, every 2 minutes, so under 2 minutes is a check at each pass.';
+    'The check runs at the watcher\'s passes, every 2 minutes.';
 }
+// The First Mate's autonomy (#120): one level, chosen from a dropdown beside "Check every", saved at once with the token
+// (wbq delegate autonomy, on the server). Its texts are delegate.py's, given with the state and the settings (a): under
+// the dropdown, the chosen level's explanation and the line of what it never does, following the dropdown as it changes.
+function autonomyHelp(a, level) {
+  const x = ((a && a.levels) || []).find((l) => l.level === level);
+  return [x ? x.text : '', (a && a.never) || ''];
+}
+function autonomyField(a, ro) {
+  if (!a || !a.levels) return '';
+  return `<label class="flex items-center justify-between gap-3 py-1"><span class="text-slate-400">${esc("First Mate's autonomy")}</span>
+    <select data-autonomy data-was="${esc(a.level)}" ${ro ? 'disabled' : ''} class="w-40 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 focus:border-slate-500 focus:outline-none disabled:opacity-60">${a.levels.map((l) =>
+    `<option value="${esc(l.level)}"${l.level === a.level ? ' selected' : ''}>${esc(l.label + (l.level === a.default ? ' (default)' : ''))}</option>`).join('')}</select></label>
+    <div id="autonomy-help" class="mb-1 space-y-1 text-[11px]">${autonomyHelpHtml(a, a.level)}</div>
+    <p id="autonomy-note" class="text-[11px] text-slate-300"></p>`;
+}
+function autonomyHelpHtml(a, level) {
+  const [t, n] = autonomyHelp(a, level);
+  return `<p class="text-slate-300">${esc(t)}</p><p class="text-slate-500">${esc(n)}</p>`;
+}
+// The level in effect: the live state's, else what the settings were given.
+const autonomyNow = (d) => (state && state.delegate && state.delegate.autonomy) || (d && d.autonomy);
+async function setAutonomy(sel) {
+  const level = sel.value, was = sel.dataset.was, a = autonomyNow(settingsData);
+  const say = (t) => { if ($('autonomy-note')) $('autonomy-note').textContent = t; };
+  const back = (t) => { sel.value = was; if ($('autonomy-help')) $('autonomy-help').innerHTML = autonomyHelpHtml(a, was); say(t); };
+  const t = $('token') ? $('token').value.trim() : storedToken();
+  if (!t) { back('The token is needed to change the autonomy.'); return; }
+  say('Saving…');
+  try {
+    const r = await fetch('/api/delegate/autonomy', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify({ level }) });
+    const ans = await r.json();
+    if (r.ok) {
+      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
+      if (ans.autonomy) {
+        if (settingsData) settingsData.autonomy = ans.autonomy;
+        if (state && state.delegate) state.delegate.autonomy = ans.autonomy;
+      }
+      sel.dataset.was = level;
+      say(ans.message || 'Saved.');
+    } else {
+      back('Not saved: ' + (ans.error || r.status));
+      if (r.status === 401) forgetToken();
+    }
+  } catch (e) { back('Not saved: the server did not answer.'); }
+}
+document.addEventListener('change', (e) => {
+  const sel = e.target.closest('[data-autonomy]');
+  if (!sel) return;
+  if ($('autonomy-help')) $('autonomy-help').innerHTML = autonomyHelpHtml(autonomyNow(settingsData), sel.value);
+  setAutonomy(sel);
+});
 const WARN_LABEL = { warn_load_pct: 'the 5-minute load, % of the cores', warn_available_pct: 'memory available under, % (red under 5)',
   warn_swapin_per_s: 'pages swapped in a second, two samples running',
   warn_claude_pct: 'Claude, 5 hours or 7 days, %', warn_wait_min: 'a job waiting for a slot (minutes)' };
@@ -1374,7 +1425,7 @@ function renderSettings() {
       <a href="#resources" data-view="resources" class="text-xs text-sky-400 hover:underline">Resources</a></div>
     <p class="text-[11px] text-slate-500">In <code>${esc(d.path)}</code>. This host: ${fmtNum(d.host.memory_gb)} GiB, ${d.host.cores} cores. The watcher sets the slots with tsp -S on its next pass (every 2 minutes); a running job is never stopped.</p>
     ${SETTING_GROUPS.map(([title, note, keys]) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">${esc(title)}</div>
-      <div class="mb-1 text-[11px] text-slate-500">${esc(typeof note === 'function' ? note(d) : note)}</div>${keys.map(field).join('')}</div>`).join('')}
+      <div class="mb-1 text-[11px] text-slate-500">${esc(typeof note === 'function' ? note(d) : note)}</div>${keys.map(field).join('')}${title === 'Agent delegation' ? autonomyField(autonomyNow(d), ro) : ''}</div>`).join('')}
     ${tokenRow}
     ${ro ? '' : '<button type="button" id="settings-save" class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Save</button>'}
     <p id="settings-note" class="text-[11px] text-slate-400">${esc(settingsNote)}</p></div>`;
@@ -1461,7 +1512,10 @@ function renderDelegatePane() {
     : [['Last on', d.until ? `${esc(at(d.since))} to ${esc(at(d.until))}` : 'never'], ['Every', esc(everyText(d))]];
   const issues = d.issues || [], qs = d.questions || [], sent = (d.sent || []).slice().reverse();
   const li = (x) => `<li class="flex gap-2">${x}</li>`;
-  let html = closeBar(`<span class="text-base font-semibold text-slate-100">Agent delegation</span> <span class="${colour}">${esc(m.label.replace(/^Mate: /, ''))}</span>` +
+  // the autonomy (#120): a small label, its explanation and the line of what it never does as its tooltip
+  const a = d.autonomy, ax = a && (a.levels || []).find((l) => l.level === a.level);
+  const level = ax ? ` <span data-autonomy-pill="${esc(a.level)}" title="${esc(ax.text + ' ' + a.never)}" class="rounded px-1.5 py-0.5 text-[11px] bg-slate-800 text-slate-300">autonomy: ${esc(a.level)}</span>` : '';
+  let html = closeBar(`<span class="text-base font-semibold text-slate-100">Agent delegation</span> <span class="${colour}">${esc(m.label.replace(/^Mate: /, ''))}</span>${level}` +
     '<div class="mt-0.5 text-[11px] text-slate-400">The Mate acts for you within your limits while you are away.</div>') + dl(rows);
   if (d.on) {
     html += h3(`Issues awaited (${issues.length})`) + (issues.length ? `<ul class="space-y-1">${issues.map((i) =>

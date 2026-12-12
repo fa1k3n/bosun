@@ -213,7 +213,7 @@ class Rule(unittest.TestCase):
         self.assertEqual(p['period'], 240)
         self.assertEqual(p['issues'], [{'where': 'watchbill#757', 'state': 'CLOSED'}, {'where': 'watchbill#758', 'state': 'OPEN'}])
         self.assertEqual(delegate.page({}, False), {'on': False, 'window': False, 'period': 240, 'every': 4,
-                                                    'every_from': 'setting'})
+                                                    'every_from': 'setting', 'autonomy': delegate.autonomy_of({})})
 
     def test_wbq_delegate_says_the_state_in_words(self):
         self.assertEqual(delegate.show({}, NOW, False).splitlines()[0], 'Mate: off')
@@ -272,7 +272,8 @@ class Page(unittest.TestCase):
                 s = server.collect()
         finally:
             back()
-        self.assertEqual(s['delegate'], {'on': False, 'window': False, 'period': 240, 'every': 4, 'every_from': 'setting'})
+        self.assertEqual(s['delegate'], {'on': False, 'window': False, 'period': 240, 'every': 4, 'every_from': 'setting',
+                                         'autonomy': delegate.autonomy_of({})})
 
 
 @unittest.skipUnless(NODE, 'node is not installed')

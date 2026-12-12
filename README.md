@@ -206,21 +206,25 @@ tokens on loops of its own:
 wbq delegate start 757 758   on: opens the window delegate and types "Read /var/tmp/delegate-brief.md and run it."
 wbq delegate start --every 2 757
                              the same, checking every 2 minutes for this start, over the setting
+wbq delegate start --autonomy watch 757
+                             the same, with the Mate's autonomy set to watch (kept after this start too)
+wbq delegate autonomy act    the Mate's autonomy, watch, recommend or act, on or off
 wbq delegate check           check now, rather than at the next pass
 wbq delegate stop            off: /exit sent to the window, and the window closed
-wbq delegate                 the state, "Mate: on" or "Mate: off": since when, the last check, the interval, the issues
-                             awaited, the open questions, the last changes sent
+wbq delegate                 the state, "Mate: on" or "Mate: off": since when, the last check, the interval, the
+                             autonomy (a line "autonomy: <level> (…)"), the issues awaited, the open questions, the
+                             last changes sent
 ```
 
 - **Start** opens the window as `run-session` opens one, outside the queues' slots, with `claude --model opus`, and
   types the brief. The brief is written first, by the skill, and names the issues; start is refused without it, where a
   window `delegate` is open already, and for issues other than numbers. The numbers are those of `WBQ_REPO`'s issues.
-- **While it is on**, the watcher's pass checks every n minutes: the setting `delegate_every_min` (1 to 30, 4 by
+- **While it is on**, the watcher's pass checks every n minutes: the setting `delegate_every_min` (2 to 30, 4 by
   default; on the Settings page, "Check every", under Agent delegation; #115), or `--every` of the start, which holds
   over it for as long as that delegation is on. The watcher reads the setting at each pass, so a change takes effect
   at its next. The check runs at the watcher's passes, every 2 minutes (wbq-watch.timer): a pass checks where the last
-  check is about one interval old (30 seconds early is on time), so an interval under 2 minutes means a check at each
-  pass. One check asks GitHub 2 calls a repository (6 for the 3), 1 for each issue awaited, 1 search, and 1 for each
+  check is about one interval old (30 seconds early is on time); an interval under 2 minutes is refused, as it could
+  not be kept. One check asks GitHub 2 calls a repository (6 for the 3), 1 for each issue awaited, 1 search, and 1 for each
   item the bot commented on (more where one has over 100 comments); GitHub allows 5,000 an hour. A check reads, of fa1k3n/watchbill, fa1k3n/bosun and fa1k3n/watchbill-vscode
   (`WBQ_DELEGATE_REPOS`): the open pull requests (draft, mergeable, the checks, an approval of the bot), the awaited
   issues (open or closed), the issues opened since the start, and, for each comment of the bot whose first line starts
@@ -241,15 +245,34 @@ wbq delegate                 the state, "Mate: on" or "Mate: off": since when, t
 
   Where the window is not there, a check sends nothing and keeps what it saw before, so the change is sent once the
   window is back; the page says so in red.
+- **The autonomy** (#120) is what the Mate may do without asking, one level:
+
+  | Level | What the Mate does without asking |
+  |---|---|
+  | **Watch** | Reports and asks; decides nothing. Every change and every question goes to the owner as a [decide] comment with its push. |
+  | **Recommend** (the default) | Takes the recommended option where it follows from something written, and writes it on the issue; has conflicting pull requests rebased; sends red checks back to their sessions; files deferred points and new defects; queues a defect that blocks the running milestone; builds the RPMs once the awaited issues are merged. |
+  | **Act** | All of Recommend, and takes up open issues of the next milestone that have no open question. |
+
+  At every level, never: merging, signing, accepting a plan, deleting, changing a JSON format, installing.
+
+  It is kept in the state as `autonomy`; where it is not there, it is recommend. A start and a stop keep it.
+  `wbq delegate start --autonomy <level>` sets it with the start, and `wbq delegate autonomy <level>`, or the dropdown
+  "First Mate's autonomy" of the Settings page (beside "Check every", saved at once, with the token; its
+  explanation and the line of what it never does under it), at any time, on or off; a word that is not a level is refused, the
+  levels named. Each change is a line of the log, `delegate: autonomy <level>, by the owner, from …`, and while it is
+  on and the window is there, it is typed into the window as `[bosun] autonomy: <level>`. A set to the level in effect
+  changes nothing and sends nothing. The texts are kept in `web/delegate.py` alone; the page is given them.
 - **The state** is one file, `/var/tmp/wbq/delegate.json`: on or off, since when, the issues awaited, the last check
-  and its result, what it saw, and the last changes sent. Nothing else is kept. `web/delegate.py` has the rule.
+  and its result, what it saw, the last changes sent, and the autonomy. Nothing else is kept. `web/delegate.py` has the
+  rule.
 
 **The page** shows it at the top right, beside the live dot, as a small agent symbol: green when on, grey and ghosted
 (an outline) when off, amber where a check is late (more than two intervals since the last), red where the window
 `delegate` is gone while it is on. The open questions are a red badge on it. Its words, as
 `Mate: on · checked 2m ago · 1 question open`, `Mate: off`, `Mate: a check is late` or `Mate: its window is gone`,
 are its tooltip and its aria-label, so a reader who does not see colour reads the same. A click on it opens its pane,
-titled Agent delegation, with the line "The Mate acts for you within your limits while you are away.": since when,
+titled Agent delegation, with the line "The Mate acts for you within your limits while you are away." and the
+autonomy as a small label, `autonomy: recommend`, its explanation as its tooltip: since when,
 the next check and the interval in effect ("Every"), the issues
 awaited and their state, the open questions with links (one the owner answered stays, marked answered, until the
 session's reply, a comment of fa1k3n-bot after the owner's, is there; the header counts only those not answered), the
@@ -259,7 +282,8 @@ runs the fixed `wbq delegate …` and nothing given as free text.
 
 **How the skill `delegate` uses it:** its start writes `/var/tmp/delegate-brief.md` (the issues awaited, the limits,
 what to do on each line), then runs `wbq delegate start <issues…>` on the NUC; it no longer starts `watch.sh` or a
-loop of its own. The session it starts, the Mate, waits, and acts on each `[bosun] …` line typed into its window, as the skill's
+loop of its own. It reads the autonomy from `wbq delegate`, the line `autonomy: <level>`, before each act. The
+session it starts, the Mate, waits, and acts on each `[bosun] …` line typed into its window, as the skill's
 "On each change" says; it asks for a check with `wbq delegate check`, and its state with `wbq delegate`. Its stop
 writes the report first, then `wbq delegate stop` (or the owner's Stop on the page). The skill itself sends the owner's phone an ntfy push
 when it has read and understood an answer ("Done: #<n>") or could not ("Not clear: #<n>"), and replies on the issue;

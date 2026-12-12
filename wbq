@@ -51,6 +51,14 @@
 #                                     first three words of over 3 letters of the issue's title. -n says what it would do.
 #                                     The watcher closes the window after the round's [end] and comments [planned]
 # wbq --version                       the revision of wbq that is installed
+# wbq delegate [start <issue>...|stop|check]
+#                                     Agent delegation (#113): start opens the window delegate (outside the queues' slots,
+#                                     claude --model opus) and types "Read /var/tmp/delegate-brief.md and run it."; the
+#                                     brief names the issues. While it is on, the watcher checks GitHub every 4 minutes
+#                                     (web/delegate.py has what it reads) and types each change into the window, once, as
+#                                     "[bosun] <what changed>", and as a line of its log. check checks now; stop sends
+#                                     /exit, closes the window and sets it off; with no word, the state. Its file is
+#                                     $WBQ_ROOT/delegate.json
 # wbq watch [-n]                      once: start an issue assigned to the bot or a review requested from it,
 #                                     take a queued issue out of the queue when it is closed or the bot unassigned,
 #                                     say [started] on an issue whose session got a slot, close the window of a finished
@@ -362,6 +370,59 @@ stop() {
   echo "$j $name had not ended within $limit seconds; stopped hard"
 }
 
+# Agent delegation (#113): the window delegate, and its state in $ROOT/delegate.json, which web/delegate.py keeps.
+# Each change a check finds is typed into the window as one line, and logged; where the window is not there, the check
+# sends nothing (delegate.py keeps the change for when it is back).
+DWIN=delegate
+dwindow() { tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$DWIN"; }
+tell_delegate() { # the lines of a check, on standard input
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    if [ "$dry" = 1 ]; then log "delegate: sent $line"; continue; fi
+    tmux send-keys -t "watchbill:$DWIN" -l "$line" && tmux send-keys -t "watchbill:$DWIN" Enter && log "delegate: sent $line"
+  done
+}
+delegate() {
+  dry=0; usage='wbq delegate [start <issue>...|stop|check]'
+  who="by the owner, from ${WBQ_DELEGATE_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
+  case ${1:-} in
+    ''|show) python3 "$WEB/delegate.py" show ;;
+    start) shift
+      for i in "$@"; do case $i in ''|*[!0-9]*) echo "wbq delegate start: the issues are numbers; $usage" >&2; return 2 ;; esac; done
+      brief=$REPORTS/$DWIN-brief.md
+      [ -f "$brief" ] || { echo "wbq delegate start: write the brief $brief first; it names the issues" >&2; return 1; }
+      dwindow && { echo "wbq delegate start: a window $DWIN is already open; close it first" >&2; return 1; }
+      python3 "$WEB/delegate.py" start "$@" || return
+      w=$(tmux new-window -d -P -F '#{window_id}' -t watchbill: -n "$DWIN" -c "$CHECKOUT") ||
+        { python3 "$WEB/delegate.py" stop; echo "wbq delegate start: no window could be opened in the tmux session watchbill" >&2; return 1; }
+      printf '{"statusLine":{"type":"command","command":"%s statusline"}}\n' "$0" > "$ROOT/claude-settings.json"
+      tmux send-keys -t "$w" "claude --model opus --settings $ROOT/claude-settings.json" Enter; sleep "${WBQ_DELEGATE_WAIT:-15}"
+      tmux send-keys -t "$w" -l "Read $brief and run it."; tmux send-keys -t "$w" Enter
+      n=$(for i in "$@"; do printf ' #%s' "$i"; done)
+      log "delegate: on, window $DWIN, issues awaited:${n:- none}, $who"
+      echo "Agent delegation: on; window $DWIN; issues awaited:${n:- none}" ;;
+    stop)
+      python3 "$WEB/delegate.py" stop || return
+      log "delegate: off, $who"
+      if dwindow; then
+        win="watchbill:$DWIN"; limit=${WBQ_STOP_WAIT:-60}; t=0
+        tmux send-keys -t "$win" Escape 2>/dev/null; sleep 1
+        tmux send-keys -t "$win" -l /exit 2>/dev/null; tmux send-keys -t "$win" Enter 2>/dev/null
+        while [ "$t" -lt "$limit" ] && dwindow; do
+          c=$(tmux display-message -p -t "$win" '#{pane_current_command}' 2>/dev/null) || break
+          case $c in bash|sh|dash|zsh|fish) break ;; esac
+          sleep 2; t=$((t + 2))
+        done
+        tmux kill-window -t "$win" 2>/dev/null
+      fi
+      echo "Agent delegation: off; the window $DWIN is closed" ;;
+    check) o=$(python3 "$WEB/delegate.py" check) || return 1
+      printf '%s\n' "$o" | tell_delegate
+      python3 "$WEB/delegate.py" show | head -n 2 ;;
+    *) echo "$usage" >&2; return 2 ;;
+  esac
+}
+
 # wbq plan: the job and the plan of an issue where they are not there, then a planner round in the plans queue.
 # A job of an issue is the newest job ref, not taken out, whose job.yml says source: 'github <n>'.
 job_of() {
@@ -461,6 +522,8 @@ watch() {
     while read -r id; do [ "$dry" = 1 ] || q "$sock" -r "$id"; done
   done
   [ "$dry" = 1 ] || prune_logs
+  # Agent delegation (#113): where it is on and a check is due, the check, and each change typed into its window.
+  if [ "$dry" = 1 ]; then python3 "$WEB/delegate.py" pass -n; else python3 "$WEB/delegate.py" pass; fi | tell_delegate
   # The issues' labels and assignees, for the ETA of wbq, which asks no network itself.
   gh issue list -R "$R" --state all --limit 1000 --json number,state,assignees,labels \
     -q ".[]|\"\(.number) \(.state) \(any(.assignees[]; .login == \"$BOT\")) \([.labels[].name]|join(\" \"))\"" > "$W/issues.new" ||
@@ -667,6 +730,7 @@ case "${1:-show}" in
     tmux send-keys -t "$w" -l "wb start planner $p"; tmux send-keys -t "$w" Enter
     while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep 30; done ;;
   plan) shift; plan "$@" ;;
+  delegate) shift; delegate "$@" ;;
   enqueue) shift; dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
          n=${1:?wbq enqueue [-n] <issue>}; case $n in *[!0-9]*) echo "wbq enqueue: an issue's number" >&2; exit 2 ;; esac
          t=$HOME/.config/wbq/enqueue.md; f=/var/tmp/wb-$n-brief.md

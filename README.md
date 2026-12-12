@@ -35,6 +35,7 @@ wbq move issue-415         a waiting job to the front (or: before issue-520, aft
 wbq stop s55               stop session 55 (b12 a build), running or queued
 wbq plan -n 712            what wbq plan 712 would do: the job, the plan, the planner round
 wbq plan 712               queue a planner round for issue 712 (window plan-712)
+wbq delegate start 757 758 Agent delegation: the window delegate, awaiting #757 and #758 (stop, check, or the state)
 ```
 
 `wbq plan <issue> [<plan>]` works in the checkout (`WBQ_CHECKOUT`). Where the issue has no job, it runs
@@ -187,6 +188,58 @@ its place in the queue is `wbq`'s to show, as it changes), and **`[started]`** w
 `wbq enqueue <n>` by hand assigns the bot and says `[enqueued]` too, so every issue in the queue carries the bot.
 
 Each act is a line in `/var/tmp/wbq/watch/watch.log`.
+
+### Agent delegation
+
+While the owner is away, a Claude session acts for them in the tmux window `delegate` (the skill `delegate`). The
+watcher does its waiting (#113), so the session spends no tokens on loops of its own:
+
+```
+wbq delegate start 757 758   on: opens the window delegate and types "Read /var/tmp/delegate-brief.md and run it."
+wbq delegate check           check now, rather than at the next pass
+wbq delegate stop            off: /exit sent to the window, and the window closed
+wbq delegate                 the state: since when, the last check, the issues awaited, the open questions, the last changes sent
+```
+
+- **Start** opens the window as `run-session` opens one, outside the queues' slots, with `claude --model opus`, and
+  types the brief. The brief is written first, by the skill, and names the issues; start is refused without it, where a
+  window `delegate` is open already, and for issues other than numbers. The numbers are those of `WBQ_REPO`'s issues.
+- **While it is on**, the watcher's pass checks every 4 minutes (its timer runs every 2: a pass checks where the last
+  check is about 4 minutes old). A check reads, of fa1k3n/watchbill, fa1k3n/bosun and fa1k3n/watchbill-vscode
+  (`WBQ_DELEGATE_REPOS`): the open pull requests (draft, mergeable, the checks, an approval of the bot), the awaited
+  issues (open or closed), the issues opened since the start, and, for each comment of the bot whose first line starts
+  `[decide]`, the comments after it by `fa1k3n` alone (`WBQ_OWNER`); an answer by any other account is not read.
+- **On a change** from the check before, it types one line a change into the window, `[bosun] <what changed>`, and
+  writes the same to the log as `delegate: sent [bosun] …`. The first check says only what needs acting on: a pull
+  request that does not merge, red checks, an awaited issue closed, a new issue, an answer. The lines read:
+
+  ```
+  [bosun] watchbill#769 CONFLICTING          [bosun] watchbill#769 merges again
+  [bosun] watchbill#769 checks red           [bosun] watchbill#769 checks green
+  [bosun] watchbill#769 ready for review     [bosun] watchbill#769 back to draft
+  [bosun] watchbill#769 approved by fa1k3n-bot
+  [bosun] new pull request bosun#114         [bosun] watchbill#769 no longer open
+  [bosun] watchbill#757 closed               [bosun] new issue bosun#113
+  [bosun] answer by fa1k3n on watchbill#771: https://github.com/fa1k3n/watchbill/issues/771#issuecomment-…
+  ```
+
+  Where the window is not there, a check sends nothing and keeps what it saw before, so the change is sent once the
+  window is back; the page says so in red.
+- **The state** is one file, `/var/tmp/wbq/delegate.json`: on or off, since when, the issues awaited, the last check
+  and its result, what it saw, and the last changes sent. Nothing else is kept. `web/delegate.py` has the rule.
+
+**The page** shows it in the header, `Agent delegation: on · checked 2m ago · 1 question open` or
+`Agent delegation: off`: amber where a check is late (more than two periods since the last), red where the window
+`delegate` is gone while it is on (the words say the same). A click on it opens its pane: since when, the issues
+awaited and their state, the open questions with links, the last changes sent, and, with the token, **Check now**,
+**Stop**, and when off **Start** with a field of issue numbers (digits and spaces only, refused otherwise). A button
+runs the fixed `wbq delegate …` and nothing given as free text.
+
+**How the skill `delegate` uses it:** its start writes `/var/tmp/delegate-brief.md` (the issues awaited, the limits,
+what to do on each line), then runs `wbq delegate start <issues…>` on the NUC; it no longer starts `watch.sh` or a
+loop of its own. The session it starts waits, and acts on each `[bosun] …` line typed into its window, as the skill's
+"On each change" says; it asks for a check with `wbq delegate check`, and its state with `wbq delegate`. Its stop
+writes the report first, then `wbq delegate stop` (or the owner's Stop on the page).
 
 ## The dashboard
 
@@ -438,7 +491,7 @@ the tokens and the matching of a transcript to a job, the groups of the page, th
 charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start and end, before and during the build,
 the lead time, per milestone, the 15-minute cache of the project), the notification to the owner's phone (sent to a
 stand-in ntfy on `127.0.0.1`, never the network), the sessions outside the queues (on a process table
-of the tests' own, `WBQ_PROC`; every other test is given an empty one, whatever runs on the machine), and a build's log (what failed, its sections, the
+of the tests' own, `WBQ_PROC`; every other test is given an empty one, whatever runs on the machine), Agent delegation (what a check reads, what is a change, when one is due, the page's buttons, the header's words and colours), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML) run in node where it is installed; `wbq` itself
 runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`WBQ_ROOT` points it at a copy of the

@@ -290,7 +290,10 @@ its icons, id and label, and its box fills from the left as it runs, against its
 its ETA in the tooltip; a click opens it, a free slot is a dashed box; a resource over its threshold has its warning
 badge on its line; a click on a resource opens it on the right, and again shuts it; the heading leads to the resource
 page), tokens a day by model,
-pull requests merged a day, the median length per label as bars (one per label of `WBQ_SIZES` and other, with the number of sessions), the
+pull requests merged a day, the median length per label as its spread on one time axis with marks (0, 1h, 2h, …; one
+line per label of `WBQ_SIZES` and other: a thin line from the 25th to the 75th percentile of its sessions' lengths and a
+tick at the median, the median and the number of sessions as text on the right; the ETA takes the same lengths, so the
+line shows how far an ETA can be trusted, #109), the
 session time by label as a pie (each label's share of all session time), and the time waiting for a person (from the
 comment `[session] waits for the owner`, as the watcher logs it, to the next start of that issue). The charts of length
 count the sessions of 5 minutes or more that the watcher's log saw start and finish.
@@ -401,13 +404,22 @@ motion the gap and the outline show, with no sliding); a figure that changes eas
 between updates. All of it takes 150–300 ms, takes no click, and none of it plays where the browser asks for reduced
 motion (`prefers-reduced-motion`).
 
-**On a phone** (#92). Below 768 px wide (Tailwind's `md`) the page is one column. The charts are behind the menu
-button at the left of the header: a tap slides them over the page from the left, and a tap outside, the button again,
-Escape or a pane that opens shuts them. The activity takes the whole width, with the columns that matter; a long label
-or outcome is cut with an ellipsis, and nothing scrolls sideways. A row's detail opens over the page, full screen, with
-a back button at its top; closing it returns to the list where it was. Rows and buttons are at least 44 px high. A
-waiting job is dragged on the wide page only: on a phone a row's Stop, and Move up and Move down for a waiting job, are
-in its pane. At 768 px and over the page is as before.
+**The left panel** (#110). The button at the left of the header, a panel's sign (its left column filled while the
+panel is shown, outlined while it is hidden), hides the left panel on a wide screen, and the activity takes the width;
+again, it shows it. Ctrl+B (⌘B on a Mac) does the same, as in VS Code, unless the focus is in a text field. The choice
+is kept in the browser (`localStorage`), so a reload keeps it.
+
+**On a phone** (#92, #111). Below 768 px wide (Tailwind's `md`) the page is one column. The charts are behind the
+panel's button at the left of the header: a tap slides them over the page from the left, and a tap outside, the button
+again, Escape or a pane that opens shuts them. A phone on its side (a touch device whose short side is below 500 px,
+whatever its width) has its charts behind the button too, and the header of a phone. The activity takes the whole
+width, with the columns that matter; a long label or outcome is cut with an ellipsis, and nothing scrolls sideways. A
+running row shows its bar "of its median", with its ETA under it, in place of its time, which is in its pane; a row with
+no median keeps its time there. A session's builds are folded on a phone, its row alone with its count ("7 builds"); a
+tap opens its pane, which lists them. A row's detail opens over the page, full screen, with a back button at its top;
+closing it returns to the list where it was. Rows and buttons are at least 44 px high. A waiting job is dragged on the
+wide page only: on a phone a row's Stop, and Move up and Move down for a waiting job, are in its pane. At 768 px and
+over the page is as before, but for the panel's button.
 
 **The pane's bar** (#94). The title and the close of the pane stay at its top while it scrolls, with a thin line under
 them once scrolled; on a phone the bar holds the back button. Escape closes the pane (not while a text box is typed

@@ -103,8 +103,9 @@ class Pure(unittest.TestCase):
     def test_a_phone_shows_the_columns_that_matter(self):
         # the activity is cut with an ellipsis, and a long outcome ("PR #109 approved at 9a8b7c6") too
         self.assertEqual(self.run_js(f'narrowOf({json.dumps(HISTORY)})'), {'hide': [2, 4, 6, 7], 'cut': 1, 'cap': 5})
+        # a running row shows its bar in place of its time (#111)
         self.assertEqual(self.run_js("narrowOf(['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''])"),
-                         {'hide': [2, 4, 5], 'cut': 1, 'cap': -1})
+                         {'hide': [2, 3, 5], 'cut': 1, 'cap': -1})
         # the sessions outside the queues cut their command
         self.assertEqual(self.run_js("narrowOf(['Kind', 'Command', 'Needs', 'Time', 'Memory', 'Terminal', 'State'])"),
                          {'hide': [2, 4, 5], 'cut': 1, 'cap': -1})
@@ -130,23 +131,24 @@ class Text(unittest.TestCase):
     def setUpClass(cls):
         cls.js, cls.html, cls.css = read('app.js'), read('index.html'), read('app.css')
 
-    def test_the_menu_button_is_at_the_left_of_the_header_on_a_phone_only(self):
+    def test_the_menu_button_is_at_the_left_of_the_header(self):
+        # shown at every width since #110 (tests/test_panel.py)
         header = self.html.split('<header', 1)[1].split('</header>', 1)[0]
         self.assertLess(header.index('id="menu"'), header.index('Bosun</span>'))
         c = classes(header, 'id="menu"')
-        for k in ('md:hidden', 'h-11', 'w-11'):
+        for k in ('h-11', 'w-11'):
             self.assertIn(k, c)
         self.assertRegex(header, r'id="menu"[^>]*aria-controls="charts"')
         self.assertRegex(header, r'id="menu"[^>]*aria-expanded="false"')
 
     def test_the_charts_slide_over_from_the_left_on_a_phone_and_stay_on_a_wide_page(self):
         c = classes(self.html, 'id="charts"')
-        # the wide page's classes are as they were; a phone's are all under max-md
-        for k in ('w-80', 'shrink-0', 'overflow-y-auto', 'border-r', 'p-3', 'max-md:fixed', 'max-md:left-0', 'max-md:z-40',
-                  'max-md:-translate-x-full', 'max-md:data-open:translate-x-0', 'max-md:invisible', 'max-md:data-open:visible'):
+        # the wide page's classes are as they were; a phone's are all under phone, max-md or a phone on its side (#111)
+        for k in ('w-80', 'shrink-0', 'overflow-y-auto', 'border-r', 'p-3', 'phone:fixed', 'phone:left-0', 'phone:z-40',
+                  'phone:-translate-x-full', 'phone:data-open:translate-x-0', 'phone:invisible', 'phone:data-open:visible'):
             self.assertIn(k, c, f'the charts have no {k}')
         s = classes(self.html, 'id="scrim"')
-        self.assertIn('md:hidden', s)
+        self.assertIn('wide:hidden', s)
         self.assertIn('fixed', s)
         self.assertRegex(self.html, r'id="scrim"[^>]*hidden')
 
@@ -158,15 +160,16 @@ class Text(unittest.TestCase):
         self.assertNotIn('p-4', c)   # the bar sits flush at the top (#94)
 
     def test_the_compiled_stylesheet_has_the_classes(self):
-        for k in (r'\.sticky\{position:sticky', r'max-md\\:-translate-x-full\{', r'max-md\\:data-open\\:translate-x-0',
+        for k in (r'\.sticky\{position:sticky', r'phone\\:-translate-x-full\{', r'phone\\:data-open\\:translate-x-0',
                   r'max-md\\:fixed', r'group-data-scrolled\\/pane\\:border-slate-800',
                   r'max-md\\:truncate', r'md\\:table-cell'):
             self.assertTrue(re.search(k, self.css), f'app.css has no {k}')
 
     def test_the_script_wires_the_button_the_slide_over_and_escape(self):
         sc = function(self.js, 'setCharts')
-        for k in ("'aria-expanded'", "'data-open'", "$('scrim').hidden"):
+        for k in ("'data-open'", "$('scrim').hidden", 'signPanel()'):
             self.assertIn(k, sc)
+        self.assertIn("'aria-expanded'", function(self.js, 'signPanel'))   # the button says what it shows (#110)
         self.assertIn("'#menu'", self.js)
         self.assertIn("'#scrim'", self.js)
         self.assertIn("setCharts(chartsAfter(chartsOpen, 'pane'))", function(self.js, 'fromHash'))

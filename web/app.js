@@ -519,13 +519,9 @@ function renderCharts() {
     barChart({ labels: mg.days, stacks: [{ label: 'merged', values: mg.counts, colour: '#34d399' }] }));
 
   const ln = c.lengths || [], counted = ln.filter((x) => x.count);
-  const topMed = Math.max(1, ...counted.map((x) => x.median));
   cards.lengths = card('lengths', counted.length ? `${counted.reduce((a, x) => a + x.count, 0)} <span class="text-xs font-normal text-slate-500">sessions</span>` : '–',
-    `<div class="space-y-1">${ln.map((x, i) => `<div class="flex items-center gap-2 text-[11px]" title="${esc(x.label)}: median ${esc(dur(x.median) || 'none')} of ${x.count} session${x.count === 1 ? '' : 's'}${x.count && x.count < 3 ? '; the forecast takes the median of all under 3' : ''}">
-      <span class="w-20 shrink-0 truncate text-slate-400">${esc(x.label)}</span>
-      <span class="h-3 min-w-0 flex-1 rounded-sm bg-slate-800"><span class="grow-x block h-full rounded-sm" style="width:${x.count ? Math.max(2, (x.median / topMed) * 100).toFixed(1) : 0}%;background:${groupColour(x.label, i)}"></span></span>
-      <span class="w-20 shrink-0 text-right tabular-nums text-slate-300">${x.count ? esc(dur(x.median)) + ' <span class="text-slate-500">· ' + x.count + '</span>' : '<span class="text-slate-600">none</span>'}</span></div>`).join('')}</div>` +
-    `<div class="mt-1 text-[11px] text-slate-500">the median and the number of sessions of each label (5 minutes or more), from the watcher's log</div>`);
+    spreadChart(ln) +
+    `<div class="mt-1 text-[11px] text-slate-500">each label's median (the tick) and the middle half of its sessions (the line), of 5 minutes or more, from the watcher's log</div>`);
 
   const all = ln.reduce((a, x) => a + x.total, 0);
   cards.time = card('time', all ? `${(all / 3600).toFixed(1)} <span class="text-xs font-normal text-slate-500">hours</span>` : '–',
@@ -548,6 +544,42 @@ function renderCharts() {
       '<p data-key="none" class="anim-in px-1 text-[11px] text-slate-500">Every card is hidden: the menu above shows them again.</p>');
     tick();
   });
+}
+
+// ---- the spread of the lengths (#109): for each label a thin line from the 25th to the 75th percentile of its
+// sessions' lengths and a tick at the median, on one time axis for all labels; the median and the number of sessions
+// as text on the right. The ETA takes the same lengths, so the line shows how far an ETA can be trusted. ----
+// The axis: from 0 to the first mark at or past the longest, the marks hours apart (1, 2, 3, 4, 6, 12 or 24, the
+// fewest that keep them to six or fewer); quarters or halves of an hour where the longest is an hour or less.
+function axisOf(longest) {
+  const steps = longest > 3600 ? [3600, 7200, 10800, 14400, 21600, 43200, 86400] : [900, 1800, 3600];
+  const step = steps.find((st) => Math.ceil(longest / st) <= 6) ?? 86400;
+  const n = longest > 0 ? Math.ceil(longest / step) : 1, s = longest > 0 ? step : 3600;
+  return { end: n * s, marks: Array.from({ length: n + 1 }, (_, i) => i * s) };
+}
+// A mark of the axis: 0, 15m, 1h, 1h30m, 2h.
+function markText(s) {
+  if (!s) return '0';
+  return s % 3600 ? dur(s) : `${s / 3600}h`;
+}
+function spreadChart(ln) {
+  const counted = ln.filter((x) => x.count), ax = axisOf(Math.max(0, ...counted.map((x) => Math.max(x.p75 ?? 0, x.median ?? 0))));
+  const at_ = (v) => (v / ax.end * 100).toFixed(1);
+  const grid = ax.marks.map((m) => `<span class="absolute inset-y-0 w-px bg-slate-800" style="left:${at_(m)}%"></span>`).join('');
+  const rows = ln.map((x, i) => {
+    const colour = groupColour(x.label, i), n = `${x.count} session${x.count === 1 ? '' : 's'}`;
+    const tip = x.count ? `${x.label}: median ${dur(x.median)} of ${n}; half of them between ${dur(x.p25)} and ${dur(x.p75)}${x.count < 3 ? '; the forecast takes the median of all under 3' : ''}` : `${x.label}: no session yet`;
+    const marks = x.count ? `<span data-spread="${esc(x.label)}" style="left:${at_(x.p25)}%;width:${(Math.max(0, x.p75 - x.p25) / ax.end * 100).toFixed(1)}%;background:${colour}" class="absolute top-1/2 h-0.5 -translate-y-1/2 rounded-full"></span>` +
+      `<span data-median="${esc(x.label)}" style="left:${at_(x.median)}%;background:${colour}" class="absolute inset-y-0 w-0.5 -translate-x-1/2 rounded-sm"></span>` : '';
+    return `<div class="flex items-center gap-2 text-[11px]" title="${esc(tip)}">
+      <span class="w-20 shrink-0 truncate text-slate-400">${esc(x.label)}</span>
+      <span class="chart-in relative h-3 min-w-0 flex-1">${grid}${marks}</span>
+      <span class="w-16 shrink-0 text-right tabular-nums text-slate-300">${x.count ? esc(dur(x.median)) + ' <span class="text-slate-500">· ' + x.count + '</span>' : '<span class="text-slate-600">none</span>'}</span></div>`;
+  }).join('');
+  const axis = `<div class="flex gap-2 text-[10px] text-slate-500"><span class="w-20 shrink-0"></span><span class="relative h-3 min-w-0 flex-1">${
+    ax.marks.map((m, i) => `<span data-mark="${m}" style="left:${at_(m)}%" class="absolute tabular-nums ${i === 0 ? '' : i === ax.marks.length - 1 ? '-translate-x-full' : '-translate-x-1/2'}">${markText(m)}</span>`).join('')
+  }</span><span class="w-16 shrink-0"></span></div>`;
+  return `<div class="space-y-1">${rows}${axis}</div>`;
 }
 
 // ---- the charts of quality (#45): each bar opens its issues in the right pane ----
@@ -702,7 +734,7 @@ function outsideTable(list) {
       `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${OUTSIDE};color:${OUTSIDE}">outside</span>`,
       `<span class="text-slate-100">${esc(o.cmd)}</span> <span class="text-xs text-slate-500">pid ${o.pid}</span>`,
       icons({ icons: o.kind === 'ollama' ? ['ollama'] : ['claude'] }),
-      `<span title="since ${esc(at(o.start))}">${since(o.start)}</span>`, progress(o), etaCell(o),
+      `<span title="since ${esc(at(o.start))}">${since(o.start)}</span>`, barCell(o), etaCell(o),
       `<span class="tabular-nums">${memText(o.rss)}</span>`, esc(o.terminal),
       (o.state === 'suspended' ? pill(outsideState(o), 'bg-amber-950 text-amber-300') : pill('running', 'bg-slate-800 text-slate-300')) +
         (o.warnings && o.warnings.length ? badge({ level: 'warn', text: o.warnings.join('\n') }) : '')].map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`);
@@ -750,10 +782,12 @@ function table(head, rows, empty, n) {
     <tbody class="divide-y divide-slate-800">${rows.join('')}</tbody></table></div>`;
 }
 // On a phone (#92), below Tailwind's md, the groups show the columns that matter, a row is 44 px high, and the
-// activity (or the command) is cut with an ellipsis, so that nothing scrolls sideways.
+// activity (or the command) is cut with an ellipsis, so that nothing scrolls sideways. A table with a bar (#111) shows
+// the bar in place of the time, with its ETA under it (barCell): no column of its own, for want of room.
 const WIDE_ONLY = new Set(['Needs', 'Of its median', 'ETA', 'Length', 'Tokens', 'Pull request', 'Memory', 'Terminal']);
 function narrowOf(head) {
-  return { hide: head.flatMap((h, i) => WIDE_ONLY.has(h) ? [i] : []),
+  const bar = head.includes('Of its median');
+  return { hide: head.flatMap((h, i) => (WIDE_ONLY.has(h) && !(bar && h === 'Of its median')) || (bar && h === 'Time') ? [i] : []),
     cut: ['Command', 'Activity'].map((h) => head.indexOf(h)).find((i) => i >= 0) ?? -1, cap: head.indexOf('Outcome') };
 }
 function narrowCell(n, i) {
@@ -764,7 +798,7 @@ function narrowCell(n, i) {
 }
 function tr(key, cells, sub, n) {
   const sel = key === detailKey ? ' bg-slate-800' : sub ? ' bg-slate-900/50' : '';
-  return `<tr data-job="${esc(key)}"${sub ? ` data-parent="${esc(sub)}"` : ''} class="anim-in cursor-pointer hover:bg-slate-800/60${sel}${n ? ' max-md:h-11' : ''}">${cells.map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`;
+  return `<tr data-job="${esc(key)}"${sub ? ` data-parent="${esc(sub)}"` : ''} class="anim-in cursor-pointer hover:bg-slate-800/60${sel}${n ? ' max-md:h-11' : ''}${n && sub ? ' phone:hidden' : ''}">${cells.map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`;
 }
 const ID = { builds: 'b', sessions: 's', plans: 'p', outside: 'pid ' };
 const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>`;
@@ -794,7 +828,14 @@ function etaCell(j) {
 function progress(j) {
   if (!j.median) return '';
   const f = (now() - j.start) / j.median;
-  return `<div class="h-1.5 w-32 overflow-hidden rounded bg-slate-800"><div data-bar="${j.start}" data-median="${j.median}" class="bar-fill h-full rounded" style="${barStyle(f)}"></div></div>`;
+  return `<div class="h-1.5 w-32 max-md:w-16 overflow-hidden rounded bg-slate-800"><div data-bar="${j.start}" data-median="${j.median}" class="bar-fill h-full rounded" style="${barStyle(f)}"></div></div>`;
+}
+// The cell of the bar (#111): on a phone it stands in place of the time, with the ETA under it ("over" past the
+// median); a row with no median shows its time there.
+function barCell(j) {
+  const bar = progress(j);
+  if (!bar) return `<span class="md:hidden">${since(j.start)}</span>`;
+  return bar + (j.eta ? `<span class="block text-[11px] leading-4 tabular-nums md:hidden${j.over ? ' text-orange-400' : ' text-slate-400'}">${j.over ? 'over' : '~' + at(j.eta)}</span>` : '');
 }
 const KIND = { sessions: 'session', plans: 'plan', builds: 'build', held: 'session', outside: 'outside' };
 const kindTag = (q) => { const c = q === 'outside' ? OUTSIDE : QUEUE[q === 'held' ? 'sessions' : q];
@@ -869,7 +910,7 @@ const earlierOpen = new Set();   // the running sessions whose earlier builds ar
 function foldRow(x, cols) {
   const text = `${x.n} earlier builds, ${x.failed ? x.failed + ' failed' : 'all ok'}`;
   const chev = `<span class="turn inline-flex" style="transform:rotate(${x.open ? 0 : -90}deg)">${CHEVRON}</span>`;
-  return `<tr data-key="${esc(x.key)}" class="bg-slate-900/50 max-md:h-11"><td class="${TD} max-md:py-0"></td><td class="${TD} max-md:py-0" colspan="${cols - 1}"><span class="pl-5 text-slate-600" aria-hidden="true">└ </span>` +
+  return `<tr data-key="${esc(x.key)}" class="bg-slate-900/50 max-md:h-11 phone:hidden"><td class="${TD} max-md:py-0"></td><td class="${TD} max-md:py-0" colspan="${cols - 1}"><span class="pl-5 text-slate-600" aria-hidden="true">└ </span>` +
     `<button type="button" data-earlier="${esc(x.parent)}" aria-expanded="${x.open}" title="${x.open ? 'Fold' : 'Show'} the ${x.n} earlier builds" class="inline-flex items-center gap-1 rounded px-1 text-xs text-slate-400 hover:bg-slate-700 hover:text-slate-200 max-md:min-h-11">${chev}${esc(text)}</button></td></tr>`;
 }
 const CHEVRON = '<svg viewBox="0 0 16 16" class="h-3 w-3 transition-transform" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
@@ -877,13 +918,14 @@ const CHEVRON = '<svg viewBox="0 0 16 16" class="h-3 w-3 transition-transform" a
 function activity(x) {
   const j = x.j;
   if (x.parent) return `<span class="pl-5 text-slate-600" aria-hidden="true">└ </span>${name(j)}`;
-  if (!x.kids) return `<span class="inline-block w-4"></span>${name(j)}`;
+  if (!x.kids) return `<span class="inline-block w-4 phone:hidden"></span>${name(j)}`;
   const n = `${x.kids} build${x.kids === 1 ? '' : 's'}`;
   const chev = `<span class="turn inline-flex" style="transform:rotate(${x.open ? 0 : -90}deg)">${CHEVRON}</span>`;
   const btn = x.forced
-    ? `<span title="Open: a build of it matches the filter" class="mr-1 inline-flex align-middle text-slate-600">${chev}</span>`
-    : `<button type="button" data-nest="${esc(x.key)}" data-open="${x.open}" aria-expanded="${x.open}" title="${x.open ? 'Fold' : 'Show'} its ${n}" class="mr-1 inline-flex align-middle rounded text-slate-500 hover:bg-slate-700 hover:text-slate-200 max-md:min-h-11 max-md:min-w-7 max-md:items-center max-md:justify-center">${chev}</button>`;
-  return `${btn}${name(j)} <span class="whitespace-nowrap text-[11px] text-slate-500">· ${n}</span>`;
+    ? `<span title="Open: a build of it matches the filter" class="mr-1 inline-flex align-middle text-slate-600 phone:hidden">${chev}</span>`
+    : `<button type="button" data-nest="${esc(x.key)}" data-open="${x.open}" aria-expanded="${x.open}" title="${x.open ? 'Fold' : 'Show'} its ${n}" class="mr-1 inline-flex align-middle rounded text-slate-500 hover:bg-slate-700 hover:text-slate-200 max-md:min-h-11 max-md:min-w-7 max-md:items-center max-md:justify-center phone:hidden">${chev}</button>`;
+  // on a phone (#111) its builds are folded and its chevron gone: the label gives way to the count of builds
+  return `<span class="max-md:flex max-md:items-center">${btn}<span class="max-md:min-w-0 max-md:truncate">${name(j)}</span> <span class="whitespace-nowrap text-[11px] text-slate-500 max-md:ml-1 max-md:shrink-0">· ${n}</span></span>`;
 }
 const since = (t) => `<span data-since="${t}" class="tabular-nums"></span>`;
 // The cells of a row in each group. A build under a session is in its session's group, and may be in another state
@@ -892,7 +934,7 @@ function runningCells(x) {
   const j = x.j, head = [kindTag(j.queue), activity(x), icons(j)];
   if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', outcomePill(j)]);
   if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
-  return head.concat([since(j.start), progress(j), etaCell(j),
+  return head.concat([since(j.start), barCell(j), etaCell(j),
     (j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
 }
 // What a running session or planner round waits on, where it has waited on one command longer than a few minutes
@@ -1770,9 +1812,11 @@ async function loadDetail() {
 }
 // ---- the page on a phone (#92): below Tailwind's md, the charts are behind the menu button of the header, and
 // slide over the page from the left; a tap outside, the button again, Escape or a pane that opens shuts them. The
-// pane opens over the page, full screen, and the list under it keeps its place. On a wide page the charts stay. ----
+// pane opens over the page, full screen, and the list under it keeps its place. A phone on its side (#111), a touch
+// device whose short side is below 500 px, has its charts behind the button too, whatever its width. ----
 let chartsOpen = false;
-const narrow = () => !!(window.matchMedia && window.matchMedia('(max-width: 47.99rem)').matches);
+const PHONE = '(width < 48rem), (pointer: coarse) and (height < 500px)';   // input.css's phone variant
+const narrow = () => !!(window.matchMedia && window.matchMedia(PHONE).matches);
 function chartsAfter(open, act) {
   if (act === 'menu') return !open;
   if (['outside', 'escape', 'pane'].includes(act)) return false;
@@ -1781,9 +1825,58 @@ function chartsAfter(open, act) {
 function setCharts(open) {
   chartsOpen = open;
   $('charts').toggleAttribute('data-open', open);
-  $('menu').setAttribute('aria-expanded', String(open));
   $('scrim').hidden = !open;
+  signPanel();
 }
+// ---- the left panel hidden by choice on a wide screen (#110), as VS Code's side bar: the header's button or Ctrl+B
+// (⌘B on a Mac) hides it and the activity takes the width, and again shows it; not while a text field has the focus.
+// The choice is kept in this browser. On a phone the same button and key slide the panel over the page. ----
+const PANEL_KEY = 'wbq-web.panel';
+const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+function panelShown(kept) {
+  return kept !== 'hidden';
+}
+// Whether a key toggles the panel: k as { key, ctrl, meta, alt, shift, mac, typing }.
+function panelKeyed(k) {
+  return String(k.key || '').toLowerCase() === 'b' && (k.mac ? !!k.meta && !k.ctrl : !!k.ctrl && !k.meta) && !k.alt && !k.shift && !k.typing;
+}
+function panelTitle(shown, mac) {
+  return `${shown ? 'Hide' : 'Show'} the panel (${mac ? '⌘B' : 'Ctrl+B'})`;
+}
+// The button's sign, the page's own (no font of icons): a panel, its left column filled while it is shown, outlined
+// while it is hidden, as codicons' layout-sidebar-left and layout-sidebar-left-off.
+function panelSign(shown) {
+  return `<svg data-sign="${shown ? 'shown' : 'hidden'}" viewBox="0 0 16 16" class="h-5 w-5" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="1.6"/>${
+    shown ? '<rect x="2.2" y="3.2" width="3.8" height="9.6" rx="0.6" fill="currentColor" stroke="none"/>' : ''}<path d="M6 2.6v10.8"/></svg>`;
+}
+const typing = (el) => !!(el && ((el.closest && el.closest('input, textarea, select')) || el.isContentEditable));
+let panelOn = panelShown((() => { try { return localStorage.getItem(PANEL_KEY); } catch (e) { return null; } })());
+// The button says what the panel is: on a phone whether it is slid in, on a wide screen the choice.
+function signPanel() {
+  const b = $('menu'), shown = narrow() ? chartsOpen : panelOn;
+  if (b.dataset.shown !== String(shown)) { b.innerHTML = panelSign(shown); b.dataset.shown = String(shown); }
+  b.setAttribute('aria-expanded', String(shown));
+  b.setAttribute('aria-label', `${shown ? 'Hide' : 'Show'} the panel`);
+  b.title = panelTitle(shown, MAC);
+}
+function setPanel(shown) {
+  panelOn = shown;
+  $('charts').toggleAttribute('data-gone', !shown);
+  try { localStorage.setItem(PANEL_KEY, shown ? 'shown' : 'hidden'); } catch (e) { /* kept for this page only */ }
+  signPanel();
+}
+function togglePanel() {
+  if (narrow()) setCharts(chartsAfter(chartsOpen, 'menu'));
+  else setPanel(!panelOn);
+}
+$('charts').toggleAttribute('data-gone', !panelOn);
+signPanel();
+if (window.matchMedia) window.matchMedia(PHONE).addEventListener('change', signPanel);
+document.addEventListener('keydown', (e) => {
+  if (!panelKeyed({ key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, shift: e.shiftKey, mac: MAC, typing: typing(e.target) })) return;
+  e.preventDefault();
+  togglePanel();
+});
 // The bar's line, once the pane is scrolled (#94). The pane's own attribute: a patch of the pane keeps it.
 $('pane').addEventListener('scroll', () => {
   const p = $('pane');
@@ -1839,7 +1932,7 @@ function fromHash() {
 window.addEventListener('hashchange', fromHash);
 document.addEventListener('click', (e) => {
   if (!e.target.closest('#cards-menu')) $('cards-menu').open = false;
-  if (e.target.closest('#menu')) { setCharts(chartsAfter(chartsOpen, 'menu')); return; }
+  if (e.target.closest('#menu')) { togglePanel(); return; }
   if (chartsOpen && !e.target.closest('#charts')) {   // a tap outside the charts shuts them; a tap on the dim page does no more
     setCharts(chartsAfter(chartsOpen, 'outside'));
     if (e.target.closest('#scrim')) return;

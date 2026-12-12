@@ -205,7 +205,7 @@ class Row(unittest.TestCase):
         from test_motion import function
         f = function(self.js, 'outsideTable')
         self.assertIn("'Of its median', 'ETA'", f)
-        self.assertIn('progress(o), etaCell(o)', f)
+        self.assertIn('barCell(o), etaCell(o)', f)   # the bar, or on a phone the time where there is none (#111)
 
 
 if __name__ == '__main__':

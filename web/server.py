@@ -1315,7 +1315,9 @@ def collect():
             merged[day_of(p['merged'])] = merged.get(day_of(p['merged']), 0) + 1
     mdays = [day_of(now - 86400 * i) for i in range(29, -1, -1)]
     by = eta.medians(hist, issues, SIZES)
-    lengths = [{'label': g, 'median': eta.median(by.get(g, [])), 'count': len(by.get(g, [])), 'total': sum(by.get(g, []))}
+    # each label's median, and the middle half of its sessions (25th to 75th percentile), for the panel's spread (#109)
+    lengths = [{'label': g, 'median': eta.median(by.get(g, [])), 'p25': eta.quantile(by.get(g, []), 0.25),
+                'p75': eta.quantile(by.get(g, []), 0.75), 'count': len(by.get(g, [])), 'total': sum(by.get(g, []))}
                for g in SIZES + ['other']]
     conf = res.read()
     mem_total, cpus = host()

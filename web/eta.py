@@ -115,6 +115,17 @@ def median(xs):
     return xs[(n - 1) // 2] if n % 2 else int((xs[n // 2 - 1] + xs[n // 2]) / 2)
 
 
+def quantile(xs, q):
+    """The q-quantile of xs (0 to 1), read between the two lengths beside it; the median at 0.5. None of nothing."""
+    xs = sorted(xs)
+    if not xs:
+        return None
+    at = (len(xs) - 1) * q
+    lo = int(at)
+    hi = min(lo + 1, len(xs) - 1)
+    return int(xs[lo] + (xs[hi] - xs[lo]) * (at - lo))
+
+
 def medians(hist, issues, sizes):
     """The lengths of the sessions, by size and all together."""
     by = {'all': []}

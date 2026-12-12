@@ -197,25 +197,35 @@ Each act is a line in `/var/tmp/wbq/watch/watch.log`.
 
 ### Agent delegation
 
-While the owner is away, a Claude session acts for them in the tmux window `delegate` (the skill `delegate`). The
-watcher does its waiting (#113), so the session spends no tokens on loops of its own:
+While the owner is away, a Claude session, the Mate, acts for them within their limits in the tmux window `delegate`
+(the skill `delegate`; #116): as the first mate takes the ship while the captain is ashore, and hands it back on
+return. "Agent delegation" is the feature's name. The watcher does the Mate's waiting (#113), so the session spends no
+tokens on loops of its own:
 
 ```
 wbq delegate start 757 758   on: opens the window delegate and types "Read /var/tmp/delegate-brief.md and run it."
+wbq delegate start --every 2 757
+                             the same, checking every 2 minutes for this start, over the setting
 wbq delegate check           check now, rather than at the next pass
 wbq delegate stop            off: /exit sent to the window, and the window closed
-wbq delegate                 the state: since when, the last check, the issues awaited, the open questions, the last changes sent
+wbq delegate                 the state, "Mate: on" or "Mate: off": since when, the last check, the interval, the issues
+                             awaited, the open questions, the last changes sent
 ```
 
 - **Start** opens the window as `run-session` opens one, outside the queues' slots, with `claude --model opus`, and
   types the brief. The brief is written first, by the skill, and names the issues; start is refused without it, where a
   window `delegate` is open already, and for issues other than numbers. The numbers are those of `WBQ_REPO`'s issues.
-- **While it is on**, the watcher's pass checks every 4 minutes (its timer runs every 2: a pass checks where the last
-  check is about 4 minutes old). A check reads, of fa1k3n/watchbill, fa1k3n/bosun and fa1k3n/watchbill-vscode
+- **While it is on**, the watcher's pass checks every n minutes: the setting `delegate_every_min` (1 to 30, 4 by
+  default; on the Settings page, "Check every", under Agent delegation; #115), or `--every` of the start, which holds
+  over it for as long as that delegation is on. The watcher reads the setting at each pass, so a change takes effect
+  at its next. The check runs at the watcher's passes, every 2 minutes (wbq-watch.timer): a pass checks where the last
+  check is about one interval old (30 seconds early is on time), so an interval under 2 minutes means a check at each
+  pass. One check asks GitHub 2 calls a repository (6 for the 3), 1 for each issue awaited, 1 search, and 1 for each
+  item the bot commented on (more where one has over 100 comments); GitHub allows 5,000 an hour. A check reads, of fa1k3n/watchbill, fa1k3n/bosun and fa1k3n/watchbill-vscode
   (`WBQ_DELEGATE_REPOS`): the open pull requests (draft, mergeable, the checks, an approval of the bot), the awaited
   issues (open or closed), the issues opened since the start, and, for each comment of the bot whose first line starts
   `[decide]`, the comments after it by `fa1k3n` alone (`WBQ_OWNER`); an answer by any other account is not read.
-- **On a change** from the check before, it types one line a change into the window, `[bosun] <what changed>`, and
+- **On a change** from the check before, it types one line a change into the Mate's window, `[bosun] <what changed>`, and
   writes the same to the log as `delegate: sent [bosun] …`. The first check says only what needs acting on: a pull
   request that does not merge, red checks, an awaited issue closed, a new issue, an answer. The lines read:
 
@@ -235,10 +245,12 @@ wbq delegate                 the state: since when, the last check, the issues a
   and its result, what it saw, and the last changes sent. Nothing else is kept. `web/delegate.py` has the rule.
 
 **The page** shows it at the top right, beside the live dot, as a small agent symbol: green when on, grey and ghosted
-(an outline) when off, amber where a check is late (more than two periods since the last), red where the window
+(an outline) when off, amber where a check is late (more than two intervals since the last), red where the window
 `delegate` is gone while it is on. The open questions are a red badge on it. Its words, as
-`Agent delegation: on · checked 2m ago · 1 question open` or `Agent delegation: off`, are its tooltip and its
-aria-label, so a reader who does not see colour reads the same. A click on it opens its pane: since when, the issues
+`Mate: on · checked 2m ago · 1 question open`, `Mate: off`, `Mate: a check is late` or `Mate: its window is gone`,
+are its tooltip and its aria-label, so a reader who does not see colour reads the same. A click on it opens its pane,
+titled Agent delegation, with the line "The Mate acts for you within your limits while you are away.": since when,
+the next check and the interval in effect ("Every"), the issues
 awaited and their state, the open questions with links (one the owner answered stays, marked answered, until the
 session's reply, a comment of fa1k3n-bot after the owner's, is there; the header counts only those not answered), the
 last changes sent, and, with the token, **Check now**,
@@ -247,7 +259,7 @@ runs the fixed `wbq delegate …` and nothing given as free text.
 
 **How the skill `delegate` uses it:** its start writes `/var/tmp/delegate-brief.md` (the issues awaited, the limits,
 what to do on each line), then runs `wbq delegate start <issues…>` on the NUC; it no longer starts `watch.sh` or a
-loop of its own. The session it starts waits, and acts on each `[bosun] …` line typed into its window, as the skill's
+loop of its own. The session it starts, the Mate, waits, and acts on each `[bosun] …` line typed into its window, as the skill's
 "On each change" says; it asks for a check with `wbq delegate check`, and its state with `wbq delegate`. Its stop
 writes the report first, then `wbq delegate stop` (or the owner's Stop on the page). The skill itself sends the owner's phone an ntfy push
 when it has read and understood an answer ("Done: #<n>") or could not ("Not clear: #<n>"), and replies on the issue;

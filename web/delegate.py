@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Agent delegation (#113): while the owner is away, a Claude session in the tmux window "delegate" of the session
-"watchbill" acts for them (the skill delegate). Bosun's watcher does its waiting: every 4 minutes while it is on, it
-checks GitHub, and wakes the session only on a change, with one line "[bosun] <what changed>" typed into its window.
+"watchbill" acts for them (the skill delegate): the Mate (#116). Bosun's watcher does its waiting: while it is on, it
+checks GitHub every n minutes, and wakes the session only on a change, with one line "[bosun] <what changed>" typed
+into its window. The interval (#115) is the one given at the start (wbq delegate start --every), else the setting
+delegate_every_min of the resources file (4 minutes by default), read at each pass; the check runs at the watcher's
+passes, every 2 minutes, so an interval under 2 minutes means a check at each pass.
 
 The state is one file, $WBQ_ROOT/delegate.json, and nothing else is kept: on or off, since when (and until when), the
 issues awaited, the last check that read GitHub and the result of the last one tried, what it saw (to tell a change),
@@ -23,7 +26,8 @@ closed, a new issue, an answer); a later one says what changed since the one bef
 check sends nothing and keeps what it saw before, so the change is sent once the window is back.
 
 Commands (the watcher and wbq delegate run them; each line printed is a change, for wbq to type):
-  delegate.py start <issue>...   on, from now
+  delegate.py start [--every <minutes>] <issue>...
+                                 on, from now; --every: the interval for this start, over the setting
   delegate.py stop               off
   delegate.py check [-n]         check now
   delegate.py pass [-n]          check where one is due (the watcher's pass)
@@ -39,10 +43,12 @@ import subprocess
 import sys
 import time
 
+import resources
+
 ROOT = os.environ.get('WBQ_ROOT', '/var/tmp/wbq')
 FILE = ROOT + '/delegate.json'
 WINDOW = 'delegate'   # the tmux window of the session "watchbill" that the delegate session runs in
-PERIOD = 240          # seconds between two checks
+EVERY = 'delegate_every_min'   # the setting of the interval, minutes (resources.py)
 EARLY = 30            # a check this much before its time is on time: the watcher's timer runs every 2 minutes
 SENT_KEPT = 20        # the last changes sent that the page shows
 LOOK_BACK = 7 * 86400  # how far before the start the bot's [decide] comments are looked for
@@ -104,22 +110,42 @@ def save(path, st):
     os.replace(tmp, path)
 
 
-def start(st, issues, now):
-    """(new state, None), or (None, why it is refused)."""
+def start(st, issues, now, every=None):
+    """(new state, None), or (None, why it is refused). every: minutes between two checks for this start, over the
+    setting; None, the setting."""
     if st.get('on'):
         return None, f"Agent delegation is already on, since {time.strftime('%Y-%m-%d %H:%M', time.localtime(st['since']))}"
-    return {'on': True, 'since': now, 'issues': list(issues), 'last_check': None, 'tried': None, 'result': None,
-            'seen': None, 'sent': []}, None
+    if every is not None:
+        try:
+            every = resources.value(EVERY, every)
+        except ValueError as e:
+            return None, str(e)
+    new = {'on': True, 'since': now, 'issues': list(issues), 'last_check': None, 'tried': None, 'result': None,
+           'seen': None, 'sent': []}
+    if every is not None:
+        new['every'] = every
+    return new, None
 
 
 def stop(st, now):
     return {**st, 'on': False, 'until': now}
 
 
-def due(st, now):
+def every(st, conf=None):
+    """The interval in effect, in minutes, and where it came from: (minutes, 'start') where the start gave one and it is
+    on, else (minutes, 'setting'), the setting of conf, the resources file read now where none is given."""
+    if st.get('on') and isinstance(st.get('every'), int) and not isinstance(st['every'], bool):
+        try:
+            return resources.value(EVERY, st['every']), 'start'
+        except ValueError:
+            pass
+    return (conf or resources.read())[EVERY], 'setting'
+
+
+def due(st, now, conf=None):
     if not st.get('on'):
         return False
-    return st.get('last_check') is None or now - st['last_check'] >= PERIOD - EARLY
+    return st.get('last_check') is None or now - st['last_check'] >= every(st, conf)[0] * 60 - EARLY
 
 
 # ---- what GitHub says ----
@@ -301,16 +327,17 @@ def check(path, gh, window, now, dry=False):
         return lines
 
 
-def page(st, window):
+def page(st, window, conf=None):
     """What the page is given: times as they are (the page says how long ago), so the state changes only when the
-    file does."""
+    file does; the interval in effect, in seconds (period) and minutes (every), and where it came from."""
+    n, src = every(st, conf)
     if not st.get('on'):
-        out = {'on': False, 'window': bool(window), 'period': PERIOD}
+        out = {'on': False, 'window': bool(window), 'period': n * 60, 'every': n, 'every_from': src}
         if st.get('until'):
             out.update(since=st.get('since'), until=st['until'], sent=st.get('sent') or [])
         return out
     seen = st.get('seen') or {}
-    return {'on': True, 'window': bool(window), 'period': PERIOD, 'since': st.get('since'),
+    return {'on': True, 'window': bool(window), 'period': n * 60, 'every': n, 'every_from': src, 'since': st.get('since'),
             'last_check': st.get('last_check'), 'tried': st.get('tried'), 'result': st.get('result'),
             'issues': [{'where': k, 'state': seen.get('issues', {}).get(k, 'OPEN')}
                        for k in (f'{short(repos()[0])}#{n}' for n in st.get('issues') or [])],
@@ -322,17 +349,24 @@ def ago(s):
     return f'{s}s' if s < 60 else f'{s // 60}m' if s < 3600 else f'{s // 3600}h{s % 3600 // 60:02d}m'
 
 
-def show(st, now, window):
+def every_words(p):
+    return (f"checks every {p['every']} minute{'' if p['every'] == 1 else 's'} "
+            f"({'set at the start' if p['every_from'] == 'start' else 'the setting'})")
+
+
+def show(st, now, window, conf=None):
+    """The state in words; the Mate is the session that acts for the owner (#116)."""
+    p = page(st, window, conf)
     if not st.get('on'):
-        lines = ['Agent delegation: off']
+        lines = ['Mate: off']
         if st.get('until'):
             lines.append(f"last on from {time.strftime('%Y-%m-%d %H:%M', time.localtime(st['since']))} "
                          f"to {time.strftime('%Y-%m-%d %H:%M', time.localtime(st['until']))}")
+        lines.append(every_words(p))
         return '\n'.join(lines) + '\n'
-    p = page(st, window)
-    head = f"Agent delegation: on since {time.strftime('%Y-%m-%d %H:%M', time.localtime(p['since']))}, "
+    head = f"Mate: on since {time.strftime('%Y-%m-%d %H:%M', time.localtime(p['since']))}, "
     head += f"checked {ago(now - p['last_check'])} ago" if p['last_check'] else 'not checked yet'
-    lines = [head]
+    lines = [head, every_words(p)]
     if p['result']:
         lines.append(f"last check: {p['result']}")
     lines.append(f"window {WINDOW}: {'there' if window else 'gone'}")
@@ -359,11 +393,21 @@ def main(argv):
     cmd, rest = (argv[0] if argv else 'show'), argv[1:]
     now = time.time()
     if cmd == 'start':
+        n = None
+        if rest[:1] == ['--every']:
+            if len(rest) < 2:
+                print('wbq delegate start: --every needs minutes', file=sys.stderr)
+                return 2
+            why = resources.refusal(EVERY, rest[1])
+            if why:
+                print(f'wbq delegate start: --every: {why}', file=sys.stderr)
+                return 2
+            n, rest = resources.value(EVERY, rest[1]), rest[2:]
         ns = issues_of(' '.join(rest))
         if ns is None:
             print('wbq delegate start: the issues are numbers', file=sys.stderr)
             return 2
-        new, err = start(load(), ns, now)
+        new, err = start(load(), ns, now, n)
         if err:
             print(f'wbq delegate start: {err}', file=sys.stderr)
             return 1

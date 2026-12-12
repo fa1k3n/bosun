@@ -19,6 +19,8 @@ a key that is missing takes its default:
                                        over each of the last two samples, so that one spike does not warn (100)
   warn_claude_pct                      a warning when the 5-hour window or the week is over this per cent (80)
   warn_wait_min                        a warning when a job has waited longer than this for a slot, minutes (30)
+  delegate_every_min                   Agent delegation: minutes between two checks of GitHub, 1 to 30 (4); the
+                                       watcher reads it at its next pass (web/delegate.py, #115)
 
 A warning only shows: it starts and stops nothing. It is yellow over its threshold, and red at or past 100 % (the
 load at or over the cores, memory under 5 % available, Claude's limit reached). The amount of swap in use does not warn:
@@ -38,6 +40,7 @@ Run as a program:
   resources.py room <running>        exit 0 where a session of the queue may start, <running> sessions of the queue
                                      running with it; else 1, and why: the sessions outside leave no room
   resources.py get <key>             a setting, its default where it is not set (empty for none)
+  resources.py check <key> <value>   exit 0 where the value is good for the key; else 1, and why
   resources.py statusline <file>     a status line command for Claude Code: it reads the status line's input on
                                      standard input, keeps of it only rate_limits (the plan's usage of the 5-hour and
                                      7-day windows and when they reset), in <file>, and prints a short line
@@ -61,8 +64,10 @@ KEYS = {
     'claude_budget_5h': (None, 1, True), 'claude_budget_7d': (None, 1, True),
     'warn_load_pct': (90, 1, False), 'warn_available_pct': (15, 1, False), 'warn_swapin_per_s': (100, 0, False),
     'warn_claude_pct': (80, 1, False), 'warn_wait_min': (30, 1, False),
+    'delegate_every_min': (4, 1, False),
 }
-MOST = {'warn_available_pct': 100}   # a key's most allowed, where it has one
+MOST = {'warn_available_pct': 100, 'delegate_every_min': 30}   # a key's most allowed, where it has one
+UNIT = {'delegate_every_min': ' minutes'}   # the unit a refusal names with the range, where it has one
 RED_AVAILABLE_PCT = 5
 WINDOWS = ('five_hour', 'seven_day')
 
@@ -88,9 +93,26 @@ def value(key, raw):
         n = int(raw)
     except ValueError:
         raise ValueError(f'{key}: a whole number') from None
-    if n < least or (key.endswith('_slots') and n > MAX_SLOTS) or n > MOST.get(key, n):
-        raise ValueError(f'{key}: {n} is out of range')
+    most = MAX_SLOTS if key.endswith('_slots') else MOST.get(key)
+    if n < least or (most is not None and n > most):
+        raise ValueError(f'{key}: {n} is out of range ({span(key)})')
     return n
+
+
+def span(key):
+    """The range of a key's values, in words: "1 to 30 minutes", or "at least 1" where it has no most."""
+    least = KEYS[key][1]
+    most = MAX_SLOTS if key.endswith('_slots') else MOST.get(key)
+    return f'{least} to {most}{UNIT.get(key, "")}' if most is not None else f'at least {least}'
+
+
+def refusal(key, raw):
+    """Why a value is refused for a key, its range named; None where it is good."""
+    try:
+        value(key, raw)
+    except ValueError as e:
+        return str(e) if 'out of range' in str(e) else f'{e} ({span(key)})'
+    return None
 
 
 def parse(text):
@@ -134,7 +156,8 @@ def change(c, new):
 def write(p, c):
     """The settings into the file, whole: written beside it and moved over it, so a reader never sees half."""
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    lines = ['# wbq: what each kind of job needs, what the host keeps back, the slots, Claude\'s budget, the warnings.',
+    lines = ['# wbq: what each kind of job needs, what the host keeps back, the slots, Claude\'s budget, the warnings,',
+             '# the check of Agent delegation.',
              '# Written by the settings of wbq web; see web/resources.py for each key. Empty: the default or none.']
     lines += [f'{k}={"" if c.get(k) is None else c[k]}' for k in KEYS]
     tmp = p + '.new'
@@ -422,6 +445,12 @@ def main(argv):
         v = read()[argv[1]]
         print('' if v is None else v)
         return 0
+    if len(argv) == 3 and argv[0] == 'check' and argv[1] in KEYS:
+        why = refusal(argv[1], argv[2])
+        if why:
+            print(why)
+            return 1
+        return 0
     if len(argv) == 2 and argv[0] == 'statusline':
         kept = from_status(sys.stdin.read(), int(time.time()))
         if kept:
@@ -435,7 +464,7 @@ def main(argv):
                 pass
         print(status_line(kept))
         return 0
-    print('resources.py slots | room <running> | get <key> | statusline <file>', file=sys.stderr)
+    print('resources.py slots | room <running> | get <key> | check <key> <value> | statusline <file>', file=sys.stderr)
     return 2
 
 

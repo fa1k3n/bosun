@@ -1,0 +1,249 @@
+"""The page's notices (#112): a job added, failed or done while the page is open gives a short notice in its corner that
+closes by itself, and the bell in the header lists the last 20. The page works them out from two states of the stream
+one after the other; nothing is kept on the server. CI has no browser: the page's text is read, and the script's pure
+parts run in node where it is installed."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import unittest
+
+from helpers import WEB
+from test_motion import const, function
+
+
+def read(name):
+    with open(os.path.join(WEB, name), encoding='utf-8') as f:
+        return f.read()
+
+
+NODE = shutil.which('node')
+PURE = ['noticeName', 'endingOf', 'noticesOf', 'summaryOf', 'groupNotices', 'awaySummary', 'noticeKindsOf',
+        'pickNotices', 'bellOf', 'bellAfter', 'unseenOf', 'toastMs', 'noticeSettings']
+
+
+def job(queue, id_, label, **kw):
+    return {'queue': queue, 'id': id_, 'label': label, **kw}
+
+
+def state(now, running=(), queued=(), history=()):
+    return {'now': now, 'running': list(running), 'queued': list(queued), 'history': list(history)}
+
+
+@unittest.skipUnless(NODE, 'node is not installed')
+class Pure(unittest.TestCase):
+    """The pure functions of the script, run in node."""
+    @classmethod
+    def setUpClass(cls):
+        js = read('app.js')
+        consts = ['NOTICE_KINDS', 'BELL_MAX', 'TOAST_MAX', 'QUEUE_PLURAL', 'VERB_PLURAL', 'KIND_WORD']
+        cls.lib = '\n'.join([const(js, c) for c in ['esc'] + consts] + [function(js, f) for f in PURE])
+
+    def run_js(self, expr):
+        out = subprocess.run([NODE, '-e', self.lib + f'\nprocess.stdout.write(JSON.stringify({expr}));'],
+                             capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    def notices(self, prev, nxt):
+        return self.run_js(f'noticesOf({json.dumps(prev)}, {json.dumps(nxt)})')
+
+    # ---- what changed between two states ----
+    def test_a_job_queued_a_build_failed_and_a_session_done_each_give_one_notice(self):
+        prev = state(1000, running=[job('sessions', 49, 'issue-758', start=900), job('builds', 116, 'issue-757/757-el9', start=950)])
+        nxt = state(1005, queued=[job('sessions', 51, 'issue-771', enqueued=1003)],
+                    history=[job('sessions', 49, 'issue-758', start=900, end=1004, exit='0', failed=False),
+                             job('builds', 116, 'issue-757/757-el9', start=950, end=1004, exit='101', fault=None)])
+        got = self.notices(prev, nxt)
+        self.assertEqual([(n['kind'], n['text'], n['tone'], n['key']) for n in got], [
+            ('added', 'issue-771 queued', 'neutral', 'sessions/51'),
+            ('done', 'issue-758 done', 'neutral', 'sessions/49'),
+            ('failed', 'b116 issue-757/757-el9 failed (exit 101)', 'red', 'builds/116')])
+        self.assertTrue(all(n['t'] == 1005 for n in got))
+        # each one a toast of its own: three are not grouped
+        self.assertEqual(len(self.run_js(f'groupNotices(noticesOf({json.dumps(prev)}, {json.dumps(nxt)}))')), 3)
+
+    def test_the_first_load_gives_none(self):
+        nxt = state(1005, queued=[job('sessions', 51, 'issue-771')])
+        self.assertEqual(self.notices(None, nxt), [])
+
+    def test_nothing_changed_gives_none(self):
+        s = state(1000, running=[job('sessions', 49, 'issue-758', start=900)], queued=[job('builds', 3, 'x/y')],
+                  history=[job('sessions', 40, 'issue-1', end=500, exit='0')])
+        self.assertEqual(self.notices(s, {**s, 'now': 1005}), [])
+
+    def test_a_job_that_starts_from_the_queue_is_no_new_notice(self):
+        prev = state(1000, queued=[job('sessions', 51, 'issue-771')])
+        nxt = state(1005, running=[job('sessions', 51, 'issue-771', start=1004)])
+        self.assertEqual(self.notices(prev, nxt), [])
+
+    def test_a_job_that_starts_at_once_is_added_as_started(self):
+        nxt = state(1005, running=[job('builds', 7, 'issue-11/suite', start=1004)])
+        got = self.notices(state(1000), nxt)
+        self.assertEqual([(n['kind'], n['text']) for n in got], [('added', 'b7 issue-11/suite started')])
+
+    def test_a_job_queued_and_ended_between_two_states_is_added_and_ended(self):
+        nxt = state(1005, history=[job('builds', 8, 'issue-11/fmt', start=1001, end=1003, exit='0')])
+        got = self.notices(state(1000), nxt)
+        self.assertEqual([(n['kind'], n['text']) for n in got], [('added', 'b8 issue-11/fmt queued'), ('done', 'b8 issue-11/fmt done')])
+
+    def test_an_old_row_that_comes_into_history_is_not_new(self):
+        # History is cut to its newest rows: one that slides in from under the cut ended long ago
+        nxt = state(1005, history=[job('sessions', 3, 'issue-3', start=100, end=200, exit='0')])
+        self.assertEqual(self.notices(state(1000), nxt), [])
+
+    def test_how_a_job_ended(self):
+        def ended(j):
+            prev = state(1000, running=[{**j, 'end': None}])
+            return [(n['kind'], n['text'], n['tone']) for n in self.notices(prev, state(1005, history=[j]))]
+        self.assertEqual(ended(job('builds', 5, 'issue-1/suite', exit='0', fault=None)), [('done', 'b5 issue-1/suite done', 'neutral')])
+        self.assertEqual(ended(job('builds', 5, 'issue-1/suite', exit='137', fault='killed (OOM)')),
+                         [('failed', 'b5 issue-1/suite failed (killed (OOM))', 'red')])
+        self.assertEqual(ended(job('builds', 5, 'issue-1/suite', exit='143', fault='stopped')),
+                         [('done', 'b5 issue-1/suite stopped', 'amber')])
+        self.assertEqual(ended(job('sessions', 48, 'issue-12', exit='1', outcome=None)), [('failed', 'issue-12 failed (exit 1)', 'red')])
+        self.assertEqual(ended(job('sessions', 48, 'issue-12', exit='0', outcome='#12 waits for the owner')),
+                         [('done', 'issue-12 waits for you', 'red')])
+        self.assertEqual(ended(job('sessions', 48, 'issue-12', exit='0', waits='Decide: A or B')),
+                         [('done', 'issue-12 waits for you', 'red')])
+        self.assertEqual(ended(job('sessions', 48, 'issue-12', exit='143', outcome='stopped by the owner')),
+                         [('done', 'issue-12 stopped', 'amber')])
+        self.assertEqual(ended(job('plans', 3, 'plan-20', exit='0', outcome='round 2 green')), [('done', 'plan-20 done', 'neutral')])
+
+    # ---- at most three at once ----
+    def test_more_than_three_in_one_moment_are_one_per_kind(self):
+        prev = state(1000, running=[job('builds', i, f'issue-1/b{i}', start=990) for i in range(1, 5)])
+        nxt = state(1005, history=[job('builds', i, f'issue-1/b{i}', end=1004, exit='0') for i in range(1, 5)])
+        got = self.run_js(f'groupNotices(noticesOf({json.dumps(prev)}, {json.dumps(nxt)}))')
+        self.assertEqual([(n['text'], n['tone'], len(n['items'])) for n in got], [('4 builds done', 'neutral', 4)])
+
+    def test_a_kind_alone_stays_whole_beside_a_summary(self):
+        prev = state(1000, running=[job('builds', i, f'issue-1/b{i}', start=990) for i in range(1, 5)])
+        nxt = state(1005, queued=[job('sessions', 9, 'issue-9')],
+                    history=[job('builds', i, f'issue-1/b{i}', end=1004, exit='0' if i != 2 else '2') for i in range(1, 5)])
+        got = self.run_js(f'groupNotices(noticesOf({json.dumps(prev)}, {json.dumps(nxt)}))')
+        self.assertEqual([(n['text'], n['tone']) for n in got],
+                         [('issue-9 queued', 'neutral'), ('3 builds done', 'neutral'), ('b2 issue-1/b2 failed (exit 2)', 'red')])
+
+    def test_more_than_three_kinds_are_one_summary(self):
+        ns = [{'kind': k, 'queue': q, 'verb': v, 'tone': t, 'text': 'x', 't': 5, 'key': f'{q}/{i}'}
+              for i, (k, q, v, t) in enumerate([('added', 'sessions', 'queued', 'neutral'), ('added', 'builds', 'queued', 'neutral'),
+                                                 ('failed', 'builds', 'failed', 'red'), ('done', 'plans', 'done', 'neutral'),
+                                                 ('done', 'sessions', 'done', 'neutral')])]
+        got = self.run_js(f'groupNotices({json.dumps(ns)})')
+        self.assertEqual([(n['text'], n['tone'], len(n['items'])) for n in got], [('5 jobs: 2 queued, 1 failed, 2 done', 'red', 5)])
+        self.assertEqual(self.run_js(f'groupNotices({json.dumps(ns[:3])}).length'), 3)
+
+    def test_a_reconnect_gives_one_summary(self):
+        ns = [{'kind': 'done', 'queue': 'sessions', 'verb': 'done', 'tone': 'neutral', 'text': 'issue-1 done', 't': 5, 'key': 'sessions/1'},
+              {'kind': 'failed', 'queue': 'builds', 'verb': 'failed', 'tone': 'red', 'text': 'b2 x failed (exit 1)', 't': 5, 'key': 'builds/2'}]
+        got = self.run_js(f'awaySummary({json.dumps(ns)})')
+        self.assertEqual((got['text'], got['tone'], got['kind'], len(got['items'])), ('While away: 1 failed, 1 done', 'red', 'failed', 2))
+        self.assertIsNone(self.run_js('awaySummary([])'))
+        one = self.run_js(f'awaySummary({json.dumps(ns[:1])})')
+        self.assertEqual(one['text'], 'While away: issue-1 done')
+
+    # ---- how long a toast stays ----
+    def test_a_failure_stays_ten_seconds_the_rest_five(self):
+        self.assertEqual(self.run_js('toastMs({ kind: "done" })'), 5000)
+        self.assertEqual(self.run_js('toastMs({ kind: "added" })'), 5000)
+        self.assertEqual(self.run_js('toastMs({ kind: "failed" })'), 10000)
+        self.assertEqual(self.run_js('toastMs({ kind: "mixed", items: [{ kind: "done" }, { kind: "failed" }] })'), 10000)
+
+    # ---- which kinds give a notice: the setting, kept in the browser ----
+    def test_every_kind_is_on_by_default(self):
+        for kept in ('null', '"junk"', '"[1]"', '"{\\"added\\": \\"no\\"}"'):
+            self.assertEqual(self.run_js(f'noticeKindsOf({kept})'), {'added': True, 'failed': True, 'done': True}, kept)
+        self.assertEqual(self.run_js('noticeKindsOf(JSON.stringify({ added: false, done: true }))'),
+                         {'added': False, 'failed': True, 'done': True})
+
+    def test_a_kind_turned_off_gives_no_notice(self):
+        ns = [{'kind': 'added'}, {'kind': 'failed'}, {'kind': 'done'}]
+        self.assertEqual(self.run_js(f'pickNotices({json.dumps(ns)}, {{ added: false, failed: true, done: true }})'),
+                         [{'kind': 'failed'}, {'kind': 'done'}])
+
+    def test_the_setting_has_a_check_for_each_kind(self):
+        html = self.run_js('noticeSettings({ added: true, failed: false, done: true })')
+        boxes = re.findall(r'<input[^>]*data-notice-kind="(\w+)"[^>]*>', html)
+        self.assertEqual(boxes, ['added', 'failed', 'done'])
+        for k, on in (('added', True), ('failed', False), ('done', True)):
+            tag = re.search(r'<input[^>]*data-notice-kind="%s"[^>]*>' % k, html).group(0)
+            self.assertIn('type="checkbox"', tag)
+            self.assertEqual(' checked' in tag, on, k)
+
+    # ---- the bell: the last 20, newest first, kept in the browser ----
+    def test_the_bell_keeps_the_last_twenty_newest_first(self):
+        old = [{'t': i, 'text': f'old {i}', 'tone': 'neutral', 'kind': 'done', 'key': f'sessions/{i}'} for i in range(19, 0, -1)]
+        new = [{'t': 30, 'text': 'a', 'tone': 'neutral', 'kind': 'added', 'key': 'sessions/30', 'queue': 'sessions', 'verb': 'queued'},
+               {'t': 30, 'text': 'b', 'tone': 'red', 'kind': 'failed', 'key': 'builds/31', 'queue': 'builds', 'verb': 'failed'}]
+        got = self.run_js(f'bellAfter({json.dumps(old)}, {json.dumps(new)})')
+        self.assertEqual(len(got), 20)
+        self.assertEqual([g['text'] for g in got[:3]], ['b', 'a', 'old 19'])
+        self.assertEqual(got[0], {'t': 30, 'text': 'b', 'tone': 'red', 'kind': 'failed', 'key': 'builds/31'})   # only what it shows
+
+    def test_the_bell_reads_what_was_kept_with_care(self):
+        for kept in ('null', '"junk"', '"{}"', '"[1, null, {}]"'):
+            self.assertEqual(self.run_js(f'bellOf({kept})'), [], kept)
+        good = {'t': 3, 'text': 'issue-1 done', 'tone': 'neutral', 'kind': 'done', 'key': 'sessions/1'}
+        self.assertEqual(self.run_js(f'bellOf({json.dumps(json.dumps([good, {"t": "x"}]))})'), [good])
+
+    def test_the_bell_counts_what_came_since_it_was_last_opened(self):
+        b = [{'t': 30}, {'t': 20}, {'t': 10}]
+        self.assertEqual(self.run_js(f'unseenOf({json.dumps(b)}, 15)'), 2)
+        self.assertEqual(self.run_js(f'unseenOf({json.dumps(b)}, 0)'), 3)
+        self.assertEqual(self.run_js(f'unseenOf({json.dumps(b)}, 30)'), 0)
+
+
+class Text(unittest.TestCase):
+    """What the page and its script say, read as text."""
+    @classmethod
+    def setUpClass(cls):
+        cls.js, cls.html, cls.css = read('app.js'), read('index.html'), read('app.css')
+
+    def test_the_bell_is_in_the_header_beside_agent_delegation(self):
+        m = re.search(r'<span class="ml-auto[^"]*">(.*?)</span>\n</header>', self.html, re.S)
+        self.assertIsNotNone(m)
+        self.assertIn('id="bell"', m.group(1))
+        self.assertLess(m.group(1).index('id="bell"'), m.group(1).index('id="delegate"'))
+        tag = re.search(r'<button[^>]*id="bell"[^>]*>', self.html).group(0)
+        for c in ('h-11', 'w-11'):
+            self.assertIn(c, re.search(r'class="([^"]*)"', tag).group(1).split())
+        self.assertIn('aria-label="Notices"', tag)
+        self.assertIn('aria-controls="bell-list"', tag)
+        self.assertIn('id="bell-list"', self.html)
+
+    def test_the_toasts_sit_bottom_right_and_along_the_bottom_on_a_phone(self):
+        tag = re.search(r'<div[^>]*id="toasts"[^>]*>', self.html).group(0)
+        cls = re.search(r'class="([^"]*)"', tag).group(1).split()
+        for c in ('fixed', 'right-4', 'bottom-4', 'phone:inset-x-2'):
+            self.assertIn(c, cls)
+        self.assertIn('aria-live="polite"', tag)
+        self.assertIn('phone\\:inset-x-2', self.css)
+
+    def test_kept_in_the_browser_and_not_the_systems_notifications(self):
+        for text in ("const BELL_KEY = 'wbq-web.notices';", "const NOTICE_KINDS_KEY = 'wbq-web.notice-kinds';",
+                     'localStorage.setItem(BELL_KEY', 'localStorage.getItem(BELL_KEY)',
+                     'localStorage.setItem(NOTICE_KINDS_KEY', 'localStorage.getItem(NOTICE_KINDS_KEY)'):
+            self.assertIn(text, self.js)
+        self.assertNotIn('Notification', self.js)
+
+    def test_a_toast_stops_its_timer_under_the_pointer_and_closes_on_its_cross(self):
+        t = function(self.js, 'showToast')
+        for text in ("'pointerenter'", "'pointerleave'", 'clearTimeout(', 'data-toast-close', 'data-toast-open', 'toastMs('):
+            self.assertIn(text, t)
+        self.assertIn('anim-in', t)   # its entry is the page's CSS animation, which reduced motion turns off
+
+    def test_the_stream_tells_each_change_and_a_reconnect(self):
+        c = function(self.js, 'connect')
+        self.assertIn('notify(', c)
+        self.assertRegex(c, r'onerror = \(\) => \{[^}]*away = true')
+        n = function(self.js, 'notify')
+        for text in ('noticesOf(', 'pickNotices(', 'awaySummary(', 'groupNotices(', 'bellAfter('):
+            self.assertIn(text, n)
+
+    def test_the_settings_page_has_the_kinds(self):
+        self.assertIn('noticeSettings(', function(self.js, 'renderSettings'))
+
+
+if __name__ == '__main__':
+    unittest.main()

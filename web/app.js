@@ -1349,7 +1349,8 @@ const SETTING_LABEL = (k) => WARN_LABEL[k] || k.replace(/_gb$/, ' (GiB)').replac
 function renderSettings() {
   if (view !== 'settings') return;
   const d = settingsData;
-  if (!d) { $('view-settings').innerHTML = `<p class="text-slate-500">${esc(settingsNote || 'Loading…')}</p>`; return; }
+  const notices = `<div class="mb-4 max-w-2xl">${noticeSettings(noticeKinds)}</div>`;
+  if (!d) { $('view-settings').innerHTML = notices + `<p class="text-slate-500">${esc(settingsNote || 'Loading…')}</p>`; return; }
   const ro = !d.writable, dis = ro ? 'disabled' : '';
   const field = (k) => `<label class="flex items-center justify-between gap-3 py-1"><span class="text-slate-400">${esc(SETTING_LABEL(k))}</span>
     <span class="flex items-center gap-2">${k.endsWith('_slots') ? `<span class="text-[11px] text-slate-500">fits ${d.fits[k.replace('_slots', '')]}</span>` : ''}
@@ -1358,7 +1359,7 @@ function renderSettings() {
   const tokenRow = ro ? `<p class="rounded border border-slate-800 bg-slate-900 px-3 py-2 text-slate-400">Read-only: there is no <code class="text-xs">WBQ_WEB_TOKEN</code> in <code class="text-xs">~/.config/wbq/web.env</code>. Set one there to change the settings from this page.</p>`
     : storedToken() ? `<p class="text-[11px] text-slate-500">The token is kept in this browser. <button type="button" id="token-forget" class="text-sky-400 hover:underline">Forget it</button></p>`
       : `<label class="flex items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="WBQ_WEB_TOKEN of web.env" class="w-64 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
-  $('view-settings').innerHTML = `<div class="max-w-2xl space-y-4">
+  $('view-settings').innerHTML = notices + `<div class="max-w-2xl space-y-4">
     <div class="flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Settings of the resources</h2>
       <a href="#resources" data-view="resources" class="text-xs text-sky-400 hover:underline">Resources</a></div>
     <p class="text-[11px] text-slate-500">In <code>${esc(d.path)}</code>. This host: ${fmtNum(d.host.memory_gb)} GiB, ${d.host.cores} cores. The watcher sets the slots with tsp -S on its next pass (every 2 minutes); a running job is never stopped.</p>
@@ -1932,6 +1933,7 @@ function fromHash() {
 window.addEventListener('hashchange', fromHash);
 document.addEventListener('click', (e) => {
   if (!e.target.closest('#cards-menu')) $('cards-menu').open = false;
+  if (bellOpen && !e.target.closest('#bell-list, #bell')) setBell(false);
   if (e.target.closest('#menu')) { togglePanel(); return; }
   if (chartsOpen && !e.target.closest('#charts')) {   // a tap outside the charts shuts them; a tap on the dim page does no more
     setCharts(chartsAfter(chartsOpen, 'outside'));
@@ -1948,6 +1950,9 @@ document.addEventListener('click', (e) => {
   const da = e.target.closest('[data-delegate-act]');
   if (da) { delegateAct(da.dataset.delegateAct); return; }
   if (e.target.closest('#delegate')) { if (delegateOpen) closePane(); else openPane('delegate'); return; }
+  if (e.target.closest('#bell')) { setBell(!bellOpen); return; }
+  const no = e.target.closest('[data-notice-open]');
+  if (no) { setBell(false); if (no.dataset.noticeOpen) openPane('job/' + no.dataset.noticeOpen); return; }
   if (e.target.closest('[data-row-grip],[data-card-handle]')) return;   // a grip moves; it opens nothing
   const eb = e.target.closest('[data-earlier]');
   if (eb) { const k = eb.dataset.earlier; if (earlierOpen.has(k)) earlierOpen.delete(k); else earlierOpen.add(k); renderTables(); return; }
@@ -2052,6 +2057,7 @@ function escapeCloses(s) {
   if (s.drag) return 'drag';
   if (s.dialog) return 'dialog';
   if (s.menu) return 'menu';
+  if (s.bell) return 'bell';
   if (s.charts) return 'charts';
   if (s.pane && !s.typing) return 'pane';
   return null;
@@ -2059,10 +2065,11 @@ function escapeCloses(s) {
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   const shut = escapeCloses({ drag: !!drag && !drag.settling, dialog: $('stop-dialog').open, menu: $('cards-menu').open,
-    charts: chartsOpen && narrow(), pane: !!paneKey(), typing: !!e.target.closest('input') });
+    charts: chartsOpen && narrow(), pane: !!paneKey(), typing: !!e.target.closest('input'), bell: bellOpen });
   if (shut === 'drag') { press = null; endDrag(false); }   // the drag is cancelled: it goes back
   else if (shut === 'dialog') stopping = null;   // the dialog closes itself
   else if (shut === 'menu') $('cards-menu').open = false;
+  else if (shut === 'bell') setBell(false);
   else if (shut === 'charts') setCharts(chartsAfter(chartsOpen, 'escape'));
   else if (shut === 'pane') closePane();
 });
@@ -2074,13 +2081,211 @@ async function loadRange() {
   if (state) { renderCharts(); renderResources(); if (resourceKey) renderResourcePane(); }
 }
 
+// ---- notices (#112): a job added, failed or done while the page is open gives a short notice in the page's corner
+// that closes by itself; the bell in the header lists the last 20. Worked out in the page from one state of the stream
+// and the next; nothing is kept on the server, and the browser's own notifications stay ntfy's (#90). ----
+const NOTICE_KINDS = ['added', 'failed', 'done'];
+const BELL_MAX = 20;
+const TOAST_MAX = 3;
+const QUEUE_PLURAL = { builds: 'builds', sessions: 'sessions', plans: 'planner rounds' };
+const VERB_PLURAL = { 'waits for you': 'wait for you' };
+const KIND_WORD = { added: 'queued', failed: 'failed', done: 'done' };
+const BELL_KEY = 'wbq-web.notices';
+const NOTICE_KINDS_KEY = 'wbq-web.notice-kinds';
+// A job as a notice names it: a build by its id and label (b116 issue-757/757-el9), a session or planner round by its label.
+function noticeName(j) {
+  return j.queue === 'builds' ? `b${j.id} ${j.label}` : j.label;
+}
+// How a finished job ended: its kind (failed or done), its colour (#108: red stops work until someone acts, amber does
+// not, neutral the rest), and its word. A build fails on a fault of the machine or an exit other than 0; a session or
+// planner round on an exit other than 0. One that waits for the owner is done, in red, as Waits for you; one the owner
+// stopped is done, in amber.
+function endingOf(j) {
+  const exit = j.exit != null && j.exit !== '0' ? j.exit : null;
+  if (j.queue === 'builds') {
+    if (j.fault === 'stopped') return { kind: 'done', tone: 'amber', verb: 'stopped', word: 'stopped' };
+    if (j.fault) return { kind: 'failed', tone: 'red', verb: 'failed', word: `failed (${j.fault})` };
+    if (exit) return { kind: 'failed', tone: 'red', verb: 'failed', word: `failed (exit ${exit})` };
+    return { kind: 'done', tone: 'neutral', verb: 'done', word: 'done' };
+  }
+  if (/stopped by the owner/.test(j.outcome || '')) return { kind: 'done', tone: 'amber', verb: 'stopped', word: 'stopped' };
+  if (exit) return { kind: 'failed', tone: 'red', verb: 'failed', word: `failed (exit ${exit})` };
+  if (j.waits != null || /waits for the owner/.test(j.outcome || '')) return { kind: 'done', tone: 'red', verb: 'waits for you', word: 'waits for you' };
+  return { kind: 'done', tone: 'neutral', verb: 'done', word: 'done' };
+}
+// What changed from one state to the next, as notices: a job new to the page is added (queued, or started where it
+// ran at once); a job new to History has ended. None on the first state. A row that comes into History from under its
+// cut ended long ago, and is not new: a job not seen before is new there only where it ended since the last state.
+function noticesOf(prev, next) {
+  if (!prev || !next) return [];
+  const key = (j) => `${j.queue}/${j.id}`, was = new Map(), out = [];
+  for (const g of ['running', 'queued', 'history']) for (const j of prev[g] || []) was.set(key(j), g);
+  const note = (j, kind, tone, verb, word) => ({ kind, tone, verb, queue: j.queue, key: key(j), text: `${noticeName(j)} ${word}`, t: next.now });
+  for (const g of ['queued', 'running', 'history']) {
+    for (const j of next[g] || []) {
+      const before = was.get(key(j));
+      if (g !== 'history') {
+        if (before === undefined) out.push(note(j, 'added', 'neutral', 'queued', g === 'running' ? 'started' : 'queued'));
+        continue;
+      }
+      if (before === 'history') continue;
+      if (before === undefined) {
+        if (!(j.end != null && prev.now != null && j.end >= prev.now - 60)) continue;
+        out.push(note(j, 'added', 'neutral', 'queued', 'queued'));
+      }
+      const e = endingOf(j);
+      out.push(note(j, e.kind, e.tone, e.verb, e.word));
+    }
+  }
+  return out;
+}
+// Many notices as one: "4 builds done" where they are of one queue and word, else "6 jobs: 2 queued, 1 failed, 3
+// done". Its colour is the worst of them; it keeps them, for the bell and its time.
+function summaryOf(items, counts) {
+  const tone = items.some((n) => n.tone === 'red') ? 'red' : items.some((n) => n.tone === 'amber') ? 'amber' : 'neutral';
+  const kinds = NOTICE_KINDS.filter((k) => items.some((n) => n.kind === k));
+  const one = items.every((n) => n.queue === items[0].queue && n.verb === items[0].verb);
+  const tally = kinds.map((k) => `${items.filter((n) => n.kind === k).length} ${KIND_WORD[k]}`).join(', ');
+  const text = counts ? tally : one ? `${items.length} ${QUEUE_PLURAL[items[0].queue] || 'jobs'} ${VERB_PLURAL[items[0].verb] || items[0].verb}`
+    : `${items.length} jobs: ${tally}`;
+  return { kind: kinds.length === 1 ? kinds[0] : kinds.includes('failed') ? 'failed' : 'mixed', tone, text, items, t: items[0].t, key: null };
+}
+// At most three at once: more in one moment become one per queue and word, and where that is still more than three,
+// one for them all.
+function groupNotices(list, max = TOAST_MAX) {
+  if (list.length <= max) return list;
+  const by = new Map();
+  for (const n of list) { const k = `${n.queue}/${n.verb}`; if (!by.has(k)) by.set(k, []); by.get(k).push(n); }
+  const out = [...by.values()].map((g) => g.length === 1 ? g[0] : summaryOf(g));
+  return out.length > max ? [summaryOf(list)] : out;
+}
+// What came while the stream was away, as one notice: "While away: 1 failed, 3 done"; none where nothing came.
+function awaySummary(list) {
+  if (!list.length) return null;
+  const s = summaryOf(list, true);
+  return { ...s, text: 'While away: ' + (list.length === 1 ? list[0].text : s.text) };
+}
+// Which kinds give a notice, as the browser keeps them: each on unless it is kept off.
+function noticeKindsOf(kept) {
+  let v = null;
+  try { v = JSON.parse(kept); } catch (e) { v = null; }
+  const ok = v && typeof v === 'object' && !Array.isArray(v);
+  return Object.fromEntries(NOTICE_KINDS.map((k) => [k, !(ok && v[k] === false)]));
+}
+function pickNotices(list, kinds) {
+  return list.filter((n) => kinds[n.kind] !== false);
+}
+// The bell's list as the browser keeps it, newest first; what is not a notice is dropped.
+function bellOf(kept) {
+  let v = null;
+  try { v = JSON.parse(kept); } catch (e) { v = null; }
+  return Array.isArray(v) ? v.filter((n) => n && typeof n === 'object' && typeof n.t === 'number' && typeof n.text === 'string').slice(0, BELL_MAX) : [];
+}
+// The bell's list once new notices came: each of them on its own, newest first, the last 20.
+function bellAfter(old, list) {
+  const fresh = list.slice().reverse().map((n) => ({ t: n.t, text: n.text, tone: n.tone, kind: n.kind, key: n.key }));
+  return fresh.concat(old).slice(0, BELL_MAX);
+}
+// How many came since the bell was last opened.
+function unseenOf(bell, seen) {
+  return bell.filter((n) => n.t > seen).length;
+}
+// A toast stays 5 seconds, a failure (or a summary that holds one) 10.
+function toastMs(n) {
+  return n.kind === 'failed' || (n.items || []).some((x) => x.kind === 'failed') ? 10000 : 5000;
+}
+// The Settings page's choice of kinds, kept in this browser.
+function noticeSettings(kinds) {
+  const label = { added: 'A job added (queued or started)', failed: 'A job failed', done: 'A job done' };
+  return `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">Notices</div>
+    <div class="mb-1 text-[11px] text-slate-500">Which changes give a notice in the corner of this page while it is open. Kept in this browser; the bell lists the last ${BELL_MAX}.</div>
+    ${NOTICE_KINDS.map((k) => `<label class="flex min-h-8 items-center gap-2 py-1 phone:min-h-11"><input type="checkbox" data-notice-kind="${k}"${kinds[k] ? ' checked' : ''} class="h-4 w-4 accent-sky-600"><span class="text-slate-400">${esc(label[k])}</span></label>`).join('')}</div>`;
+}
+const TOAST_TONE = { red: 'border-rose-800 bg-rose-950 text-rose-100', amber: 'border-amber-800 bg-amber-950 text-amber-100',
+  neutral: 'border-slate-700 bg-slate-900 text-slate-200' };
+let noticeKinds = noticeKindsOf((() => { try { return localStorage.getItem(NOTICE_KINDS_KEY); } catch (e) { return null; } })());
+let bell = bellOf((() => { try { return localStorage.getItem(BELL_KEY); } catch (e) { return null; } })());
+let bellSeen = (() => { try { return +localStorage.getItem(BELL_KEY + '.seen') || 0; } catch (e) { return 0; } })();
+let bellOpen = false;
+let away = false;   // the stream was lost: what came meanwhile is one notice
+function setNoticeKind(k, on) {
+  noticeKinds = { ...noticeKinds, [k]: on };
+  try { localStorage.setItem(NOTICE_KINDS_KEY, JSON.stringify(noticeKinds)); } catch (e) { /* kept for this page only */ }
+}
+// A toast: its words (a click opens its row's pane, or the bell for many), its ×, and its timer, which stops while the
+// pointer is over it. Three at most on the page: a fourth takes the place of the oldest.
+function showToast(n) {
+  const box = $('toasts'), el = document.createElement('div');
+  el.className = `anim-in pointer-events-auto flex items-center gap-2 rounded-lg border px-3 py-2 text-xs shadow-lg shadow-black/40 ${TOAST_TONE[n.tone] || TOAST_TONE.neutral}`;
+  el.setAttribute('role', n.tone === 'red' ? 'alert' : 'status');
+  el.innerHTML = `<button type="button" data-toast-open class="min-w-0 flex-1 break-words py-0.5 text-left hover:underline">${esc(n.text)}</button>` +
+    '<button type="button" data-toast-close aria-label="Close" title="Close" class="-my-1 -mr-1.5 flex h-7 w-7 shrink-0 items-center justify-center rounded opacity-70 hover:bg-black/30 hover:opacity-100 phone:h-11 phone:w-11">×</button>';
+  let left = toastMs(n), from = Date.now(), timer = 0;
+  const close = () => { clearTimeout(timer); el.remove(); };
+  const run = () => { from = Date.now(); timer = setTimeout(close, left); };
+  el.addEventListener('pointerenter', () => { clearTimeout(timer); left = Math.max(1000, left - (Date.now() - from)); });
+  el.addEventListener('pointerleave', run);
+  el.querySelector('[data-toast-close]').addEventListener('click', (e) => { e.stopPropagation(); close(); });
+  el.querySelector('[data-toast-open]').addEventListener('click', (e) => {
+    e.stopPropagation(); close();
+    if (n.key) openPane('job/' + n.key); else setBell(true);
+  });
+  box.append(el);
+  while (box.children.length > TOAST_MAX) box.firstElementChild.remove();
+  run();
+}
+// The bell: its badge counts what came since it was last opened; its list, newest first, opens each row's pane.
+function renderBell() {
+  const b = $('bell'), n = unseenOf(bell, bellSeen);
+  const badge = n > 0 ? `<span data-badge class="absolute top-[5px] left-[23px] h-3.5 min-w-3.5 rounded-full bg-slate-500 px-[3px] text-center text-[9px] font-semibold leading-3.5 text-white">${n > 9 ? '9+' : n}</span>` : '';
+  morph(b, BELL_SIGN + badge);
+  const label = n ? `Notices: ${n} new` : 'Notices';
+  if (b.title !== label) { b.title = label; b.setAttribute('aria-label', label); }
+  b.setAttribute('aria-expanded', String(bellOpen));
+  const list = $('bell-list');
+  list.hidden = !bellOpen;
+  if (!bellOpen) return;
+  const dot = { red: 'bg-rose-500', amber: 'bg-amber-400', neutral: 'bg-slate-500' };
+  morph(list, `<div class="mb-1 flex items-baseline justify-between px-1"><span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Notices</span><span class="text-[11px] text-slate-500">the last ${BELL_MAX}, kept in this browser</span></div>` +
+    (bell.length ? `<ul class="max-h-[60vh] overflow-y-auto">${bell.map((x) => `<li><button type="button" data-notice-open="${esc(x.key || '')}" class="flex w-full items-baseline gap-2 rounded px-1 py-1 text-left hover:bg-slate-800 phone:min-h-11 phone:items-center"><span class="inline-block h-2 w-2 shrink-0 rounded-full ${dot[x.tone] || dot.neutral}" aria-hidden="true"></span><span class="min-w-0 flex-1 break-words ${x.tone === 'red' ? 'text-rose-200' : x.tone === 'amber' ? 'text-amber-200' : 'text-slate-200'}">${esc(x.text)}</span><span class="shrink-0 tabular-nums text-[11px] text-slate-500">${esc(at(x.t))}</span></button></li>`).join('')}</ul>`
+      : '<p class="px-1 py-2 text-slate-500">None yet. A job queued, failed or done while the page is open is listed here.</p>'));
+}
+const BELL_SIGN = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M4 11.5V7.2a4 4 0 0 1 8 0v4.3l1.2 1.3H2.8z"/><path d="M6.6 14.2a1.5 1.5 0 0 0 2.8 0" stroke-linecap="round"/></svg>';
+function setBell(open) {
+  bellOpen = open;
+  if (open && bell.length) {
+    bellSeen = bell[0].t;
+    try { localStorage.setItem(BELL_KEY + '.seen', String(bellSeen)); } catch (e) { /* kept for this page only */ }
+  }
+  renderBell();
+}
+// One state of the stream after another: the changes the kinds chosen give, to the bell and as toasts; after the stream
+// was away, one toast for all that came meanwhile.
+function notify(prev, next) {
+  const list = pickNotices(noticesOf(prev, next), noticeKinds);
+  const back = away;
+  away = false;
+  if (!list.length) return;
+  bell = bellAfter(bell, list);
+  try { localStorage.setItem(BELL_KEY, JSON.stringify(bell)); } catch (e) { /* kept for this page only */ }
+  renderBell();
+  for (const n of back ? [awaySummary(list)] : groupNotices(list)) showToast(n);
+}
+document.addEventListener('change', (e) => {
+  const k = e.target.closest('[data-notice-kind]');
+  if (k) setNoticeKind(k.dataset.noticeKind, k.checked);
+});
+renderBell();
+
 // ---- live: the stream reconnects by itself, and is opened again if it closes ----
 function connect() {
   const es = new EventSource('/events');
   const dot = $('dot');
   es.onopen = () => { dot.style.background = '#34d399'; dot.title = 'live'; };
   es.onmessage = (ev) => {
-    state = JSON.parse(ev.data);
+    const next = JSON.parse(ev.data);
+    notify(state, next);
+    state = next;
     skew = state.now - Date.now() / 1000;
     $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour12: false });
     renderTables();
@@ -2092,6 +2297,7 @@ function connect() {
     renderDelegate();
   };
   es.onerror = () => {
+    away = true;
     dot.style.background = '#f97316'; dot.title = 'reconnecting';
     if (es.readyState === EventSource.CLOSED) { es.close(); setTimeout(connect, 3000); }
   };

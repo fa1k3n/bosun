@@ -693,14 +693,16 @@ function outsideBox(o) {
   return `<div data-key="outside/${o.id}" title="${esc(outsideTitle(full))}" class="anim-in flex h-9 min-w-0 items-center gap-1.5 overflow-hidden rounded border border-dashed px-2 text-xs text-slate-300${o.state === 'suspended' ? ' opacity-60' : ''}" style="border-color:${OUTSIDE};background:${OUTSIDE}1a"><span class="inline-flex">${icons(o)}</span><span class="min-w-0 truncate">outside${o.state === 'suspended' ? ', suspended' : ''} · ${esc(o.label)}</span></div>`;
 }
 // The table under Running: each session outside, its command, since when, memory, terminal and state, and its warnings.
+// An outside wb start of a role Bosun has seen run three times or more has the bar of its median and an ETA, as a
+// session (#109); the server sends median, eta and over for it alone.
 function outsideTable(list) {
-  const head = ['Kind', 'Command', 'Needs', 'Time', 'Memory', 'Terminal', 'State'], n = narrowOf(head);
+  const head = ['Kind', 'Command', 'Needs', 'Time', 'Of its median', 'ETA', 'Memory', 'Terminal', 'State'], n = narrowOf(head);
   const rows = list.filter((o) => !filter.q || filter.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => `${o.cmd} ${o.terminal} pid ${o.pid} outside`.toLowerCase().includes(w)))
     .map((o) => `<tr data-key="outside/${o.pid}" class="anim-in max-md:h-11">${[
       `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${OUTSIDE};color:${OUTSIDE}">outside</span>`,
       `<span class="text-slate-100">${esc(o.cmd)}</span> <span class="text-xs text-slate-500">pid ${o.pid}</span>`,
       icons({ icons: o.kind === 'ollama' ? ['ollama'] : ['claude'] }),
-      `<span title="since ${esc(at(o.start))}">${since(o.start)}</span>`,
+      `<span title="since ${esc(at(o.start))}">${since(o.start)}</span>`, progress(o), etaCell(o),
       `<span class="tabular-nums">${memText(o.rss)}</span>`, esc(o.terminal),
       (o.state === 'suspended' ? pill(outsideState(o), 'bg-amber-950 text-amber-300') : pill('running', 'bg-slate-800 text-slate-300')) +
         (o.warnings && o.warnings.length ? badge({ level: 'warn', text: o.warnings.join('\n') }) : '')].map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`);
@@ -785,6 +787,10 @@ function outcomePill(j) {
 const prLink = (pr) => pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${pr.number}</a> <span class="text-[11px] text-slate-500">${esc(pr.state.toLowerCase())}</span>` : '';
 
 const barStyle = (f) => `width:${Math.min(100, Math.max(0, f) * 100).toFixed(1)}%;background-color:${f > 1 ? '#f97316' : '#38bdf8'}`;
+// A running job's ETA: when it ends at its median, or that it is past it.
+function etaCell(j) {
+  return j.eta ? (j.over ? '<span class="text-orange-400">over its median</span>' : '~' + at(j.eta)) : '';
+}
 function progress(j) {
   if (!j.median) return '';
   const f = (now() - j.start) / j.median;
@@ -818,9 +824,11 @@ function rowsByKey(s) {
 // (sessions, planner rounds, lone builds), and a session's builds come with it whatever their kind (#69). Of those, a
 // row shows where it matches the words, outcome and time, and a session also where one of its builds does, above the
 // builds that match. Such a session is open, whatever its fold, so that the build that matched is seen. Gives the
-// rows, how many match, and how many there are.
+// rows, how many match, and how many there are; and in runs the same of what runs alone (a session, planner round or
+// build whose state is running or stalled), which the heading of Running counts, not the finished builds folded under
+// a session (#109).
 function arrange(group, byKey) {
-  const out = [];
+  const out = [], runs = { hits: 0, all: 0 }, runsOf = (xs) => xs.filter((x) => x.where === 'running').length;
   let hits = 0, all = 0;
   for (const e of (state.nest || {})[group] || []) {
     const top = byKey.get(e.key);
@@ -828,9 +836,11 @@ function arrange(group, byKey) {
     const keep = (x) => matches(x.j, group === 'history');
     const kids = e.builds.map((k) => byKey.get(k)).filter(Boolean);
     all += 1 + kids.length;
+    runs.all += runsOf([top, ...kids]);
     if (!picks(top.j)) continue;
     const ks = kids.filter(keep), self = keep(top);
     hits += (self ? 1 : 0) + ks.length;
+    runs.hits += runsOf(self ? [top, ...ks] : ks);
     if (!self && !ks.length) continue;
     const forced = !self, open = forced || (e.key in nestChoice ? nestChoice[e.key] : e.open);
     out.push({ ...top, key: e.key, kids: kids.length, open, forced });
@@ -841,7 +851,7 @@ function arrange(group, byKey) {
       out.push(c.fold ? { ...c, key: `fold/${e.key}`, parent: e.key } : { ...c, key: `${c.j.queue}/${c.j.id}`, parent: e.key });
     }
   }
-  return { rows: out, hits, all };
+  return { rows: out, hits, all, runs };
 }
 // A session's many short builds read as something restarting (#59's last comment). Under a running session, its
 // finished builds but the newest fold into one line, "6 earlier builds, all ok" or "6 earlier builds, 2 failed", below
@@ -882,8 +892,7 @@ function runningCells(x) {
   const j = x.j, head = [kindTag(j.queue), activity(x), icons(j)];
   if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', outcomePill(j)]);
   if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
-  return head.concat([since(j.start), progress(j),
-    j.eta ? (j.over ? '<span class="text-orange-400">over its median</span>' : '~' + at(j.eta)) : '',
+  return head.concat([since(j.start), progress(j), etaCell(j),
     (j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
 }
 // What a running session or planner round waits on, where it has waited on one command longer than a few minutes
@@ -968,7 +977,7 @@ function drawTables() {
     his.rows.map((x) => tr(x.key, historyCells(x), x.parent, hn)), empty('Nothing finished.', his.all), hn));
   $('history-note').textContent = historyNote(s.history_from);
 
-  for (const [id, n, of] of [['running', run.hits, run.all], ['queued', que.hits + hel.length, que.all + s.held.length],
+  for (const [id, n, of] of [['running', run.runs.hits, run.runs.all], ['queued', que.hits + hel.length, que.all + s.held.length],
     ['history', his.hits, his.all]]) {
     setText($('count-' + id), n === of ? (n ? `(${n})` : '') : `(${n} of ${of})`);
   }

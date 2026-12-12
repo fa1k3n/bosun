@@ -8,6 +8,9 @@ with under 3 sessions takes the median of all, and with no history at all 2 hour
 median; a queued one takes the slot that is free first; a blocked piece assigned to the bot follows its blockers, the
 earliest ready first, and a piece whose blockers have no ETA has none.
 
+An outside `wb start <role>` (#109) takes the median of that role's earlier runs the watcher saw, from its "ended" lines
+of the log (outside.py), and has no ETA under 3 of them.
+
 Run as a program, it reads wbq's lines on standard input, one fact a line:
   N <now> <slots>                     the time (epoch) and the sessions queue's slots
   L <issue> <state> <bot> <labels...> a line of the watcher's issues file
@@ -73,6 +76,26 @@ def history(log):
             if d >= SHORT:
                 hist.append({'name': name, 'start': ln['t'] - d, 'end': ln['t'], 'len': d, 'why': m.group(3)})
     return hist
+
+
+OUTSIDE_RE = re.compile(r'^outside: .* \(pid \d+ from \d+\): ended; (\S+) ran (\d+)s$')
+
+
+def outside_runs(log):
+    """The lengths of the outside wb starts the watcher saw (#109), by role, from its first sight to its end, as its
+    log says them (outside.py); one under 5 minutes did no work and is left out, as a session's."""
+    by = {}
+    for ln in log:
+        m = OUTSIDE_RE.match(ln['text'])
+        if m and int(m.group(2)) >= SHORT:
+            by.setdefault(m.group(1), []).append(int(m.group(2)))
+    return by
+
+
+def role_median(by, role):
+    """The median of a role's runs; None under 3, as for a label with too few sessions (no bar, no ETA)."""
+    xs = by.get(role) or []
+    return median(xs) if len(xs) >= FEW else None
 
 
 def size_of(issues, name, sizes):

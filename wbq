@@ -522,6 +522,10 @@ watch() {
     while read -r id; do [ "$dry" = 1 ] || q "$sock" -r "$id"; done
   done
   [ "$dry" = 1 ] || prune_logs
+  # An outside wb start <role> (#109): a line when it is first seen and one when it is no longer, with how long it ran,
+  # for the ETA of the next one of its role; web/outside.py has the rule, and this log is all that is kept of it.
+  if [ "$dry" = 1 ]; then python3 "$WEB/outside.py" pass -n; else python3 "$WEB/outside.py" pass; fi |
+    while IFS= read -r line; do log "$line"; done
   # Agent delegation (#113): where it is on and a check is due, the check, and each change typed into its window.
   if [ "$dry" = 1 ]; then python3 "$WEB/delegate.py" pass -n; else python3 "$WEB/delegate.py" pass; fi | tell_delegate
   # The issues' labels and assignees, for the ETA of wbq, which asks no network itself.

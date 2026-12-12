@@ -63,7 +63,7 @@ watcher does not queue it again, and the bot comments `[dequeued] … stopped by
 takes its work back; until then, end it by hand with `wbq attach plan-<n>`, then `/exit`. Every stop is a line in the
 watcher's log: the job, where it came from (the command line, or the page and its address), and the time.
 
-The ETA of a session is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`WBQ_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log; a label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers, on a line `held`. The labels are those the watcher last read, so `wbq` asks no network. Builds and planner rounds have no ETA. The time a person takes to answer or merge is not in it; `wbq -v` gives the medians.
+The ETA of a session is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`WBQ_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log; a label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers, on a line `held`. The labels are those the watcher last read, so `wbq` asks no network. Builds and planner rounds have no ETA. An outside `wb start <role>` on the page takes the median of that role's earlier runs the watcher saw, and has none under 3 of them (#109; see Resources). The time a person takes to answer or merge is not in it; `wbq -v` gives the medians.
 The rule is kept in one place, `web/eta.py`, which `wbq` runs and the dashboard imports.
 
 ## Resources
@@ -112,6 +112,12 @@ memory counts in it. Each is shown under Running, as **outside the queue**: its 
 resident memory of its tree), its terminal (its tmux `session:window`, "an ssh terminal", or the terminal), and its
 state, running or **suspended** (state `T`, as after Ctrl-Z), with since when where the dashboard saw it stop. There is
 no Stop for them: they are not Bosun's to stop. `wbq` lists them too, under "outside the queues".
+
+An outside `wb start <role> …` has the bar "of its median" and an ETA, as a session has (#109), from the median length
+of that role's earlier runs as Bosun has seen them. The watcher's pass logs a line when it first sees one, `outside: wb
+start planner <plan> (pid <pid> from <start>): seen`, and one when it no longer sees it, `…: ended; planner ran
+<seconds>s`, the time from its first sight; a run under 5 minutes did no work and is left out. With fewer than three
+runs of a role there is no bar and no ETA. Other outside commands (a `claude`, an Ollama runner) have none.
 
 They are counted. Each session outside takes a slot of the sessions queue, shown taken ("outside") in the resource
 boxes, and its need (`sessions_memory_gb`, `sessions_cores`) is taken from the host before the slots are fitted: a
@@ -318,7 +324,8 @@ tagged with its kind: **Running** (time against the median of its label, orange 
 **waits for you**, with the report's first lines on hover). The history holds the newest `WBQ_KEEP` (50) finished jobs of each queue,
 as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
 and no build); the page says how far back each goes, and shows the newest 300. Every group is folded but Running by
-default, its heading alone with its count; a click on a heading (or Enter or Space on it) folds or unfolds it, and the
+default, its heading alone with its count (Running's counts what runs: sessions, planner rounds and builds whose state
+is running, not the finished builds folded under a session, #109); a click on a heading (or Enter or Space on it) folds or unfolds it, and the
 page keeps each group's choice in the browser, so a reload keeps it (#105). While a word, an outcome or a time picks
 rows, a group that holds a match is shown open.
 
@@ -329,7 +336,10 @@ starts `[session] waits for the owner` (or the watcher's log says it ended on on
 session of its label or issue started or waits in the queue (#85), its issue's pull request was merged after it began, or its issue was closed.
 A session whose label names no issue (`bosun-89`, `vsc-101`) leaves where the pull request its report names is merged
 or closed (its first link to a pull request, else its first `<owner>/<repo>#<n>`, else its first `PR #<n>` in
-`WBQ_REPO`), and 7 days after it ended in any case; History then marks it "left after 7 days" (#99). The watcher's pass
+`WBQ_REPO`), and 7 days after it ended in any case; History then marks it "left after 7 days" (#99). A label that
+ends with a number its report names as `#<n>` (`look-727`, `fix2-727` and "decision asked on #727") leaves too where
+that pull request of `WBQ_REPO` was merged or closed after the session began, or that issue is closed, as the watcher's
+`prs.tsv` and `issues` say (#109). The watcher's pass
 asks GitHub the state of those pull requests, for those rows alone, and keeps it in `report-prs.tsv`. So
 nothing is clicked away, and nothing is kept, as it is worked out each time from the watcher's log, the reports, and
 what the watcher keeps of GitHub. Each row has the decision in one line (the report's line that begins with it, else its

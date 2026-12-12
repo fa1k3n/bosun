@@ -11,6 +11,11 @@ merged or closed. Its report names it with its first link https://github.com/<ow
 which asks GitHub the state of those pull requests, for the rows of Waits for you with no issue only, and keeps it in
 $W/report-prs.tsv, a line each: repository, number, state, mergedAt, closedAt. One known merged or closed is not asked
 again. The page reads that file, and asks no network.
+
+A label that names no issue but ends with a number (look-727, fix2-727, main-727) is read as an issue or pull request of
+the watched repository where its report names that number as #<n> (#727), not another repository's (#109): the row
+leaves when that pull request is merged or closed after the session began, or that issue is closed, as an issue-<n> row
+does. The page reads their states from the watcher's issues file and its list of pull requests, and asks no network.
 """
 import json
 import os
@@ -44,6 +49,15 @@ def report_pr(text, repo):
             return m.group(1), int(m.group(2))
     m = PR_N.search(text or '')
     return (repo, int(m.group(1))) if m else None
+
+
+def label_number(label, text):
+    """The number at the end of a label (look-727: 727) where its report names it as #<n> of the watched repository;
+    None where the label ends with no number or the report does not name it so."""
+    m = re.search(r'-(\d+)$', label or '')
+    if not m or not re.search(r'(?<![\w/.#-])#%s\b' % m.group(1), text or ''):
+        return None
+    return int(m.group(1))
 
 
 def iso_epoch(s):

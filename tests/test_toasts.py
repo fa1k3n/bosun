@@ -215,10 +215,10 @@ class Text(unittest.TestCase):
     def test_the_toasts_sit_bottom_right_and_along_the_bottom_on_a_phone(self):
         tag = re.search(r'<div[^>]*id="toasts"[^>]*>', self.html).group(0)
         cls = re.search(r'class="([^"]*)"', tag).group(1).split()
-        for c in ('fixed', 'right-4', 'bottom-4', 'max-md:inset-x-2'):
+        for c in ('fixed', 'right-4', 'bottom-4', 'phone:inset-x-2'):
             self.assertIn(c, cls)
         self.assertIn('aria-live="polite"', tag)
-        self.assertIn('max-md\\:inset-x-2', self.css)
+        self.assertIn('phone\\:inset-x-2', self.css)
 
     def test_kept_in_the_browser_and_not_the_systems_notifications(self):
         for text in ("const BELL_KEY = 'wbq-web.notices';", "const NOTICE_KINDS_KEY = 'wbq-web.notice-kinds';",

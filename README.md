@@ -63,7 +63,7 @@ watcher does not queue it again, and the bot comments `[dequeued] … stopped by
 takes its work back; until then, end it by hand with `wbq attach plan-<n>`, then `/exit`. Every stop is a line in the
 watcher's log: the job, where it came from (the command line, or the page and its address), and the time.
 
-The ETA of a session is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`WBQ_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log; a label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers, on a line `held`. The labels are those the watcher last read, so `wbq` asks no network. Builds and planner rounds have no ETA. The time a person takes to answer or merge is not in it; `wbq -v` gives the medians.
+The ETA of a session is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`WBQ_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log; a label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers, on a line `held`. The labels are those the watcher last read, so `wbq` asks no network. Builds and planner rounds have no ETA. An outside `wb start <role>` on the page takes the median of that role's earlier runs the watcher saw, and has none under 3 of them (#109; see Resources). The time a person takes to answer or merge is not in it; `wbq -v` gives the medians.
 The rule is kept in one place, `web/eta.py`, which `wbq` runs and the dashboard imports.
 
 ## Resources
@@ -112,6 +112,12 @@ memory counts in it. Each is shown under Running, as **outside the queue**: its 
 resident memory of its tree), its terminal (its tmux `session:window`, "an ssh terminal", or the terminal), and its
 state, running or **suspended** (state `T`, as after Ctrl-Z), with since when where the dashboard saw it stop. There is
 no Stop for them: they are not Bosun's to stop. `wbq` lists them too, under "outside the queues".
+
+An outside `wb start <role> …` has the bar "of its median" and an ETA, as a session has (#109), from the median length
+of that role's earlier runs as Bosun has seen them. The watcher's pass logs a line when it first sees one, `outside: wb
+start planner <plan> (pid <pid> from <start>): seen`, and one when it no longer sees it, `…: ended; planner ran
+<seconds>s`, the time from its first sight; a run under 5 minutes did no work and is left out. With fewer than three
+runs of a role there is no bar and no ETA. Other outside commands (a `claude`, an Ollama runner) have none.
 
 They are counted. Each session outside takes a slot of the sessions queue, shown taken ("outside") in the resource
 boxes, and its need (`sessions_memory_gb`, `sessions_cores`) is taken from the host before the slots are fitted: a
@@ -284,7 +290,10 @@ its icons, id and label, and its box fills from the left as it runs, against its
 its ETA in the tooltip; a click opens it, a free slot is a dashed box; a resource over its threshold has its warning
 badge on its line; a click on a resource opens it on the right, and again shuts it; the heading leads to the resource
 page), tokens a day by model,
-pull requests merged a day, the median length per label as bars (one per label of `WBQ_SIZES` and other, with the number of sessions), the
+pull requests merged a day, the median length per label as its spread on one time axis with marks (0, 1h, 2h, …; one
+line per label of `WBQ_SIZES` and other: a thin line from the 25th to the 75th percentile of its sessions' lengths and a
+tick at the median, the median and the number of sessions as text on the right; the ETA takes the same lengths, so the
+line shows how far an ETA can be trusted, #109), the
 session time by label as a pie (each label's share of all session time), and the time waiting for a person (from the
 comment `[session] waits for the owner`, as the watcher logs it, to the next start of that issue). The charts of length
 count the sessions of 5 minutes or more that the watcher's log saw start and finish.
@@ -318,7 +327,8 @@ tagged with its kind: **Running** (time against the median of its label, orange 
 **waits for you**, with the report's first lines on hover). The history holds the newest `WBQ_KEEP` (50) finished jobs of each queue,
 as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
 and no build); the page says how far back each goes, and shows the newest 300. Every group is folded but Running by
-default, its heading alone with its count; a click on a heading (or Enter or Space on it) folds or unfolds it, and the
+default, its heading alone with its count (Running's counts what runs: sessions, planner rounds and builds whose state
+is running, not the finished builds folded under a session, #109); a click on a heading (or Enter or Space on it) folds or unfolds it, and the
 page keeps each group's choice in the browser, so a reload keeps it (#105). While a word, an outcome or a time picks
 rows, a group that holds a match is shown open.
 
@@ -329,7 +339,10 @@ starts `[session] waits for the owner` (or the watcher's log says it ended on on
 session of its label or issue started or waits in the queue (#85), its issue's pull request was merged after it began, or its issue was closed.
 A session whose label names no issue (`bosun-89`, `vsc-101`) leaves where the pull request its report names is merged
 or closed (its first link to a pull request, else its first `<owner>/<repo>#<n>`, else its first `PR #<n>` in
-`WBQ_REPO`), and 7 days after it ended in any case; History then marks it "left after 7 days" (#99). The watcher's pass
+`WBQ_REPO`), and 7 days after it ended in any case; History then marks it "left after 7 days" (#99). A label that
+ends with a number its report names as `#<n>` (`look-727`, `fix2-727` and "decision asked on #727") leaves too where
+that pull request of `WBQ_REPO` was merged or closed after the session began, or that issue is closed, as the watcher's
+`prs.tsv` and `issues` say (#109). The watcher's pass
 asks GitHub the state of those pull requests, for those rows alone, and keeps it in `report-prs.tsv`. So
 nothing is clicked away, and nothing is kept, as it is worked out each time from the watcher's log, the reports, and
 what the watcher keeps of GitHub. Each row has the decision in one line (the report's line that begins with it, else its
@@ -391,13 +404,22 @@ motion the gap and the outline show, with no sliding); a figure that changes eas
 between updates. All of it takes 150–300 ms, takes no click, and none of it plays where the browser asks for reduced
 motion (`prefers-reduced-motion`).
 
-**On a phone** (#92). Below 768 px wide (Tailwind's `md`) the page is one column. The charts are behind the menu
-button at the left of the header: a tap slides them over the page from the left, and a tap outside, the button again,
-Escape or a pane that opens shuts them. The activity takes the whole width, with the columns that matter; a long label
-or outcome is cut with an ellipsis, and nothing scrolls sideways. A row's detail opens over the page, full screen, with
-a back button at its top; closing it returns to the list where it was. Rows and buttons are at least 44 px high. A
-waiting job is dragged on the wide page only: on a phone a row's Stop, and Move up and Move down for a waiting job, are
-in its pane. At 768 px and over the page is as before.
+**The left panel** (#110). The button at the left of the header, a panel's sign (its left column filled while the
+panel is shown, outlined while it is hidden), hides the left panel on a wide screen, and the activity takes the width;
+again, it shows it. Ctrl+B (⌘B on a Mac) does the same, as in VS Code, unless the focus is in a text field. The choice
+is kept in the browser (`localStorage`), so a reload keeps it.
+
+**On a phone** (#92, #111). Below 768 px wide (Tailwind's `md`) the page is one column. The charts are behind the
+panel's button at the left of the header: a tap slides them over the page from the left, and a tap outside, the button
+again, Escape or a pane that opens shuts them. A phone on its side (a touch device whose short side is below 500 px,
+whatever its width) has its charts behind the button too, and the header of a phone. The activity takes the whole
+width, with the columns that matter; a long label or outcome is cut with an ellipsis, and nothing scrolls sideways. A
+running row shows its bar "of its median", with its ETA under it, in place of its time, which is in its pane; a row with
+no median keeps its time there. A session's builds are folded on a phone, its row alone with its count ("7 builds"); a
+tap opens its pane, which lists them. A row's detail opens over the page, full screen, with a back button at its top;
+closing it returns to the list where it was. Rows and buttons are at least 44 px high. A waiting job is dragged on the
+wide page only: on a phone a row's Stop, and Move up and Move down for a waiting job, are in its pane. At 768 px and
+over the page is as before, but for the panel's button.
 
 **The pane's bar** (#94). The title and the close of the pane stay at its top while it scrolls, with a thin line under
 them once scrolled; on a phone the bar holds the back button. Escape closes the pane (not while a text box is typed

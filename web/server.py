@@ -344,6 +344,24 @@ def pr_of_report(label):
     return {'repo': ref[0], 'number': ref[1], 'state': (REPORT_PRS.get().get(ref) or {}).get('state')}
 
 
+def number_gone(label, start):
+    """A label that names no issue but ends with a number its report names (look-727, "#727"; waits.py): that pull
+    request of the watched repository was merged or closed after the session began, or that issue is closed (#109).
+    From the watcher's list of pull requests and its issues file; False where neither knows the number."""
+    p = report_path(label)
+    try:
+        with open(p, encoding='utf-8', errors='replace') as f:
+            n = wait_rule.label_number(label, f.read())
+    except (OSError, TypeError):
+        return False
+    if n is None:
+        return False
+    for pr in PRS.get():
+        if pr['number'] == n:
+            return pr['state'] in ('MERGED', 'CLOSED') and (pr['merged'] or pr['closed'] or 0) > (start or 0)
+    return (ISSUES.get().get(str(n)) or {}).get('state') == 'CLOSED'
+
+
 def pr_of(n):
     """As wbq's pr_of: the first pull request (the newest) whose branch is issue-<n>-…."""
     for p in PRS.get():
@@ -965,7 +983,8 @@ def first_sentence(line):
     return (text[:m.end()] if m else text)[:ONE_LINE]
 
 
-def for_you(done, starts, issues, comments, pr_of_issue, pr_of_report=lambda label: None, now=None):
+def for_you(done, starts, issues, comments, pr_of_issue, pr_of_report=lambda label: None, now=None,
+            number_gone=lambda label, start: False):
     """The rows of Waits for you, the newest stop first. done: the finished rows of History; starts: every session
     started ({id, label, issue, start}: the queue's and the watcher's log's; the log says a start a few seconds after
     the queue, so a session's own id is never newer than itself); issues: the watcher's issues file;
@@ -975,7 +994,8 @@ def for_you(done, starts, issues, comments, pr_of_issue, pr_of_report=lambda lab
     the issue's last [session] comment, said after it began, waits for the owner (or the watcher said it ended on one).
     It leaves where a session of its label or issue started after it or waits in the queue (#85), its issue's pull request was merged after it
     began, or its issue is closed. A session whose label names no issue leaves where the pull request its report names
-    is merged or closed, whenever that was, and 7 days after it ended in any case (#99).
+    is merged or closed, whenever that was, or where its label ends with a number its report names and that issue or
+    pull request is closed or merged (number_gone, #109), and 7 days after it ended in any case (#99).
     Nothing is kept: it is worked out from these each time."""
     now = time.time() if now is None else now
     out = []
@@ -998,7 +1018,8 @@ def for_you(done, starts, issues, comments, pr_of_issue, pr_of_report=lambda lab
             continue
         if n and (issues.get(str(n)) or {}).get('state') == 'CLOSED':
             continue
-        if not n and (aged(d, now) or ((pr_of_report(d['label']) or {}).get('state') in ('MERGED', 'CLOSED'))):
+        if not n and (aged(d, now) or ((pr_of_report(d['label']) or {}).get('state') in ('MERGED', 'CLOSED')) or
+                      number_gone(d['label'], st)):
             continue
         pr = pr_of_issue(n) if n else None
         if pr and pr['state'] == 'MERGED' and (pr.get('merged') or 0) > st:
@@ -1056,7 +1077,7 @@ def waiting(sessions, done, log, issues, now=None):
         m = re.match(r'^\S+: started as s(\d+)', ln['text'])
         if m:
             starts.append({'id': int(m.group(1)), 'label': ln['name'], 'issue': issue_of(ln['name']), 'start': ln['t']})
-    return for_you(done, starts, issues, KPI_COMMENTS.get(), pr_of, pr_of_report, now)
+    return for_you(done, starts, issues, KPI_COMMENTS.get(), pr_of, pr_of_report, now, number_gone)
 
 
 def for_you_now():
@@ -1294,7 +1315,9 @@ def collect():
             merged[day_of(p['merged'])] = merged.get(day_of(p['merged']), 0) + 1
     mdays = [day_of(now - 86400 * i) for i in range(29, -1, -1)]
     by = eta.medians(hist, issues, SIZES)
-    lengths = [{'label': g, 'median': eta.median(by.get(g, [])), 'count': len(by.get(g, [])), 'total': sum(by.get(g, []))}
+    # each label's median, and the middle half of its sessions (25th to 75th percentile), for the panel's spread (#109)
+    lengths = [{'label': g, 'median': eta.median(by.get(g, [])), 'p25': eta.quantile(by.get(g, []), 0.25),
+                'p75': eta.quantile(by.get(g, []), 0.75), 'count': len(by.get(g, [])), 'total': sum(by.get(g, []))}
                for g in SIZES + ['other']]
     conf = res.read()
     mem_total, cpus = host()
@@ -1302,8 +1325,12 @@ def collect():
     longest = max([h['len'] for h in hist] + [d['run'] for d in done if d['queue'] != 'builds' and d.get('run')],
                   default=None)
     outs = outside_now(now)
+    roles = eta.outside_runs(log)
     for o in outs:
         o['warnings'] = outside.warnings(o, longest, now)
+        med = eta.role_median(roles, o['role']) if o.get('role') else None
+        if med:   # an outside wb start: the bar and the ETA of a session, from its role's earlier runs (#109)
+            o.update(median=med, eta=o['start'] + med, over=now - o['start'] > med)
     holds = outside.held(outs, conf)
     fit = res.tsp_slots(conf, mem_total, cpus, holds)
     samples = SAMPLES.series(24)

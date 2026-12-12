@@ -231,7 +231,9 @@ wbq delegate                 the state: since when, the last check, the issues a
 **The page** shows it in the header, `Agent delegation: on · checked 2m ago · 1 question open` or
 `Agent delegation: off`: amber where a check is late (more than two periods since the last), red where the window
 `delegate` is gone while it is on (the words say the same). A click on it opens its pane: since when, the issues
-awaited and their state, the open questions with links, the last changes sent, and, with the token, **Check now**,
+awaited and their state, the open questions with links (one the owner answered stays, marked answered, until the
+session's reply, a comment of fa1k3n-bot after the owner's, is there; the header counts only those not answered), the
+last changes sent, and, with the token, **Check now**,
 **Stop**, and when off **Start** with a field of issue numbers (digits and spaces only, refused otherwise). A button
 runs the fixed `wbq delegate …` and nothing given as free text.
 
@@ -239,7 +241,9 @@ runs the fixed `wbq delegate …` and nothing given as free text.
 what to do on each line), then runs `wbq delegate start <issues…>` on the NUC; it no longer starts `watch.sh` or a
 loop of its own. The session it starts waits, and acts on each `[bosun] …` line typed into its window, as the skill's
 "On each change" says; it asks for a check with `wbq delegate check`, and its state with `wbq delegate`. Its stop
-writes the report first, then `wbq delegate stop` (or the owner's Stop on the page).
+writes the report first, then `wbq delegate stop` (or the owner's Stop on the page). The skill itself sends the owner's phone an ntfy push
+when it has read and understood an answer ("Done: #<n>") or could not ("Not clear: #<n>"), and replies on the issue;
+Bosun sends none of these.
 
 ## The dashboard
 

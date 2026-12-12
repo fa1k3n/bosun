@@ -15,7 +15,8 @@ fa1k3n/watchbill-vscode):
 - the issues opened since the delegation started;
 - each comment of the bot whose first line starts "[decide]", and the comments after it by the owner's account
   (WBQ_OWNER, fa1k3n) alone: a comment by any other account is never an answer. A [decide] with no comment of the owner
-  after it is an open question. The items looked in are those the bot commented on, updated in the 7 days before the
+  after it is an open question; one the owner answered stays in the list, marked answered, until the session's reply
+  (a comment of the bot after the owner's) is there. The items looked in are those the bot commented on, updated in the 7 days before the
   delegation started or since.
 The first check says only what needs acting on (a pull request that does not merge, red checks, an awaited issue
 closed, a new issue, an answer); a later one says what changed since the one before. Where the window is not there, a
@@ -202,18 +203,21 @@ def snapshot(gh, st):
             except ValueError:
                 continue
         cs.sort(key=lambda c: (c.get('at') or '', c.get('id') or 0))
-        asked = None   # the newest [decide] of the bot so far
+        asked = False   # a [decide] of the bot so far
         for c in cs:
             if c.get('login') == b and first_line(c.get('body')).startswith('[decide]'):
-                asked = c
-                questions.append({'where': where, 'url': c.get('url', ''),
-                                  'title': first_line(c.get('body'))[len('[decide]'):].strip(), 'id': c.get('id')})
-            elif c.get('login') == o and asked is not None:
-                questions = [x for x in questions if not (x['where'] == where)]
+                asked = True
+                questions.append({'where': where, 'url': c.get('url', ''), 'answered': False,
+                                  'title': first_line(c.get('body'))[len('[decide]'):].strip()})
+            elif c.get('login') == b:
+                # the session's reply to an answer: the answered questions of the item leave the list
+                questions = [x for x in questions if not (x['where'] == where and x['answered'])]
+            elif c.get('login') == o and asked:
+                for x in questions:
+                    if x['where'] == where:
+                        x['answered'] = True
                 if epoch(c.get('at')) >= since:
                     answers[str(c.get('id'))] = {'where': where, 'url': c.get('url', '')}
-    for x in questions:
-        x.pop('id', None)
     return {'prs': prs, 'issues': issues, 'new': new, 'answers': answers, 'questions': questions}
 
 
@@ -333,8 +337,9 @@ def show(st, now, window):
         lines.append(f"last check: {p['result']}")
     lines.append(f"window {WINDOW}: {'there' if window else 'gone'}")
     lines.append('issues awaited: ' + (', '.join(f"{i['where']} {i['state'].lower()}" for i in p['issues']) or 'none'))
-    lines.append(f"questions open: {len(p['questions'])}")
-    lines += [f"  {x['where']} {x['url']}" for x in p['questions']]
+    lines.append(f"questions open: {sum(1 for x in p['questions'] if not x.get('answered'))}")
+    lines += [f"  {x['where']} {x['url']}" + (' (answered; waits for the reply)' if x.get('answered') else '')
+              for x in p['questions']]
     if p['sent']:
         lines.append('last changes sent:')
         lines += [f"  {time.strftime('%H:%M', time.localtime(x['t']))} {x['line']}" for x in p['sent'][-5:]]

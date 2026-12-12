@@ -1342,7 +1342,7 @@ async function saveSettings() {
 // where the last check is more than two periods old; the words say the same for a reader who does not see colour (#108).
 function delegateHeader(d, t) {
   if (!d || !d.on) return { text: 'Agent delegation: off', level: null };
-  const parts = ['Agent delegation: on'], q = (d.questions || []).length;
+  const parts = ['Agent delegation: on'], q = (d.questions || []).filter((x) => !x.answered).length;   // an answered one waits for the session's reply
   if (!d.window) parts.push('window gone');
   parts.push(d.last_check ? `checked ${dur(t - d.last_check)} ago` : 'not checked yet');
   if (q) parts.push(`${q} question${q === 1 ? '' : 's'} open`);
@@ -1384,8 +1384,9 @@ function renderDelegatePane() {
     html += h3(`Issues awaited (${issues.length})`) + (issues.length ? `<ul class="space-y-1">${issues.map((i) =>
       li(ghLink(i.where) + ' ' + pill(i.state === 'CLOSED' ? 'closed' : 'open', i.state === 'CLOSED' ? 'bg-slate-800 text-slate-400' : 'bg-slate-800 text-slate-300'))).join('')}</ul>`
       : '<p class="text-slate-500">None: no build waits on an issue.</p>');
-    html += h3(`Open questions (${qs.length})`) + (qs.length ? `<ul class="space-y-1">${qs.map((q) =>
-      li(ghLink(q.where, q.url) + `<span class="min-w-0 break-words text-slate-200">${esc(q.title || '')}</span>`)).join('')}</ul>`
+    html += h3(`Questions (${qs.length})`) + (qs.length ? `<ul class="space-y-1">${qs.map((q) =>
+      li(ghLink(q.where, q.url) + `<span class="min-w-0 break-words text-slate-200">${esc(q.title || '')}</span>` +
+        (q.answered ? ' ' + pill('answered; waits for the reply', 'bg-slate-800 text-slate-400') : ''))).join('')}</ul>`
       : '<p class="text-slate-500">No [decide] waits for an answer.</p>');
   }
   html += h3('Last changes sent') + (sent.length ? `<ul class="space-y-1">${sent.map((x) =>

@@ -153,11 +153,25 @@ class Rule(unittest.TestCase):
         gh = FakeGh(commented=[('example/watchbill', 771)], comments={('example/watchbill', 771): c})
         self.assertEqual(self.check(gh), [])
         st = delegate.load(self.path)
-        self.assertEqual(st['seen']['questions'], [{'where': 'watchbill#771', 'url': c[0]['url'], 'title': 'Which way?'}])
-        gh.comments = {('example/watchbill', 771): c + [comment(4, 'the-owner', 'a', iso(SINCE + 300))]}
+        q = {'where': 'watchbill#771', 'url': c[0]['url'], 'title': 'Which way?', 'answered': False}
+        self.assertEqual(st['seen']['questions'], [q])
+        c += [comment(4, 'the-owner', 'a', iso(SINCE + 300))]
+        gh.comments = {('example/watchbill', 771): c}
         self.assertEqual(self.check(gh, t=NOW + 240), [f'answer by the-owner on watchbill#771: {c[0]["url"][:-3]}#c4'])
-        self.assertEqual(delegate.load(self.path)['seen']['questions'], [])
+        self.assertEqual(delegate.load(self.path)['seen']['questions'], [{**q, 'answered': True}])
         self.assertEqual(self.check(gh, t=NOW + 480), [])
+
+    def test_an_answered_question_leaves_the_list_with_the_sessions_reply(self):
+        self.started()
+        c = [comment(1, 'the-bot', '[decide] Which way?', iso(SINCE + 10)),
+             comment(4, 'the-owner', 'a', iso(SINCE + 300)),
+             comment(5, 'the-bot', 'Done: a, as you said.', iso(SINCE + 400))]
+        gh = FakeGh(commented=[('example/watchbill', 771)], comments={('example/watchbill', 771): c})
+        self.check(gh)
+        self.assertEqual(delegate.load(self.path)['seen']['questions'], [])
+        c.append(comment(6, 'the-bot', '[decide] And now?', iso(SINCE + 500)))
+        self.check(gh, t=NOW + 240)
+        self.assertEqual([x['title'] for x in delegate.load(self.path)['seen']['questions']], ['And now?'])
 
     def test_with_no_window_nothing_is_sent_and_the_change_waits(self):
         self.started()
@@ -284,6 +298,8 @@ class Header(unittest.TestCase):
         self.assertEqual(self.header(d), {'text': 'Agent delegation: on · checked 2m ago · 1 question open', 'level': None})
         d['questions'] = d['questions'] * 2
         self.assertEqual(self.header(d)['text'], 'Agent delegation: on · checked 2m ago · 2 questions open')
+        d['questions'] = [{'where': 'watchbill#771', 'url': 'u', 'answered': True}]   # answered, the reply not yet there
+        self.assertEqual(self.header(d)['text'], 'Agent delegation: on · checked 2m ago')
         d['questions'] = []
         self.assertEqual(self.header(d)['text'], 'Agent delegation: on · checked 2m ago')
 

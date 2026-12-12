@@ -228,9 +228,11 @@ wbq delegate                 the state: since when, the last check, the issues a
 - **The state** is one file, `/var/tmp/wbq/delegate.json`: on or off, since when, the issues awaited, the last check
   and its result, what it saw, and the last changes sent. Nothing else is kept. `web/delegate.py` has the rule.
 
-**The page** shows it in the header, `Agent delegation: on · checked 2m ago · 1 question open` or
-`Agent delegation: off`: amber where a check is late (more than two periods since the last), red where the window
-`delegate` is gone while it is on (the words say the same). A click on it opens its pane: since when, the issues
+**The page** shows it at the top right, beside the live dot, as a small agent symbol: green when on, grey and ghosted
+(an outline) when off, amber where a check is late (more than two periods since the last), red where the window
+`delegate` is gone while it is on. The open questions are a red badge on it. Its words, as
+`Agent delegation: on · checked 2m ago · 1 question open` or `Agent delegation: off`, are its tooltip and its
+aria-label, so a reader who does not see colour reads the same. A click on it opens its pane: since when, the issues
 awaited and their state, the open questions with links (one the owner answered stays, marked answered, until the
 session's reply, a comment of fa1k3n-bot after the owner's, is there; the header counts only those not answered), the
 last changes sent, and, with the token, **Check now**,

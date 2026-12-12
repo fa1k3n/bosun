@@ -5,6 +5,7 @@ page's Start, Stop and Check now (they run the fixed `wbq delegate …`); and th
 gh is a stand-in that answers from a table; nothing real is asked."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -12,7 +13,7 @@ import unittest
 from unittest import mock
 
 from helpers import CONFIG, NOW, server
-from test_motion import function, read
+from test_motion import const, function, read
 
 import delegate  # noqa: E402  (helpers puts web/ on the path)
 
@@ -275,44 +276,66 @@ class Page(unittest.TestCase):
 
 @unittest.skipUnless(NODE, 'node is not installed')
 class Header(unittest.TestCase):
+    """The header shows Agent delegation as a small agent symbol beside the live dot (the owner, on #114): green when on,
+    grey and ghosted (an outline, low opacity) when off, amber where a check is late, red where the window is gone; the
+    words in its tooltip and aria-label alone; the open questions as a badge on it."""
     @classmethod
     def setUpClass(cls):
         js = read('app.js')
-        cls.lib = '\n'.join([function(js, 'dur'), function(js, 'delegateHeader'), function(js, 'issuesOk')])
+        cls.lib = '\n'.join([function(js, 'dur'), function(js, 'delegateMark'), const(js, 'DELEGATE_COLOUR'),
+                             function(js, 'delegateIcon'),
+                             function(js, 'issuesOk')])
 
     def run_js(self, expr):
         out = subprocess.run([NODE, '-e', self.lib + f'\nprocess.stdout.write(JSON.stringify({expr}));'],
                              capture_output=True, text=True, check=True)
         return json.loads(out.stdout)
 
-    def header(self, d, t=NOW):
-        return self.run_js(f'delegateHeader({json.dumps(d)}, {t})')
+    def mark(self, d, t=NOW):
+        return self.run_js(f'delegateMark({json.dumps(d)}, {t})')
 
-    def test_off(self):
-        self.assertEqual(self.header({'on': False, 'window': False, 'period': 240}),
-                         {'text': 'Agent delegation: off', 'level': None})
+    def on(self, **more):
+        return {'on': True, 'window': True, 'period': 240, 'since': NOW - 3600, 'last_check': NOW - 120, **more}
 
-    def test_on_checked_with_a_question_open(self):
-        d = {'on': True, 'window': True, 'period': 240, 'since': NOW - 3600, 'last_check': NOW - 120,
-             'questions': [{'where': 'watchbill#771', 'url': 'u'}]}
-        self.assertEqual(self.header(d), {'text': 'Agent delegation: on · checked 2m ago · 1 question open', 'level': None})
-        d['questions'] = d['questions'] * 2
-        self.assertEqual(self.header(d)['text'], 'Agent delegation: on · checked 2m ago · 2 questions open')
-        d['questions'] = [{'where': 'watchbill#771', 'url': 'u', 'answered': True}]   # answered, the reply not yet there
-        self.assertEqual(self.header(d)['text'], 'Agent delegation: on · checked 2m ago')
-        d['questions'] = []
-        self.assertEqual(self.header(d)['text'], 'Agent delegation: on · checked 2m ago')
+    def test_off_is_grey(self):
+        self.assertEqual(self.mark({'on': False, 'window': False, 'period': 240}),
+                         {'label': 'Agent delegation: off', 'state': 'off', 'count': 0})
+
+    def test_on_is_green_and_the_words_are_its_label(self):
+        q = [{'where': 'watchbill#771', 'url': 'u'}]
+        self.assertEqual(self.mark(self.on(questions=q)),
+                         {'label': 'Agent delegation: on · checked 2m ago · 1 question open', 'state': 'on', 'count': 1})
+        self.assertEqual(self.mark(self.on(questions=q * 2))['label'],
+                         'Agent delegation: on · checked 2m ago · 2 questions open')
+        m = self.mark(self.on(questions=[{'where': 'watchbill#771', 'url': 'u', 'answered': True}]))
+        self.assertEqual((m['label'], m['count']), ('Agent delegation: on · checked 2m ago', 0))   # answered: waits for the reply
+        self.assertEqual(self.mark(self.on(last_check=None, since=NOW - 100)),
+                         {'label': 'Agent delegation: on · not checked yet', 'state': 'on', 'count': 0})
 
     def test_amber_where_a_check_is_late(self):
-        d = {'on': True, 'window': True, 'period': 240, 'since': NOW - 3600, 'last_check': NOW - 481}
-        self.assertEqual(self.header(d)['level'], 'amber')
-        d = {'on': True, 'window': True, 'period': 240, 'since': NOW - 100}   # not checked yet, but not late
-        self.assertEqual(self.header(d), {'text': 'Agent delegation: on · not checked yet', 'level': None})
+        self.assertEqual(self.mark(self.on(last_check=NOW - 481))['state'], 'late')
 
     def test_red_where_the_window_is_gone_while_it_is_on(self):
-        d = {'on': True, 'window': False, 'period': 240, 'since': NOW - 3600, 'last_check': NOW - 481}
-        self.assertEqual(self.header(d)['level'], 'red')
-        self.assertIn('window gone', self.header(d)['text'])
+        m = self.mark(self.on(window=False, last_check=NOW - 481))
+        self.assertEqual(m['state'], 'gone')
+        self.assertIn('window gone', m['label'])
+
+    def test_the_symbol_is_filled_when_on_an_outline_when_off_and_coloured_by_its_state(self):
+        icon = lambda st, n=0: self.run_js(f'delegateIcon({json.dumps(st)}, {n})')
+        on, off, late, gone = icon('on'), icon('off'), icon('late'), icon('gone')
+        self.assertIn('<svg', on)
+        self.assertIn('#34d399', on)        # the live dot's green
+        self.assertIn('#f59e0b', late)      # amber
+        self.assertIn('#f43f5e', gone)      # red
+        self.assertIn('#64748b', off)       # grey
+        self.assertIn('opacity:0.5', off)   # ghosted
+        self.assertNotIn('opacity', on)
+        self.assertIn('data-head fill="none"', off)
+        self.assertIn('data-head fill="currentColor"', on)
+        self.assertNotIn('data-badge', on)
+        self.assertIn('>2<', icon('on', 2))
+        self.assertIn('data-badge', icon('on', 2))
+        self.assertIn('>9+<', icon('on', 12))
 
     def test_the_field_of_issues_takes_digits_and_spaces_only(self):
         self.assertTrue(self.run_js("issuesOk('757 758')"))
@@ -320,11 +343,17 @@ class Header(unittest.TestCase):
         for bad in ('757;x', '757,758', 'abc', '#757'):
             self.assertFalse(self.run_js(f'issuesOk({json.dumps(bad)})'), bad)
 
-    def test_the_header_and_its_pane_are_on_the_page(self):
+    def test_the_symbol_sits_beside_the_live_dot_with_no_words(self):
         html = read('index.html')
-        self.assertIn('id="delegate"', html)
+        m = re.search(r'<span class="ml-auto[^"]*">(.*?)</span>\n</header>', html, re.S)
+        self.assertIsNotNone(m)
+        self.assertIn('id="delegate"', m.group(1))
+        self.assertLess(m.group(1).index('id="delegate"'), m.group(1).index('id="dot"'))
+        button = re.search(r'<button[^>]*id="delegate"[^>]*>(.*?)</button>', html, re.S)
+        self.assertIn('aria-label="Agent delegation"', button.group(0))
+        self.assertNotRegex(re.sub(r'<[^>]+>', '', button.group(1)).strip(), r'\w')   # no words, the symbol alone
         js = read('app.js')
-        for what in ("'/api/delegate/'", 'renderDelegatePane', 'data-delegate-act'):
+        for what in ("'/api/delegate/'", 'renderDelegatePane', 'data-delegate-act', "setAttribute('aria-label'"):
             self.assertIn(what, js)
 
 

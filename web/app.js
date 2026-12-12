@@ -1338,16 +1338,31 @@ async function saveSettings() {
 
 // ---- Agent delegation (#113): its state in the header; its pane with Check now, Stop and Start. The watcher does the
 // checking (web/delegate.py); the buttons run the fixed `wbq delegate …` on the server, with the token, as Stop does. ----
-// The header's words and colour: red where the window delegate is gone while it is on (nothing can be sent), amber
-// where the last check is more than two periods old; the words say the same for a reader who does not see colour (#108).
-function delegateHeader(d, t) {
-  if (!d || !d.on) return { text: 'Agent delegation: off', level: null };
+// The header shows it as a small agent symbol beside the live dot, as the dot shows the stream (the owner, on #114):
+// green when on, grey and ghosted (an outline, low opacity) when off, amber where the last check is more than two periods
+// old, red where the window delegate is gone while it is on (nothing can be sent; #108). The words are its tooltip and
+// aria-label, so a reader who does not see colour reads the same; the open questions are a badge on it.
+function delegateMark(d, t) {
+  if (!d || !d.on) return { label: 'Agent delegation: off', state: 'off', count: 0 };
   const parts = ['Agent delegation: on'], q = (d.questions || []).filter((x) => !x.answered).length;   // an answered one waits for the session's reply
   if (!d.window) parts.push('window gone');
   parts.push(d.last_check ? `checked ${dur(t - d.last_check)} ago` : 'not checked yet');
   if (q) parts.push(`${q} question${q === 1 ? '' : 's'} open`);
   const late = t - (d.last_check || d.since) > 2 * d.period;
-  return { text: parts.join(' · '), level: !d.window ? 'red' : late ? 'amber' : null };
+  return { label: parts.join(' · '), state: !d.window ? 'gone' : late ? 'late' : 'on', count: q };
+}
+const DELEGATE_COLOUR = { on: '#34d399', late: '#f59e0b', gone: '#f43f5e', off: '#64748b' };
+// The symbol, 16 px: an agent's head with its antenna, filled when on (its eyes and mouth cut out of it), an outline when
+// off; and the badge of the open questions, in the red of what waits for the owner (#108).
+function delegateIcon(st, n) {
+  const c = DELEGATE_COLOUR[st] || DELEGATE_COLOUR.off, off = !(st in DELEGATE_COLOUR) || st === 'off';
+  const ink = off ? 'currentColor' : '#0f172a';
+  const badge = n > 0 ? `<span data-badge style="position:absolute;top:5px;left:23px;min-width:14px;height:14px;padding:0 3px;border-radius:7px;background:#e11d48;color:#fff;font-size:9px;font-weight:600;line-height:14px;text-align:center">${n > 9 ? '9+' : n}</span>` : '';
+  return `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" style="color:${c}${off ? ';opacity:0.5' : ''}">` +
+    '<path d="M8 1.6V4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="1.6" r="1.2" fill="currentColor"/>' +
+    `<rect data-head fill="${off ? 'none' : 'currentColor'}" x="2" y="4.7" width="12" height="9.6" rx="2.6" stroke="currentColor" stroke-width="1.4"/>` +
+    `<circle cx="5.7" cy="8.9" r="1.3" fill="${ink}"/><circle cx="10.3" cy="8.9" r="1.3" fill="${ink}"/>` +
+    `<path d="M6.2 11.7h3.6" stroke="${ink}" stroke-width="1.2" stroke-linecap="round"/></svg>` + badge;
 }
 // The field of issues takes digits and spaces only; the server refuses anything else too.
 function issuesOk(s) { return /^[0-9 ]*$/.test(s); }
@@ -1356,12 +1371,10 @@ let delegateNote = '', delegateBusy = false;
 function renderDelegate() {
   const el = $('delegate');
   if (!el || !state) return;
-  const h = delegateHeader(state.delegate, now());
-  setText(el, h.text);
-  el.title = h.text + (h.level === 'red' ? ': the window delegate is gone, so no change is sent' : h.level === 'amber' ? ': the last check is late' : '');
-  el.classList.toggle('text-rose-300', h.level === 'red');
-  el.classList.toggle('text-amber-300', h.level === 'amber');
-  el.classList.toggle('text-slate-400', !h.level);
+  const m = delegateMark(state.delegate, now());
+  morph(el, delegateIcon(m.state, m.count));
+  const why = m.state === 'gone' ? ': the window delegate is gone, so no change is sent' : m.state === 'late' ? ': the last check is late' : '';
+  if (el.title !== m.label + why) { el.title = m.label + why; el.setAttribute('aria-label', m.label + why); }
 }
 function ghLink(where, url) {
   const [r, n] = where.split('#'), owner = ((state && state.repo) || '').split('/')[0];
@@ -1369,8 +1382,8 @@ function ghLink(where, url) {
 }
 function renderDelegatePane() {
   if (!state) return;
-  const d = state.delegate || { on: false }, h = delegateHeader(d, now()), can = !!state.stop;
-  const colour = h.level === 'red' ? 'text-rose-300' : h.level === 'amber' ? 'text-amber-300' : 'text-slate-300';
+  const d = state.delegate || { on: false }, m = delegateMark(d, now()), can = !!state.stop;
+  const colour = m.state === 'gone' ? 'text-rose-300' : m.state === 'late' ? 'text-amber-300' : 'text-slate-300';
   const rows = d.on ? [['Since', esc(at(d.since))],
     ['Window', d.window ? 'delegate' : '<span class="text-rose-300">gone: no change is sent until it is back</span>'],
     ['Last check', d.last_check ? `<span data-since="${d.last_check}"></span> ago, at ${esc(at(d.last_check))}` : 'not yet'],
@@ -1379,7 +1392,7 @@ function renderDelegatePane() {
     : [['Last on', d.until ? `${esc(at(d.since))} to ${esc(at(d.until))}` : 'never']];
   const issues = d.issues || [], qs = d.questions || [], sent = (d.sent || []).slice().reverse();
   const li = (x) => `<li class="flex gap-2">${x}</li>`;
-  let html = closeBar(`<span class="text-base font-semibold text-slate-100">Agent delegation</span> <span class="${colour}">${esc(h.text.replace(/^Agent delegation: /, ''))}</span>`) + dl(rows);
+  let html = closeBar(`<span class="text-base font-semibold text-slate-100">Agent delegation</span> <span class="${colour}">${esc(m.label.replace(/^Agent delegation: /, ''))}</span>`) + dl(rows);
   if (d.on) {
     html += h3(`Issues awaited (${issues.length})`) + (issues.length ? `<ul class="space-y-1">${issues.map((i) =>
       li(ghLink(i.where) + ' ' + pill(i.state === 'CLOSED' ? 'closed' : 'open', i.state === 'CLOSED' ? 'bg-slate-800 text-slate-400' : 'bg-slate-800 text-slate-300'))).join('')}</ul>`

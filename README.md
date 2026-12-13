@@ -291,6 +291,7 @@ watchbill.brief=/home/me/.config/bosun/enqueue.md
 bosun.tracker=fa1k3n/bosun
 bosun.builds_in=fa1k3n/bosun           the repositories its work is built in, between commas (the tracker's own)
 bosun.bot=fa1k3n-bot                   the account issues are assigned to and reviews requested from (BOSUN_BOT)
+bosun.account=fa1k3n-bot               the GitHub account connected for it on the page (its bot where not set)
 bosun.issues=on                        queue the issues assigned to the bot (on)
 bosun.reviews=on                       queue the reviews requested from the bot on the pull requests of builds_in (on)
 bosun.mate=on                          the First Mate watches the pull requests of builds_in (on)
@@ -317,9 +318,9 @@ bosun tracker add <owner/name> [<name>]
                                        the label or the repository is another tracker's (exit 1). The first write of
                                        the file keeps the tracker there by default first. It says where its brief is to
                                        be written: until it is, nothing is queued from it
-bosun tracker set <name> key=value…    kind, tracker, builds_in, bot, issues, reviews, mate, brief, needs, label; an
-                                       unknown key, value or tracker is refused (exit 2); a label is not changed while
-                                       a session of it is queued or running (exit 1)
+bosun tracker set <name> key=value…    kind, tracker, builds_in, bot, account, issues, reviews, mate, brief, needs,
+                                       label; an unknown key, value or tracker is refused (exit 2); a label is not
+                                       changed while a session of it is queued or running (exit 1)
 bosun tracker remove <name>            refused while a session of it is queued or running (exit 1)
 ```
 
@@ -327,6 +328,51 @@ bosun tracker remove <name>            refused while a session of it is queued o
 job's detail, has `tracker`, the `owner/name` of the tracker it is of (from its label: `issue-<n>`, `plan-<n>` and their
 builds the tracker labelled `issue`'s), or null; a job's detail links its issue in its own tracker (`issue_url`), and
 the state's `repo` is the tracker labelled `issue`'s.
+
+**Settings → Trackers** (`#settings/trackers`), beside Backends and in the same form: a card for each tracker, in
+the file's order, with its name, its kind (GitHub's mark), its repository and where its work is built, the account
+connected for it (or "not connected"), what it queues and whether the First Mate watches it; what is left out of the
+file is listed under them, with why. A click on a card chooses it, and its settings show beside the cards: its kind and
+repository (set with `bosun tracker set`), the issues and the reviews it queues and the First Mate as switches, its bot,
+its account with its scopes (as `gh auth status` gives them) and Disconnect, the repositories its work is built in, its
+needs and its label; Remove is asked first. Each change runs `bosun tracker` on the server (`POST
+/api/tracker/<add|set|remove>`, with the token), checked there first; the page sets only these keys, and never a
+tracker's brief file or its repository. `GET /api/trackers` gives the trackers and what is left out.
+
+**Its brief** shows under its settings, in an editor (`GET /api/tracker/brief?name=<name>`): `{n}` is the issue's
+number and `{repo}` the tracker's repository. A brief not there yet shows so, with an empty editor, and saving creates
+it. Saving needs the token (`POST /api/tracker/brief`). It writes only the file the tracker's `brief` names, and only
+inside the config folder (a link that leads out of it is refused; a brief elsewhere is neither read nor written from the
+page). The new text is written beside the file and moved over it, and the text before is kept beside it, dated
+(`enqueue.md.20261213201500`), as `install.sh` keeps `enqueue.md`'s.
+
+**Connect with GitHub** is the Add of a tracker, a button with GitHub's mark (later kinds, GitLab and Jira, are a line
+"more later", with no button). It is GitHub's device flow, as `gh auth login --web` does it, so no callback is needed and
+it works over Meshnet and from the phone. The server starts `gh auth login --hostname github.com --git-protocol <the
+host's, as gh has it> --web --skip-ssh-key` in the background, with no browser to open (`GH_BROWSER` and `BROWSER` do
+nothing) and no terminal, and takes only the one-time code and the link from what gh prints; the rest is dropped,
+never logged or shown. The page shows the code (copy it) and the link, https://github.com/login/device: sign in there
+as the bot's account (or the account the tracker is for), enter the code and approve. The page asks how it stands every
+2 seconds until gh ends: done, failed (with a short reason) or timed out (the code lasts 15 minutes); Cancel ends gh.
+One flow runs at a time; a second Connect is refused. `gh auth login` makes the new account gh's active one, which the
+live sessions use: the server reads the active account before, and after a login switches back to it (`gh auth
+switch`). Then the page lists the repositories the account sees, to pick the tracker's and those its work is built
+in; Add the tracker runs `bosun tracker add <owner/name>` and sets its `builds_in` and its `account`. A tracker whose
+account is not connected has its own Connect with GitHub, which sets its account. Disconnect, asked first, runs `gh
+auth logout --hostname github.com --user <account>`; the tracker stays, not connected. Where that was gh's active
+account and others remain, gh makes another active, and the page says which. Each of these needs the token
+(`/api/github/connect`, `cancel`, `repos`, `disconnect`); the accounts and their scopes are read without it
+(`/api/github/accounts`, kept a minute).
+
+**What Bosun never does with a token.** The token stays in gh's own store on the server, where `gh auth login` writes
+it. Bosun runs gh and never holds, shows, logs or sends a token: every call of gh goes through one function
+(`web/github.py`'s `run`), which refuses `--show-token` and a bare `gh auth token`. The repositories an account sees
+are listed by `sh -c 'GH_TOKEN=$(gh auth token --hostname github.com --user "$1") exec gh api --paginate
+"user/repos?per_page=100" --jq ".[].full_name"'`, as the watcher's `bot()` does: the token lives only in that child
+shell, and only the repositories' names come back. gh is given no token of the server's own environment.
+
+**Where each job came from.** A job's row shows the issue it is of in its own tracker (`fa1k3n/bosun#12`, after its
+name), on the phone too; its pane links it as `fa1k3n/bosun#12`, and so does its row of Waits for you.
 
 **One session an issue.** `bosun session <name>` refuses a name that is queued or running, naming its job
 (`bosun session: bosun-12 is already queued as s47`, exit 1), and the watcher never queues an issue whose session is
@@ -761,8 +807,8 @@ and the thresholds of the warnings. A session's median is its label's, as the ET
 build's is that of the builds of its kind that ended well (its label's last part, numbers as `#`); a planner round's,
 that of the rounds that ended. A box with no median does not fill.
 
-**Backends** (#126). The settings have a list of sections on the left: General (all of the above) and Backends
-(`#settings/backends`); on a phone the list is a row above, and Backends puts its cards over the settings. Backends has
+**Backends** (#126). The settings have a list of sections on the left: General (all of the above), Backends
+(`#settings/backends`) and Trackers (`#settings/trackers`, see Trackers above); on a phone the list is a row above, and Backends puts its cards over the settings. Backends has
 a card for each backend, in the file's order: its name, "Bosun runs here" on this machine's, "when reachable" where it
 is available only then, how it is reached and its `wb`, its state with a dot (online with its load over its cores;
 asleep with the time of its check, the card ghosted; drained; wb differs; unchecked), its sessions and builds in use

@@ -12,6 +12,8 @@ The file is ~/.config/bosun/trackers (BOSUN_CONFIG for the folder), key=value li
   <name>.builds_in=<owner/name>,...
                                  the repositories its work is built in (the tracker's own where not set)
   <name>.bot=<account>           the account issues are assigned to and reviews requested from (BOSUN_BOT, fa1k3n-bot)
+  <name>.account=<account>       the GitHub account connected for it on the page (Connect with GitHub), whose
+                                 repositories are listed there (its bot where not set)
   <name>.issues=on|off           queue the issues assigned to the bot (on)
   <name>.reviews=on|off          queue the reviews requested from the bot on the pull requests of builds_in (on)
   <name>.mate=on|off             the First Mate watches the pull requests of builds_in (on)
@@ -61,7 +63,7 @@ WORD_RE = re.compile(r'^[A-Za-z0-9._ -]+$')
 FILE_RE = re.compile(r'^[A-Za-z0-9._/-]+$')
 LABEL_RE = re.compile(r'^[a-z0-9][a-z0-9-]*$')
 SESSION_RE = re.compile(r'^([a-z0-9][a-z0-9-]*)-(\d+)$')
-KEYS = ('kind', 'tracker', 'builds_in', 'bot', 'issues', 'reviews', 'mate', 'brief', 'needs', 'label')
+KEYS = ('kind', 'tracker', 'builds_in', 'bot', 'account', 'issues', 'reviews', 'mate', 'brief', 'needs', 'label')
 KINDS = ('github',)
 # Labels whose <label>-<n> is another's: plan-<n> a planner round, wb-<n> the report of issue-<n>, the windows home and
 # delegate.
@@ -95,8 +97,8 @@ def refusal(key, v):
     if key == 'builds_in':
         return None if v and all(REPO_RE.match(r.strip()) for r in v.split(',')) else \
             'builds_in: owner/name, between commas'
-    if key == 'bot':
-        return None if ACCOUNT_RE.match(v) else 'bot: an account, of letters, digits and dashes'
+    if key in ('bot', 'account'):
+        return None if ACCOUNT_RE.match(v) else f'{key}: an account, of letters, digits and dashes'
     if key in ('issues', 'reviews', 'mate'):
         return None if v in ('on', 'off') else f'{key}: on or off'
     if key == 'brief':
@@ -159,7 +161,7 @@ def one(name, raw):
     tracker = raw['tracker']
     return {'name': name, 'kind': raw.get('kind') or 'github', 'tracker': tracker,
             'builds_in': [r.strip() for r in (raw.get('builds_in') or tracker).split(',') if r.strip()],
-            'bot': raw.get('bot') or default_bot(),
+            'bot': raw.get('bot') or default_bot(), 'account': raw.get('account') or raw.get('bot') or default_bot(),
             'issues': raw.get('issues', 'on') == 'on', 'reviews': raw.get('reviews', 'on') == 'on',
             'mate': raw.get('mate', 'on') == 'on', 'brief': brief_of(name, raw.get('brief')),
             'needs': ','.join(w.strip() for w in (raw.get('needs') or '').split(',') if w.strip()),

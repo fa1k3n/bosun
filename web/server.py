@@ -23,7 +23,9 @@ queue whose socket is not there is not asked at all (tsp would start a server fo
 `bosun --version` gives, read once at its start (an install restarts it), and the watchbill package installed, which
 `rpm -q` gives, read again only when the rpm database has changed (#122). A Stop runs `bosun stop`, which does the stopping, and a drop `bosun move`. Agent delegation's Start, Stop and Check now, and the Settings page's autonomy, run `bosun delegate` (#113, #120); its state, /var/tmp/bosun/delegate.json, is read as the watcher keeps it. It writes its samples, to /var/tmp/bosun/web/samples.jsonl,
 keeping 7 days, and, from its settings page with the token, ~/.config/bosun/resources; the watcher applies the slots
-with tsp -S on its next pass. Python's standard library only.
+with tsp -S on its next pass. Settings → Trackers (#132) runs `bosun tracker`, writes a tracker's brief (only inside the
+config folder), and runs gh for Connect with GitHub (github.py), which never holds a token. Python's standard library
+only.
 """
 import hashlib
 import json
@@ -53,6 +55,7 @@ import question  # noqa: E402  Claude Code's question dialog in a session's wind
 import backends  # noqa: E402  the backends sessions and builds are sent to, their checks and placements (#126)
 import runs  # noqa: E402  the jobs of bosun run, which run in their caller's terminal (#128)
 import trackers  # noqa: E402  the trackers, where work is queued from (#132)
+import github  # noqa: E402  Connect with GitHub: gh's device flow, its accounts, the repositories one sees (#132)
 
 PORT = int(os.environ.get('BOSUN_WEB_PORT', '8642'))
 BIND = os.environ.get('BOSUN_WEB_BIND', '127.0.0.1')
@@ -2003,6 +2006,260 @@ def backend_action(auth, action, body):
     return (409 if p.returncode == 1 else 400), {'error': out or f'bosun backend {action} ended with {p.returncode}'}
 
 
+# ---- trackers (#132): Settings → Trackers. The page's changes run `bosun tracker …`, as Backends runs bosun backend;
+# a tracker's brief is read and written here, only inside the config folder; Connect with GitHub runs gh (github.py) ----
+
+TRACKER_ACTS = ('add', 'set', 'remove')
+# The keys the page sets. The kind, the tracker and the brief's file are set with bosun tracker on the command line:
+# a brief the page writes is the file the tracker names, and the page never names another.
+TRACKER_PAGE_KEYS = ('builds_in', 'bot', 'account', 'issues', 'reviews', 'mate', 'needs', 'label')
+BRIEF_MAX = 64 * 1024   # bytes of a brief
+
+
+def token_refusal(auth, what):
+    """None where the token is given and right; else (HTTP status, answer)."""
+    expected = res.token()
+    if expected is None:
+        return 403, {'error': f'{what} needs the token: no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env'}
+    given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
+    if not res.token_ok(given, expected):
+        return 401, {'error': 'the token is not right'}
+    return None
+
+
+def brief_place(t):
+    """A tracker's brief: (its path, the real path where it is inside the config folder, else None)."""
+    conf = os.path.realpath(res.config_dir())
+    real = os.path.realpath(t['brief'])
+    return t['brief'], (real if real.startswith(conf + os.sep) else None)
+
+
+def trackers_page():
+    """GET /api/trackers: the trackers, each with where its brief is and whether it is there, and what is left out of
+    the file, and why."""
+    ts, problems = trackers.read()
+    out = []
+    for t in ts:
+        _, real = brief_place(t)
+        out.append({**t, 'brief_here': real is not None, 'brief_there': bool(real and os.path.isfile(real))})
+    return {'trackers': out, 'left_out': problems, 'path': trackers.path(), 'writable': res.token() is not None,
+            'bot': trackers.default_bot()}
+
+
+def tracker_by_name(name):
+    if not isinstance(name, str) or not trackers.NAME_RE.match(name):
+        return None
+    return next((t for t in trackers.read()[0] if t['name'] == name), None)
+
+
+def brief_read(name):
+    """GET /api/tracker/brief?name=<name>: (HTTP status, answer). A brief outside the config folder is not read."""
+    t = tracker_by_name(name)
+    if t is None:
+        return 404, {'error': f'no tracker {name}'}
+    path, real = brief_place(t)
+    if real is None:
+        return 200, {'name': name, 'path': path, 'there': None, 'here': False, 'text': None}
+    try:
+        with open(real, encoding='utf-8', errors='replace') as f:
+            return 200, {'name': name, 'path': path, 'there': True, 'here': True, 'text': f.read(BRIEF_MAX)}
+    except FileNotFoundError:
+        return 200, {'name': name, 'path': path, 'there': False, 'here': True, 'text': ''}
+    except OSError as e:
+        return 500, {'error': f'the brief could not be read: {e.strerror}'}
+
+
+def brief_write(auth, body):
+    """POST /api/tracker/brief {name, text}: write a tracker's brief, with the token: (HTTP status, answer). Only to
+    the file its brief key names, and only inside the config folder. The text before is kept beside it, dated, as
+    install.sh keeps enqueue.md's; the new text is written beside it and moved over it, so a reader never sees half."""
+    no = token_refusal(auth, 'changing a brief')
+    if no:
+        return no
+    try:
+        d = json.loads(body or b'{}')
+    except ValueError:
+        return 400, {'error': 'not JSON'}
+    if not isinstance(d, dict) or not isinstance(d.get('text'), str):
+        return 400, {'error': 'a brief is {"name": <tracker>, "text": <its text>}'}
+    t = tracker_by_name(d.get('name'))
+    if t is None:
+        return 404, {'error': f'no tracker {d.get("name")}'}
+    text = d['text'].replace('\r\n', '\n')
+    if len(text.encode()) > BRIEF_MAX:
+        return 400, {'error': f'a brief is at most {BRIEF_MAX // 1024} KiB'}
+    path, real = brief_place(t)
+    if real is None:
+        return 400, {'error': f'{path} is not in the config folder: change it there'}
+    folder = os.path.dirname(real)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        if os.path.realpath(folder) != folder:
+            return 400, {'error': f'{path} is not in the config folder: change it there'}
+        try:
+            with open(real, encoding='utf-8') as f:
+                old = f.read()
+        except FileNotFoundError:
+            old = None
+        if old == text:
+            return 200, {'message': f'{path} is unchanged'}
+        kept = None
+        if old is not None:
+            stamp, k = datetime.now().strftime('%Y%m%d%H%M%S'), 1
+            kept = f'{real}.{stamp}'
+            while os.path.lexists(kept):
+                k += 1
+                kept = f'{real}.{stamp}-{k}'
+            with open(kept, 'x', encoding='utf-8') as f:
+                f.write(old)
+        tmp = f'{real}.new-{os.getpid()}-{threading.get_ident()}'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, real)
+    except OSError as e:
+        return 500, {'error': f'the brief could not be written: {e.strerror}'}
+    return 200, {'message': f'wrote {path}' + (f'; the text before is kept in {os.path.basename(kept)}' if kept else '')}
+
+
+def run_bosun(words):
+    """bosun with its words: (HTTP status, answer), as backend_action runs it."""
+    try:
+        p = subprocess.Popen([BOSUN, *words], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, errors='replace', start_new_session=True)
+    except OSError as e:
+        return 500, {'error': f'bosun {words[0]} could not run: {e}'}
+    try:
+        out, _ = p.communicate(timeout=STOP_ANSWER)
+    except subprocess.TimeoutExpired:
+        threading.Thread(target=p.communicate, daemon=True).start()
+        return 202, {'message': f'bosun {" ".join(words[:2])} is under way.'}
+    out = (out or '').strip()
+    if p.returncode == 0:
+        return 200, {'message': out}
+    return (409 if p.returncode == 1 else 400), {'error': out or f'bosun {" ".join(words[:2])} ended with {p.returncode}'}
+
+
+def tracker_settings(new):
+    """The page's {key: value} of a tracker as bosun tracker set's words; (None, why) where one is refused."""
+    if not isinstance(new, dict) or not new:
+        return None, 'set needs settings, {key: value}'
+    words = []
+    for k, v in new.items():
+        if k not in TRACKER_PAGE_KEYS:
+            return None, f'{k}: not set from the page ({", ".join(TRACKER_PAGE_KEYS)})'
+        if not isinstance(v, str) or '\n' in v or '\r' in v:
+            return None, f'{k}: a value'
+        why = trackers.refusal(k, v)
+        if why:
+            return None, why
+        words.append(f'{k}={v.strip()}')
+    return words, None
+
+
+def tracker_action(auth, action, body):
+    """Run bosun tracker add, set or remove: (HTTP status, answer). It needs the token, as Backends does. The body is
+    JSON: {"name": <tracker>} with "set" for set ({key: value}, of TRACKER_PAGE_KEYS), or for add {"repo":
+    <owner/name>, "name": <its name, the repository's where not given>, "set": {...}}, the set run after the add.
+    Each is checked here before bosun runs, and bosun checks it again."""
+    no = token_refusal(auth, 'changing the trackers')
+    if no:
+        return no
+    if action not in TRACKER_ACTS:
+        return 404, {'error': 'no such action'}
+    try:
+        d = json.loads(body or b'{}')
+    except ValueError:
+        return 400, {'error': 'not JSON'}
+    if not isinstance(d, dict):
+        return 400, {'error': 'not {…}'}
+    if action == 'add':
+        repo, name = d.get('repo'), d.get('name')
+        if not isinstance(repo, str) or not trackers.REPO_RE.match(repo):
+            return 400, {'error': 'add needs a repository, owner/name'}
+        if name is not None and (not isinstance(name, str) or not trackers.NAME_RE.match(name)):
+            return 400, {'error': 'a tracker\'s name, [a-z0-9-]+'}
+        words = None
+        if d.get('set') is not None:
+            words, why = tracker_settings(d['set'])
+            if why:
+                return 400, {'error': why}
+        code, a = run_bosun(['tracker', 'add', repo] + ([name] if name else []))
+        if code != 200 or not words:
+            return code, a
+        code2, a2 = run_bosun(['tracker', 'set', name or trackers.name_of(repo), *words])
+        if code2 != 200:
+            return code2, {'error': f"{a['message']}; but its settings were not set: {a2.get('error', '')}"}
+        return 200, {'message': a['message'] + '\n' + a2['message']}
+    name = d.get('name')
+    if not isinstance(name, str) or not trackers.NAME_RE.match(name):
+        return 400, {'error': 'a tracker\'s name, [a-z0-9-]+'}
+    if action == 'set':
+        words, why = tracker_settings(d.get('set'))
+        if why:
+            return 400, {'error': why}
+        return run_bosun(['tracker', 'set', name, *words])
+    return run_bosun(['tracker', 'remove', name])
+
+
+FLOW = github.Flow()   # Connect with GitHub's device flow: one at a time
+ACCOUNTS = {'t': 0, 'v': None}   # gh's accounts, kept a minute: gh auth status asks GitHub of each
+ACCOUNTS_KEEP = 60
+
+
+def github_accounts(fresh=False):
+    """GET /api/github/accounts: the accounts gh holds, their scopes, and the active one (the live sessions')."""
+    if fresh or ACCOUNTS['v'] is None or time.time() - ACCOUNTS['t'] > ACCOUNTS_KEEP:
+        accs, why = github.accounts()
+        v = {'accounts': accs or [], 'active': github.active_of(accs)}
+        if why:
+            v['error'] = why
+        ACCOUNTS.update(t=time.time(), v=v)
+    return ACCOUNTS['v']
+
+
+def github_action(auth, method, action, body):
+    """Connect with GitHub's changes, each with the token: (HTTP status, answer). POST connect starts the device flow
+    (409 where one is under way) and GET connect says how it stands; cancel ends it; repos lists the repositories an
+    account sees ({"account": …}); disconnect logs an account out of gh ({"account": …})."""
+    no = token_refusal(auth, 'Connect with GitHub')
+    if no:
+        return no
+    if method == 'GET':
+        if action != 'connect':
+            return 404, {'error': 'no such action'}
+        s = FLOW.status()
+        if s['state'] == 'done':
+            ACCOUNTS.update(v=None)
+        return 200, s
+    try:
+        d = json.loads(body or b'{}')
+    except ValueError:
+        return 400, {'error': 'not JSON'}
+    if not isinstance(d, dict):
+        return 400, {'error': 'not {…}'}
+    if action == 'connect':
+        ok, why = FLOW.start()
+        return (202, FLOW.status()) if ok else (409 if FLOW.status()['state'] in github.Flow.BUSY else 500,
+                                                {'error': why})
+    if action == 'cancel':
+        FLOW.cancel()
+        return 200, {'message': 'cancelled'}
+    account = d.get('account')
+    if not isinstance(account, str) or not github.ACCOUNT_RE.match(account):
+        return 400, {'error': 'an account, of letters, digits and dashes'}
+    if action == 'repos':
+        names, why = github.repos(account)
+        return (200, {'account': account, 'repos': names}) if names is not None else (409, {'error': why})
+    if action == 'disconnect':
+        accs, why = github.logout(account)
+        ACCOUNTS.update(v=None)
+        if accs is None:
+            return 409, {'error': why}
+        return 200, {'message': f'{account} is disconnected', 'accounts': accs, 'active': github.active_of(accs)}
+    return 404, {'error': 'no such action'}
+
+
 # ---- the server ----
 
 class Hub:
@@ -2144,6 +2401,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.events()
         if p == '/api/settings':
             return self.json(settings())
+        if p == '/api/trackers':
+            return self.json(trackers_page())
+        if p == '/api/tracker/brief':
+            code, obj = brief_read(parse_qs(u.query).get('name', [''])[0])
+            return self.json(obj, code)
+        if p == '/api/github/accounts':
+            return self.json(github_accounts())
+        if p == '/api/github/connect':
+            code, obj = github_action(self.headers.get('Authorization'), 'GET', 'connect', None)
+            return self.json(obj, code)
         self.send(404, b'not found', 'text/plain')
 
     def do_POST(self):
@@ -2165,6 +2432,23 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 <= n <= 4096:
                 return self.json({'error': 'too long'}, 413)
             code, obj = backend_action(self.headers.get('Authorization'), m.group(1), self.rfile.read(n))
+            return self.json(obj, code)
+        m = re.fullmatch(r'/api/(tracker|github)/([a-z]+)', urlparse(self.path).path)
+        if m:
+            big = m.group(2) == 'brief'
+            try:
+                n = int(self.headers.get('Content-Length') or 0)
+            except ValueError:
+                n = -1
+            if not 0 <= n <= (6 * BRIEF_MAX + 1024 if big else 4096):   # a brief JSON-escaped
+                return self.json({'error': 'too long'}, 413)
+            auth, data = self.headers.get('Authorization'), self.rfile.read(n)
+            if m.group(1) == 'github':
+                code, obj = github_action(auth, 'POST', m.group(2), data)
+            elif big:
+                code, obj = brief_write(auth, data)
+            else:
+                code, obj = tracker_action(auth, m.group(2), data)
             return self.json(obj, code)
         m = re.fullmatch(r'/api/delegate/(start|stop|check|autonomy)', urlparse(self.path).path)
         if m:

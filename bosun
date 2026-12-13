@@ -84,8 +84,8 @@
 #                                       add a GitHub tracker (its name the repository's, lowercased); refused where the
 #                                       name, the label or the repository is another's
 # bosun tracker set <name> <key=value>...
-#                                       change one: kind, tracker, builds_in, bot, issues, reviews, mate (on or off),
-#                                       brief, needs, label
+#                                       change one: kind, tracker, builds_in, bot, account, issues, reviews, mate (on
+#                                       or off), brief, needs, label
 # bosun tracker remove <name>           refused while a session of it is queued or running
 # bosun enqueue [-n] <n>|<name>#<n>|<owner/name>#<n>
 #                                       queue a session that takes the issue from where it stands to ready, named

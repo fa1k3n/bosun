@@ -885,7 +885,8 @@ case "${1:-show}" in
       # On a backend over ssh: the brief copied to the same path there, a window of the tmux session watchbill there
       # (made where it is not), claude in its checkout, and the window watched over ssh until it is gone. A failed ssh is
       # not the window gone: the laptop may sleep; it is said once in the log, and the job goes on waiting.
-      rsh "$pl_host" "cat > $(shq "$brief")" < "$brief" || { log "$n: the brief could not be copied to $pl_name ($pl_host)"; exit 1; }
+      there="cat > $(shq "$brief")"   # the same path, written on the backend, not here
+      rsh "$pl_host" "$there" < "$brief" || { log "$n: the brief could not be copied to $pl_name ($pl_host)"; exit 1; }
       w=$(rsh "$pl_host" "tmux has-session -t watchbill 2>/dev/null || tmux new-session -d -s watchbill; if tmux list-windows -t watchbill -F '#{window_name}' | grep -qx $(shq "$n"); then echo 'a window $n is already open there' >&2; exit 1; fi; tmux new-window -d -P -F '#{window_id}' -e WBQ_SESSION=$(shq "$n") -t watchbill: -n $(shq "$n") -c $(shq "$pl_co")") || exit 1
       rsh "$pl_host" "tmux send-keys -t $w 'claude --model opus' Enter"; sleep "${WBQ_CLAUDE_WAIT:-15}"
       rsh "$pl_host" "tmux send-keys -t $w -l $(shq "Read $brief and run it.") && tmux send-keys -t $w Enter"

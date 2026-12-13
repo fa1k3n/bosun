@@ -1,0 +1,105 @@
+// The views of Bosun's architecture (#140): the landscape, the containers, the server's components, the records, the
+// interfaces, the trust boundaries (as groups: who reaches what, and where each secret lives), and the differences of
+// today's main from what it should be. docs/architecture/README.md reads them in this order.
+
+views {
+
+  view index {
+    title 'Bosun in its landscape'
+    description 'The people, Bosun, and the systems around it'
+    include itAdmin, teamPerson, bosun, wb, forge, ntfy, backends, runners, tmux, systemd, host, taskSpooler, gh
+  }
+
+  view containers of bosun {
+    title 'The containers of Bosun'
+    description 'What runs, in which language, and on which machine'
+    include itAdmin, teamPerson
+    include bosun.command, bosun.queues, bosun.watcher, bosun.mate, bosun.server, bosun.page, bosun.installer
+    include wb, forge, ntfy, backends, runners, tmux, systemd, host, taskSpooler, gh, wbJsonForms
+    style element.tag = #difference {
+      color amber
+    }
+  }
+
+  view serverComponents of bosun.server {
+    title 'The components of the server'
+    description 'web/server.py and the modules beside it, which the command and the watcher run too'
+    include *
+    include bosun.command, bosun.watcher, bosun.page
+    exclude element.kind = record, element.kind = secret, element.kind = contract, element.kind = route
+    style element.tag = #difference {
+      color amber
+    }
+  }
+
+  view records {
+    title 'The records'
+    description 'Where each record is, how it is kept, who writes and who reads it'
+    include bosun.command, bosun.queues, bosun.watcher, bosun.mate, bosun.page, bosun.installer
+    include bosun.server.hub, bosun.server.acts, bosun.server.samples, bosun.server.tokens, bosun.server.wbFiles
+    include bosun.server.eta, bosun.server.resources, bosun.server.backendRules, bosun.server.runs, bosun.server.kpi
+    include bosun.server.waits, bosun.server.buildlog, bosun.server.notify, bosun.server.delegateRules
+    include element.kind = record, element.kind = secret
+    include itAdmin, runners, wb, systemd, gh
+    style element.tag = #once {
+      color green
+    }
+    style element.tag = #changed {
+      color amber
+    }
+    style element.kind = secret {
+      color red
+    }
+  }
+
+  view interfaces {
+    title 'The interfaces'
+    description "The page's API, route by route, the command's words, and what Bosun asks of the systems around it"
+    include pageApi, pageApi.*, commandWords, wbJsonForms, forgeCalls, tmuxUse, tspUse, ntfyMessage, statusLine, reportForm
+    include bosun.page, bosun.server.handler, bosun.server.acts, bosun.command, bosun.watcher, bosun.queues
+    include wb, gh, tmux, taskSpooler, ntfy, runners
+    style element.tag = #act {
+      color amber
+    }
+    style element.tag = #read {
+      color green
+    }
+  }
+
+  view trust {
+    title 'The trust boundaries'
+    description 'Who reaches what, where each secret lives, and what crosses the network'
+    group "A person's browser, wherever the port reaches" {
+      color sky
+      include itAdmin, teamPerson, bosun.page, bosun.browserStore
+    }
+    group 'The build server, as one Unix user' {
+      color slate
+      include bosun.command, bosun.queues, bosun.watcher, bosun.mate, bosun.server, bosun.installer
+      include bosun.webEnv, bosun.notifyEnv, ghStore, gh, tmux, systemd, host, taskSpooler, wb
+      group 'In /var/tmp, which every local user reaches' {
+        color amber
+        include bosun.briefs, bosun.reports, bosun.watchLog, bosun.buildLogs
+      }
+    }
+    group 'Backends, over ssh' {
+      color indigo
+      include backends
+    }
+    group 'Services on the internet' {
+      color red
+      include forge, ntfy, runners
+    }
+  }
+
+  view differences {
+    title 'The differences from what it should be'
+    description 'Each element and relationship tagged #difference; its metadata says why and which issue line mends it'
+    include element.tag = #difference
+    include wb, runners, ntfy
+    style element.tag = #difference {
+      color amber
+    }
+  }
+
+}

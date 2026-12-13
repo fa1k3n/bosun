@@ -16,12 +16,12 @@ issues awaited, the last check that read GitHub and the result of the last one t
 and the last changes sent (for the page), and the autonomy. bosun delegate start, stop, check and autonomy, and the
 watcher's pass, change it; the page reads it and asks no network.
 
-What a check reads, of each of the repositories (BOSUN_DELEGATE_REPOS; fa1k3n/watchbill, fa1k3n/bosun and
-fa1k3n/watchbill-vscode):
-- the open pull requests: draft or not, mergeable (CONFLICTING), the checks' state, an approval of the bot (BOSUN_BOT);
+What a check reads, of each of the repositories the work of the trackers with mate=on is built in (#132; their builds_in,
+in the trackers' order, each once; trackers.py):
+- the open pull requests: draft or not, mergeable (CONFLICTING), the checks' state, an approval of its tracker's bot;
 - the issues awaited (of the first repository): open or closed;
 - the issues opened since the delegation started;
-- each comment of the bot whose first line starts "[decide]", and the comments after it by the owner's account
+- each comment of the bot (its tracker's) whose first line starts "[decide]", and the comments after it by the owner's account
   (BOSUN_OWNER, fa1k3n) alone: a comment by any other account is never an answer. A [decide] with no comment of the owner
   after it is an open question; one the owner answered stays in the list, marked answered, until the session's reply
   (a comment of the bot after the owner's) is there. The items looked in are those the bot commented on, updated in the 7 days before the
@@ -52,6 +52,7 @@ import sys
 import time
 
 import resources
+import trackers
 
 ROOT = os.environ.get('BOSUN_ROOT', '/var/tmp/bosun')
 FILE = ROOT + '/delegate.json'
@@ -85,12 +86,21 @@ class GhError(Exception):
     pass
 
 
+def watched():
+    """The repositories a check reads, with the bot of each: [(owner/name, bot)] (#132)."""
+    return trackers.mate(trackers.read()[0])
+
+
 def repos():
-    return os.environ.get('BOSUN_DELEGATE_REPOS', 'fa1k3n/watchbill fa1k3n/bosun fa1k3n/watchbill-vscode').split()
+    return [r for r, _ in watched()]
 
 
-def bot():
-    return os.environ.get('BOSUN_BOT', 'fa1k3n-bot')
+def bot_of(where, ws=None):
+    """The bot of a repository, given as owner/name or by its short name (watchbill#769's watchbill)."""
+    for r, b in ws if ws is not None else watched():
+        if where in (r, short(r)):
+            return b
+    return trackers.default_bot()
 
 
 def owner():
@@ -255,10 +265,12 @@ def first_line(body):
 def snapshot(gh, st):
     """What a check sees: the open pull requests, the awaited issues, the new issues, the answers and the open
     questions."""
-    rs, b, o = repos(), bot(), owner()
+    ws, o = watched(), owner()
+    rs, bots = [r for r, _ in ws], dict(ws)
     since = st['since']
     prs, issues, new, answers, questions = {}, {}, {}, {}, []
     for r in rs:
+        b = bots[r]
         for p in gh_json(gh, ['pr', 'list', '-R', r, '--state', 'open', '--limit', '100', '--json',
                               'number,isDraft,mergeable,statusCheckRollup,latestReviews,url']) or []:
             prs[f"{short(r)}#{p['number']}"] = {
@@ -267,7 +279,7 @@ def snapshot(gh, st):
                 'approved': any((v.get('author') or {}).get('login') == b and v.get('state') == 'APPROVED'
                                 for v in p.get('latestReviews') or []),
                 'url': p.get('url', '')}
-    for n in st.get('issues') or []:
+    for n in (st.get('issues') or []) if rs else []:
         v = gh_json(gh, ['issue', 'view', str(n), '-R', rs[0], '--json', 'state'])
         issues[f'{short(rs[0])}#{n}'] = (v or {}).get('state', 'OPEN')
     for r in rs:
@@ -275,12 +287,16 @@ def snapshot(gh, st):
                               f'created:>={iso(since)}', '--json', 'number,url,createdAt']) or []:
             if epoch(i.get('createdAt')) >= since:
                 new[f"{short(r)}#{i['number']}"] = i.get('url', '')
-    q = ' '.join(f'repo:{r}' for r in rs) + f' commenter:{b} updated:>={iso(since - LOOK_BACK)}'
-    found = gh_json(gh, ['api', '-X', 'GET', 'search/issues', '-f', f'q={q}', '-f', 'per_page=100']) or {}
-    for it in found.get('items') or []:
+    items = []
+    for b in dict.fromkeys(bots.values()):   # one search a bot, of the repositories it is the bot of
+        q = ' '.join(f'repo:{r}' for r in rs if bots[r] == b) + f' commenter:{b} updated:>={iso(since - LOOK_BACK)}'
+        found = gh_json(gh, ['api', '-X', 'GET', 'search/issues', '-f', f'q={q}', '-f', 'per_page=100']) or {}
+        items += found.get('items') or []
+    for it in items:
         r = it.get('repository_url', '').split('/repos/')[-1]
         if r not in rs:
             continue
+        b = bots[r]
         where = f"{short(r)}#{it['number']}"
         out = gh(['api', '--paginate', f"repos/{r}/issues/{it['number']}/comments?per_page=100", '-q',
                   '.[]|{id, login: .user.login, body, url: .html_url, at: .created_at}'])
@@ -313,6 +329,7 @@ def changes(before, now):
     """The lines of what changed from before (None at the first check) to now."""
     out = []
     first = before is None
+    ws = watched()
     bp = (before or {}).get('prs', {})
     for k, p in now['prs'].items():
         was = bp.get(k)
@@ -340,7 +357,7 @@ def changes(before, now):
             elif p['checks'] == 'green' and was['checks'] == 'red':
                 out.append(f'{k} checks green')
         if p['approved'] and not was['approved']:
-            out.append(f'{k} approved by {bot()}')
+            out.append(f"{k} approved by {bot_of(k.split('#')[0], ws)}")
     if not first:
         out += [f'{k} no longer open' for k in bp if k not in now['prs']]
     bi = (before or {}).get('issues', {})
@@ -403,7 +420,7 @@ def page(st, window, conf=None):
     return {'on': True, 'window': bool(window), 'period': n * 60, 'every': n, 'every_from': src, 'since': st.get('since'),
             'last_check': st.get('last_check'), 'tried': st.get('tried'), 'result': st.get('result'),
             'issues': [{'where': k, 'state': seen.get('issues', {}).get(k, 'OPEN')}
-                       for k in (f'{short(repos()[0])}#{n}' for n in st.get('issues') or [])],
+                       for k in (f'{short(repos()[0])}#{n}' for n in (st.get('issues') or []) if repos())],
             'questions': seen.get('questions', []), 'sent': st.get('sent') or [], 'autonomy': autonomy_of(st)}
 
 

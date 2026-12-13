@@ -52,6 +52,7 @@ import delegate  # noqa: E402  Agent delegation: its state, which the watcher ke
 import question  # noqa: E402  Claude Code's question dialog in a session's window (#124)
 import backends  # noqa: E402  the backends sessions and builds are sent to, their checks and placements (#126)
 import runs  # noqa: E402  the jobs of bosun run, which run in their caller's terminal (#128)
+import trackers  # noqa: E402  the trackers, where work is queued from (#132)
 
 PORT = int(os.environ.get('BOSUN_WEB_PORT', '8642'))
 BIND = os.environ.get('BOSUN_WEB_BIND', '127.0.0.1')
@@ -63,7 +64,6 @@ BACKENDS_ROOT = ROOT   # where the backends' checks and the jobs' placements are
 LOGS = ROOT + '/logs'   # each build's own log, b<id>.log, as `bosun run-build` writes it (#59)
 STATE_DIR = os.environ.get('BOSUN_WEB_STATE', ROOT + '/web')  # a trial may point it elsewhere
 SOCKS = {q: f'{ROOT}/{q}.sock' for q in ('builds', 'sessions', 'plans')}
-REPO = os.environ.get('BOSUN_REPO', 'fa1k3n/watchbill')
 CHECKOUT = os.environ.get('BOSUN_CHECKOUT', os.path.expanduser('~/Documents/github/watchbill'))
 SIZES = os.environ.get('BOSUN_SIZES', 'feature enhancement defect').split()
 KEEP = int(os.environ.get('BOSUN_KEEP', '50') or 50)   # finished jobs a queue keeps, as bosun's
@@ -121,6 +121,40 @@ def issue_of(label):
     return int(m.group(1)) if m else None
 
 
+_trackers = {'sig': None, 'ts': []}
+
+
+def tracker_list():
+    """The trackers (#132), read again when their file changes."""
+    try:
+        st = os.stat(trackers.path())
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = ('no file', os.environ.get('BOSUN_REPO'), os.environ.get('BOSUN_BOT'), trackers.path())
+    if sig != _trackers['sig']:
+        _trackers.update(sig=sig, ts=trackers.read()[0])
+    return _trackers['ts']
+
+
+def main_repo():
+    """The repository of the tracker labelled issue: the issues of issue-<n> and plan-<n>, and the pull requests the
+    watcher keeps (prs.tsv). None where no tracker is labelled issue."""
+    t = trackers.main_of(tracker_list())
+    return t['tracker'] if t else None
+
+
+def tracker_of(label):
+    """The tracker a job is of (#132), and the link to its issue: issue-<n>, plan-<n> and a build of either are the
+    tracker labelled issue's; <label>-<n>, or a build of it, the tracker of that label's. (None, None) where none."""
+    head = (label or '').split('/', 1)[0]
+    ts = tracker_list()
+    m = re.fullmatch(r'plan-(\d+)', head)
+    t, n = (trackers.main_of(ts), int(m.group(1))) if m else trackers.of_session(ts, head)
+    if not t:
+        return None, None
+    return t['tracker'], f"https://github.com/{t['tracker']}/issues/{n}"
+
+
 def report_path(label):
     """A session's report, as the watcher reads it: wb-<n>-report.md for issue-<n>, <label>-report.md for another; None
     for a label that is no plain name ([A-Za-z0-9._-]+, not starting with a dot), from which no path is built."""
@@ -150,7 +184,7 @@ def report_pr_of(label):
     p = report_path(label)
     try:
         with open(p, encoding='utf-8', errors='replace') as f:
-            return wait_rule.report_pr(f.read(), REPO)
+            return wait_rule.report_pr(f.read(), main_repo())
     except (OSError, TypeError):
         return None
 
@@ -439,7 +473,7 @@ def pr_of(n):
     """As bosun's pr_of: the first pull request (the newest) whose branch is issue-<n>-…."""
     for p in PRS.get():
         if p['branch'].startswith(f'issue-{n}-'):
-            return {**p, 'url': f'https://github.com/{REPO}/pull/{p["number"]}'}
+            return {**p, 'url': f'https://github.com/{main_repo()}/pull/{p["number"]}'}
     return None
 
 
@@ -1102,7 +1136,7 @@ def for_you(done, starts, issues, comments, pr_of_issue, pr_of_report=lambda lab
         elif pr:
             url, link = pr['url'], f"PR #{pr['number']}"
         elif n:
-            url, link = f'https://github.com/{REPO}/issues/{n}', f'#{n}'
+            url, link = tracker_of(d['label'])[1], f'#{n}'
         else:
             url, link = None, None
         out.append({'queue': d['queue'], 'id': d['id'], 'label': d['label'], 'issue': n, 'why': why, 'text': text,
@@ -1155,7 +1189,7 @@ def question_rows(sessions):
     for (label, ident), (text, t) in questions(sessions).items():
         n = issue_of(label)
         rows.append({'queue': 'sessions', 'id': ident, 'label': label, 'issue': n, 'why': 'question', 'text': text,
-                     'url': f'https://github.com/{REPO}/issues/{n}' if n else None, 'link': f'#{n}' if n else None,
+                     'url': tracker_of(label)[1] if n else None, 'link': f'#{n}' if n else None,
                      'stopped': t})
     return rows
 
@@ -1359,7 +1393,8 @@ def collect():
     def base(j):
         n = issue_of(j['label'])
         ms = sessions[matched[(j['queue'], j['id'])]]['models'] if (j['queue'], j['id']) in matched else None
-        b = {'queue': j['queue'], 'id': j['id'], 'label': j['label'], 'issue': n, 'cmd': j.get('cmd', ''),
+        b = {'queue': j['queue'], 'id': j['id'], 'label': j['label'], 'issue': n, 'tracker': tracker_of(j['label'])[0],
+             'cmd': j.get('cmd', ''),
              'labels': issues.get(str(n), {}).get('labels', []) if n else [], **resources(j, by_use(ms or {})),
              **(run_fields(j) if j['queue'] == 'sessions' else {})}
         if ms is not None:
@@ -1414,6 +1449,7 @@ def collect():
     oldest = {q: min((j.get('end') or j.get('start') or now for j in queues[q] if j['state'] == 'finished'), default=None)
               for q in SOCKS}
     for h in held:
+        h['tracker'] = main_repo()
         h['labels'] = issues.get(str(h['issue']), {}).get('labels', [])
         pr = pr_of(h['issue'])
         h['pr'] = {'number': pr['number'], 'state': pr['state'], 'url': pr['url']} if pr else None
@@ -1468,7 +1504,7 @@ def collect():
         if d in whours:
             whours[d] += (w['to'] - w['from']) / 3600
     return {
-        'host': ssh_host(), 'repo': REPO, 'cpus': os.cpu_count(),
+        'host': ssh_host(), 'repo': main_repo(), 'cpus': os.cpu_count(),
         'slots': {q: {'used': counts[q], 'total': sl.get(q),
                       **({'outside': sum(1 for o in outs if o['slot'])} if q == 'sessions' else {})} for q in SOCKS},
         'outside': outs,
@@ -1577,9 +1613,11 @@ def detail(queue, ident):
         if queue == 'plans':
             job['plan'] = plan_of(j)
             job['rounds'] = plan_rounds(job['plan'] or '')[:30]
+    job['tracker'], url = tracker_of(job['label'])
+    if url:
+        job['issue_url'] = url   # of its own tracker (#132), for any tracker's label
     n = job.get('issue')
     if n:
-        job['issue_url'] = f'https://github.com/{REPO}/issues/{n}'
         pr = pr_of(n)
         job['pr'] = pr
         names = {f'issue-{n}', f'plan-{n}', f'#{n}'}

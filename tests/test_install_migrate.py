@@ -242,6 +242,13 @@ class Install(unittest.TestCase):
         self.assertEqual([line for line in out if line.startswith(('moved', 'removed', 'replaced', 'left'))], [])
         self.assertTrue(out[-1].startswith('installed bosun '), out)
 
+    def test_the_old_config_is_moved_before_its_repository_becomes_a_tracker(self):
+        # #132: WBQ_REPO is BOSUN_REPO once moved, and then the tracker labelled issue
+        self.write(self.p('.config', 'wbq', 'web.env'), 'WBQ_REPO=example/old\n')
+        self.ok()
+        self.assertIn('old.tracker=example/old\n', self.read(self.p('.config', 'bosun', 'trackers')))
+        self.assertEqual(self.read(self.p('.config', 'bosun', 'web.env')), '')
+
 
 class Rename(unittest.TestCase):
     def git(self, *args):

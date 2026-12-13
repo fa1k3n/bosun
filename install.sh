@@ -83,9 +83,38 @@ install -D -m 0644 bosun.bash "$HOME/.local/share/bash-completion/completions/bo
 [ -e "$NEW_CONFIG/enqueue.md" ] && ! cmp -s enqueue.md "$NEW_CONFIG/enqueue.md" &&
   cp "$NEW_CONFIG/enqueue.md" "$NEW_CONFIG/enqueue.md.$(date +%Y%m%d%H%M%S)"
 install -D -m 0644 enqueue.md "$NEW_CONFIG/enqueue.md"
+
+# ---- the trackers (#132), once ----
+# Before trackers, the watcher's repository was BOSUN_REPO and the First Mate's were BOSUN_DELEGATE_REPOS, set in an env
+# file of the config folder or not at all. Where there is no file of trackers, their values (else their defaults) become
+# one: a tracker for BOSUN_REPO, labelled issue, that queues as before, and one for each other repository of the First
+# Mate's, which it watches and which queues nothing until the owner turns it on (bosun tracker set). The two lines then
+# leave the env files, each file kept first as it was in a dated copy.
+SETTING='^[[:space:]]*(export[[:space:]]+)?BOSUN_(REPO|DELEGATE_REPOS)='
+setting_of() { # $1 the name, $2 an env file: its last value there, without quotes
+  sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}$1=//p" "$2" | tail -n 1 |
+    sed "s/^[\"']//; s/[\"'][[:space:]]*\$//"
+}
+if [ ! -e "$NEW_CONFIG/trackers" ]; then
+  repo=""; repos=""
+  for f in "$NEW_CONFIG"/*.env; do
+    [ -f "$f" ] || continue
+    v=$(setting_of BOSUN_REPO "$f"); [ -z "$v" ] || repo=$v
+    v=$(setting_of BOSUN_DELEGATE_REPOS "$f"); [ -z "$v" ] || repos=$v
+  done
+  BOSUN_CONFIG=$NEW_CONFIG python3 web/trackers.py migrate "${repo:-fa1k3n/watchbill}" \
+    "${repos:-fa1k3n/watchbill fa1k3n/bosun fa1k3n/watchbill-vscode}"
+  stamp=$(date +%Y%m%d%H%M%S)
+  for f in "$NEW_CONFIG"/*.env; do
+    [ -f "$f" ] && grep -Eq "$SETTING" "$f" || continue
+    cp -p "$f" "$f.$stamp"
+    sed -i -E "/$SETTING/d" "$f"
+    echo "moved BOSUN_REPO and BOSUN_DELEGATE_REPOS out of $f (kept as it was in $f.$stamp)"
+  done
+fi
 install -D -m 0644 bosun-watch.service "$UNITS/bosun-watch.service"
 install -D -m 0644 bosun-watch.timer "$UNITS/bosun-watch.timer"
-for f in server.py eta.py resources.py kpi.py buildlog.py outside.py notify.py waits.py question.py delegate.py backends.py runs.py index.html app.js app.css icon-180.png icon-512.png manifest.webmanifest; do install -D -m 0644 "web/$f" "$HOME/.local/share/bosun/web/$f"; done
+for f in server.py eta.py resources.py kpi.py buildlog.py outside.py notify.py waits.py question.py delegate.py backends.py runs.py trackers.py index.html app.js app.css icon-180.png icon-512.png manifest.webmanifest; do install -D -m 0644 "web/$f" "$HOME/.local/share/bosun/web/$f"; done
 install -D -m 0644 bosun-web.service "$UNITS/bosun-web.service"
 systemctl --user daemon-reload
 if systemctl --user -q is-active bosun-web.service; then

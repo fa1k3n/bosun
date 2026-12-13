@@ -63,8 +63,13 @@ class Delegate(unittest.TestCase):
         cls.env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': cls.dir, 'TZ': 'UTC',
                    'LC_ALL': 'C', 'BOSUN_WEB_DIR': WEB, 'BOSUN_REPO': 'example/watchbill', 'BOSUN_BOT': 'the-bot',
                    'BOSUN_CONFIG': os.path.join(cls.dir, 'config'), 'BOSUN_PROC': NO_PROC, 'BOSUN_DELEGATE_WAIT': '0',
-                   'BOSUN_STOP_WAIT': '0', 'BOSUN_CHECKOUT': os.path.join(cls.dir, 'no-checkout'),
-                   'BOSUN_DELEGATE_REPOS': 'example/watchbill example/bosun example/watchbill-vscode'}
+                   'BOSUN_STOP_WAIT': '0', 'BOSUN_CHECKOUT': os.path.join(cls.dir, 'no-checkout')}
+        # the First Mate's repositories are the trackers' (#132)
+        with open(os.path.join(cls.dir, 'config', 'trackers'), 'w') as f:
+            f.write('watchbill.tracker=example/watchbill\nwatchbill.label=issue\n'
+                    'bosun.tracker=example/bosun\nbosun.issues=off\nbosun.reviews=off\n'
+                    'watchbill-vscode.tracker=example/watchbill-vscode\nwatchbill-vscode.issues=off\n'
+                    'watchbill-vscode.reviews=off\n')
 
     @classmethod
     def tearDownClass(cls):

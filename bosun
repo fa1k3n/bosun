@@ -48,7 +48,8 @@
 #                                       build's id on standard error, to read its log with bosun out b<id>
 # bosun session <name> <brief> [--on <backend>] [--needs <word>,...]
 #                                       queue a session: a window <name>, claude reading <brief>. The name is
-#                                       [A-Za-z0-9._-]+, not starting with a dot; the watcher ends the session when
+#                                       [A-Za-z0-9._-]+, not starting with a dot; one queued or running is refused,
+#                                       naming its job, so an issue has one session at a time; the watcher ends it when
 #                                       /var/tmp/<name>-report.md is written (for issue-<n>, /var/tmp/wb-<n>-report.md).
 #                                       It goes to the backend it is pinned to (--on; an unknown one is refused), else
 #                                       the first with a free session slot and every word of --needs; it waits while none
@@ -76,9 +77,22 @@
 #                                       drain: what runs there finishes, nothing new is sent (set drain=0 undoes it);
 #                                       check: reach it now and say what holds (the watcher checks each every 10 minutes);
 #                                       remove: refused while a job runs there
-# bosun enqueue <issue>                 queue a session that takes the issue from where it stands to ready,
-#                                       from the brief ~/.config/bosun/enqueue.md; -n shows the brief, queues nothing.
-#                                       The bot is assigned to the issue and comments [enqueued], then [started]
+# bosun tracker                         the trackers (#132), where work is queued from, one a line: name, kind, tracker,
+#                                       the repositories its work is built in, what is queued, the First Mate, the brief;
+#                                       then any left out of the file, and why (~/.config/bosun/trackers)
+# bosun tracker add <owner/name> [<name>]
+#                                       add a GitHub tracker (its name the repository's, lowercased); refused where the
+#                                       name, the label or the repository is another's
+# bosun tracker set <name> <key=value>...
+#                                       change one: kind, tracker, builds_in, bot, issues, reviews, mate (on or off),
+#                                       brief, needs, label
+# bosun tracker remove <name>           refused while a session of it is queued or running
+# bosun enqueue [-n] <n>|<name>#<n>|<owner/name>#<n>
+#                                       queue a session that takes the issue from where it stands to ready, named
+#                                       <label>-<n> by its tracker (<n> alone: the tracker labelled issue, issue-<n>),
+#                                       from the tracker's brief ({n} the number, {repo} its owner/name); -n shows the
+#                                       brief, queues nothing. The tracker's bot is assigned to the issue and comments
+#                                       [enqueued], then [started]
 # bosun plan [-n] <issue> [<plan>]      queue a planner round: in the checkout, the job by wb add --from github <issue> and
 #                                       the plan by wb plan <job> -b <plan> where they are not there, then wb start planner
 #                                       <plan> in a window plan-<issue>. The plan's name is by default <issue>-<words>, the
@@ -100,7 +114,8 @@
 #                                       or off, and a start or a stop keeps it. Each change is a line of the log and, while
 #                                       it is on, is typed into the window as "[bosun] autonomy: <level>". Its file is
 #                                       $BOSUN_ROOT/delegate.json
-# bosun watch [-n]                      once: start an issue assigned to the bot or a review requested from it,
+# bosun watch [-n]                      once: of each tracker, start an issue assigned to its bot or a review requested
+#                                       from it, with the tracker's brief and needs,
 #                                       take a queued issue out of the queue when it is closed or the bot unassigned,
 #                                       say [started] on an issue whose session got a slot, close the window of a finished
 #                                       session, mark a stuck one stalled (one at a question waits for the owner), close a planner's window after its round's [end]
@@ -113,7 +128,7 @@
 #                                       each job's detail, the resources and their settings, on http://127.0.0.1:8642/
 #                                       (BOSUN_WEB_PORT); in the foreground. The service bosun-web.service runs it
 #
-# Settings, from the environment: BOSUN_REPO (owner/name on GitHub), BOSUN_BOT (the agents' account),
+# Settings, from the environment: BOSUN_BOT (the agents' account, a tracker's bot where it sets none),
 # BOSUN_CHECKOUT (where a session starts), BOSUN_STALL (minutes unchanged before stalled, 30),
 # BOSUN_SIZES (the labels the ETA sizes a piece by, in order: feature enhancement defect),
 # BOSUN_KEEP (finished jobs a queue keeps, the newest, 50), BOSUN_WEB_DIR (where the dashboard and eta.py are,
@@ -127,7 +142,7 @@ ROOT=${BOSUN_ROOT:-/var/tmp/bosun}
 C_TMPDIR=${TMPDIR-}; C_TMPDIR_SET=${TMPDIR+1}; C_TS=${TS_SOCKET-}; C_TS_SET=${TS_SOCKET+1}
 B=$ROOT/builds.sock; S=$ROOT/sessions.sock; P=$ROOT/plans.sock; export TMPDIR="$ROOT"
 W=$ROOT/watch; mkdir -p "$W"
-R=${BOSUN_REPO:-fa1k3n/watchbill}; BOT=${BOSUN_BOT:-fa1k3n-bot}
+TL=""; R=""; BOT=""   # the trackers, and the one labelled issue's repository and bot: load_trackers sets them
 CHECKOUT=${BOSUN_CHECKOUT:-$HOME/Documents/github/watchbill}; STALL=${BOSUN_STALL:-30}
 SIZES=${BOSUN_SIZES:-feature enhancement defect}; KEEP=${BOSUN_KEEP:-50}
 WEB=${BOSUN_WEB_DIR:-$HOME/.local/share/bosun/web}; REPORTS=${BOSUN_REPORTS:-/var/tmp}
@@ -201,6 +216,44 @@ placement_opts() { # $1 the command's name, then its words
     *) return 0 ;;
   esac; done
 }
+
+# The trackers (#132): where work is queued from, each with its kind, its bot, its brief, its label, its needs and the
+# repositories its work is built in. web/trackers.py is the one reader of their file and keeps the rules; bosun asks it.
+# $TL: a line a tracker, tab-separated (trackers.py watch). $R and $BOT: the repository and the bot of the tracker
+# labelled issue, whose sessions are issue-<n>, whose issues bosun's ETA reads, whose pull requests finish an issue-<n>
+# session and whose issues the planner rounds are of; both empty where no tracker is labelled issue.
+TAB=$(printf '\t')
+load_trackers() {
+  TL=$(python3 "$WEB/trackers.py" watch) || TL=""
+  m_=$(printf '%s\n' "$TL" | awk -F '\t' '$2 == "issue" { print $4 "\t" $5; exit }')
+  if [ -n "$m_" ]; then R=${m_%%"$TAB"*}; BOT=${m_#*"$TAB"}; else R=""; BOT=""; fi
+}
+# A tracker's line ($1) into the fields bosun reads: t_name, t_label, t_repo (its tracker), t_bot, t_issues, t_reviews
+# (on or off), t_brief, t_builds (the repositories its work is built in, between spaces); its kind, mate and needs are
+# the First Mate's and bosun enqueue's, which asks trackers.py.
+tracker_fields() { IFS="$TAB" read -r t_name t_label _ t_repo t_bot t_issues t_reviews _ t_brief _ t_builds <<EOF
+$1
+EOF
+}
+# The tracker of a session <label>-<n> ($1): its fields, and the number in t_n; false where the name is no tracker's
+# label and a number.
+tracker_of() {
+  case $1 in *-*) ;; *) return 1 ;; esac
+  t_n=${1##*-}; case $t_n in ''|*[!0-9]*) return 1 ;; esac
+  l_=$(printf '%s\n' "$TL" | awk -F '\t' -v l="${1%-*}" '$2 == l { print; exit }')
+  [ -n "$l_" ] && tracker_fields "$l_"
+}
+# A file of the watcher's of an issue of the tracker in t_*: $1 what (assigned, blocked), $2 the number. The tracker
+# labelled issue keeps the names it had before trackers (assigned-<n>, blocked-<n>, which the ETA and the page read).
+state_of() { if [ "$t_label" = issue ]; then echo "$W/$1-$2"; else echo "$W/$t_label-$1-$2"; fi; }
+# Whether the watcher acts on the issue of a session of the tracker in t_* (t_n its number): for issue-<n> always, as
+# before; for another tracker's label only where the watcher saw the issue assigned to the bot or bosun enqueue queued
+# it, so a session a person named so by hand (bosun-89) is never taken out of the queue, nor commented on.
+tracked() { [ "$t_label" = issue ] || [ -e "$(state_of assigned "$t_n")" ] || [ -e "$W/$t_label-$t_n.enqueued" ]; }
+# The job that holds a session's name ($1), queued or running, as "queued as s47"; nothing where none. False where the
+# queue did not answer.
+holder() { h_=$(jobs "$S") || return 1
+  printf '%s\n' "$h_" | awk -v n="[$1]" '($2 == "running" || $2 == "queued") && index($0, n) { print $2 " as s" $1; exit }'; }
 
 # A finished build's end (#78): its exit status, plainly ("exit 101": tests that fail are its session's), or the fault of
 # the machine that ended it: stopped (bosun stop, in the watcher's log), killed by a signal (task-spooler's -1 with "killed
@@ -432,13 +485,15 @@ stop() {
     q "$sock" -r "$id" > /dev/null || { echo "bosun stop: $j $name could not be taken out of the queue (has it just started?)" >&2; return 1; }
     log "$name: $j stopped $who: taken out of the queue"
     echo "stopped $j $name: taken out of the queue"
-    n=${job_label#issue-}
-    case $j:$n in s*:''|s*:*[!0-9]*|b*) return 0 ;; esac
-    # A queued issue's session: the bot is unassigned, so that the watcher does not queue it again, and says so.
-    gh issue edit "$n" -R "$R" --remove-assignee "$BOT" > /dev/null && echo "unassigned $BOT from #$n" ||
-      echo "bosun stop: $BOT could not be unassigned from #$n; the watcher may queue it again" >&2
-    bot issue comment "$n" -R "$R" --body "[dequeued] issue-$n was taken out of the queue on $(hostname -s), session s$id: stopped by the owner." > /dev/null ||
-      echo "bosun stop: the bot could not comment on #$n" >&2
+    case $j in b*) return 0 ;; esac
+    # A queued issue's session: its tracker's bot is unassigned, so that the watcher does not queue it again, and says
+    # so on the issue, in the issue's own tracker (#132).
+    load_trackers
+    tracker_of "$job_label" && tracked || return 0
+    gh issue edit "$t_n" -R "$t_repo" --remove-assignee "$t_bot" > /dev/null && echo "unassigned $t_bot from $t_repo#$t_n" ||
+      echo "bosun stop: $t_bot could not be unassigned from $t_repo#$t_n; the watcher may queue it again" >&2
+    as_bot "$t_bot" issue comment "$t_n" -R "$t_repo" --body "[dequeued] $job_label was taken out of the queue on $(hostname -s), session s$id: stopped by the owner." > /dev/null ||
+      echo "bosun stop: the bot could not comment on $t_repo#$t_n" >&2
     return 0
   fi
   case $job_label in run:*)   # a run (#128): its command runs in its caller's terminal, and is sent SIGTERM there
@@ -679,11 +734,13 @@ job_of() {
 plan_of() { (cd "$CHECKOUT" && wb plan list 2>/dev/null) | while read -r p; do
   git -C "$CHECKOUT" show "refs/watchbill/plans/$p:plan.yml" 2>/dev/null | grep -q "hash: '$1'" && { echo "$p"; break; }; done; }
 # <issue>-<words>: the first three words of over 3 letters of the title, lowercase, a-z and 0-9 only.
-plan_name() { t=$(gh issue view "$1" -R "$R" --json title -q .title) || return 1
+plan_name() { [ -n "$R" ] || { echo "bosun plan: no tracker is labelled issue (bosun tracker lists them)" >&2; return 1; }
+  t=$(gh issue view "$1" -R "$R" --json title -q .title) || return 1
   printf '%s\n' "$t" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' ' ' |
   awk -v n="$1" '{ for (i = 1; i <= NF && k < 3; i++) if (length($i) > 3) { w = w "-" $i; k++ } } END { print n w }'; }
 plan() {
   dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
+  load_trackers
   n=${1:-}; p=${2:-}; usage='bosun plan [-n] <issue> [<plan>]'
   case $n in ''|*[!0-9]*) echo "$usage" >&2; return 2 ;; esac
   # The branch pattern issue-{plan} would double the prefix (fa1k3n/watchbill#703).
@@ -707,8 +764,8 @@ plan() {
   echo "queued in plans as p$id: window plan-$n, wb start planner $p"
 }
 
-# The bot speaks on the issue as itself.
-bot() { GH_TOKEN=$(gh auth token --user "$BOT") gh "$@"; }
+# The bot speaks on the issue as itself: $1 its account (a tracker's bot), then the words of gh.
+as_bot() { ab_=$1; shift; GH_TOKEN=$(gh auth token --user "$ab_") gh "$@"; }
 
 # The watcher. Each act is one line in $W/watch.log; with -n it is only printed.
 log() { if [ "$dry" = 1 ]; then echo "would: $*"; else echo "$(date -Is) $*" >> "$W/watch.log"; fi; }
@@ -756,6 +813,73 @@ finished() { # $1 a session's label, $2 its start (epoch): its report is written
   after "repos/$R/issues/$n/comments?per_page=100" '[.[]|select(.body|startswith("[session] waits for the owner"))|.created_at][]' "$st" && { why="#$n waits for the owner"; return 0; }
   return 1
 }
+# The issues of the tracker in t_* (#132): an issue assigned to its bot starts a piece, once for each assignment; a
+# blocked one waits. A ready pull request of a repository its work is built in that no longer merges with main is
+# brought up to date: its issue is queued, once for each head. A draft whose session runs in its window is told so there,
+# once for each head (#87); a draft with no running session waits for its next one, which brings main in before it is
+# made ready. Each line of the log names the repository.
+watch_issues() {
+  if [ -n "$nob" ]; then :; else gh issue list -R "$t_repo" --assignee "$t_bot" --state open --limit 100 --json number -q '.[].number'; fi |
+  while read -r n; do
+    at=$(gh api "repos/$t_repo/issues/$n/events?per_page=100" \
+      -q "[.[]|select(.event==\"assigned\" and .assignee.login==\"$t_bot\")|.created_at]|last // \"\"")
+    af=$(state_of assigned "$n"); bf=$(state_of blocked "$n")
+    [ -n "$at" ] && [ "$(cat "$af" 2>/dev/null)" != "$at" ] || continue
+    # One session an issue: one queued or running, by the watcher or by hand, is not queued again.
+    if active "$t_label-$n"; then [ "$dry" = 1 ] || echo "$at" > "$af"; continue; fi
+    open=$(gh api "repos/$t_repo/issues/$n/dependencies/blocked_by" -q '[.[]|select(.state=="open")|"#\(.number)"]|join(", ")' 2>/dev/null)
+    if [ -n "$open" ]; then
+      [ "$(cat "$bf" 2>/dev/null)" = "$open" ] || log "$t_repo#$n: assigned to $t_bot, blocked by $open; waits"
+      [ "$dry" = 1 ] || echo "$open" > "$bf"
+      continue
+    fi
+    log "$t_repo#$n: assigned to $t_bot; queued $t_label-$n"
+    [ "$dry" = 1 ] && continue
+    "$0" enqueue "$t_name#$n" > /dev/null && { echo "$at" > "$af"; rm -f "$bf"; }
+  done
+  for repo_ in $t_builds; do
+    gh pr list -R "$repo_" --state open --json number,headRefName,headRefOid,isDraft,mergeable \
+      -q '.[]|select(.mergeable == "CONFLICTING")|"\(.number) \(.headRefName) \(.headRefOid) \(.isDraft)"' |
+    while read -r pr br head draft; do
+      n=$(printf '%s\n' "$br" | sed -n 's/^issue-\([0-9]*\)-.*/\1/p'); [ -n "$n" ] || continue
+      s_=$t_label-$n
+      if [ "$draft" = true ]; then
+        [ -e "$W/told-$pr-$head" ] && continue
+        running "$s_" || continue
+        tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$s_" || continue
+        log "$repo_ PR #$pr: no longer merges with main; told $s_"
+        [ "$dry" = 1 ] && continue
+        line="From the watcher: PR #$pr no longer merges with main, so no checks will run on it. Merge origin/main into $br"
+        line="$line (never rebase), resolve keeping both sides, test, push, then wait for CI. A conflict whose right result"
+        line="$line is not clear goes to the owner."
+        tmux send-keys -t "watchbill:$s_" -l "$line" && tmux send-keys -t "watchbill:$s_" Enter &&
+          : > "$W/told-$pr-$head"
+        continue
+      fi
+      [ -e "$W/uplift-$pr-$head" ] && continue
+      [ -z "$nob" ] || continue
+      active "$s_" && continue
+      log "$repo_ PR #$pr: no longer merges with main; queued $s_ to bring main in"
+      [ "$dry" = 1 ] && continue
+      "$0" enqueue "$t_name#$n" > /dev/null && : > "$W/uplift-$pr-$head"
+    done
+  done
+}
+# The reviews of the tracker in t_* (#132): a review requested from its bot on a pull request of a repository its work
+# is built in, whose branch is issue-<n>-..., starts a round of <label>-<n>, once.
+watch_reviews() {
+  for repo_ in $t_builds; do
+    gh pr list -R "$repo_" --search "review-requested:$t_bot is:open" --json number,headRefName -q '.[]|"\(.number) \(.headRefName)"' |
+    while read -r pr br; do
+      n=$(printf '%s\n' "$br" | sed -n 's/^issue-\([0-9]*\)-.*/\1/p')
+      [ -n "$n" ] || { log "$repo_ PR #$pr: review requested, but its branch $br names no issue"; continue; }
+      active "$t_label-$n" && continue
+      log "$repo_ PR #$pr: review requested from $t_bot; queued $t_label-$n"
+      [ "$dry" = 1 ] && continue
+      "$0" enqueue "$t_name#$n" > /dev/null && gh api -X DELETE "repos/$repo_/pulls/$pr/requested_reviewers" -f "reviewers[]=$t_bot" > /dev/null
+    done
+  done
+}
 watch() {
   # Each queue's slots are what fits the host, or a count set by hand in ~/.config/bosun/resources (web/resources.py has
   # the rule); a change is made with tsp -S. A running job is never stopped: past a lowered count, it ends as it would.
@@ -784,15 +908,25 @@ watch() {
     while IFS= read -r line; do log "$line"; done
   # Agent delegation (#113): where it is on and a check is due, the check, and each change typed into its window.
   if [ "$dry" = 1 ]; then python3 "$WEB/delegate.py" pass -n; else python3 "$WEB/delegate.py" pass; fi | tell_delegate
-  # The issues' labels and assignees, for the ETA of bosun, which asks no network itself.
-  gh issue list -R "$R" --state all --limit 1000 --json number,state,assignees,labels \
-    -q ".[]|\"\(.number) \(.state) \(any(.assignees[]; .login == \"$BOT\")) \([.labels[].name]|join(\" \"))\"" > "$W/issues.new" ||
-    rm -f "$W/issues.new"
+  # The trackers (#132): what is left out of their file is said once in the log, until the file changes.
+  load_trackers
+  why=$(python3 "$WEB/trackers.py" why)
+  if [ "$why" != "$(cat "$W/trackers-why" 2>/dev/null)" ]; then
+    [ -z "$why" ] || printf '%s\n' "$why" | while IFS= read -r line; do log "$line"; done
+    [ "$dry" = 1 ] || { if [ -n "$why" ]; then printf '%s\n' "$why" > "$W/trackers-why"; else rm -f "$W/trackers-why"; fi; }
+  fi
+  # The issues' labels and assignees, for the ETA of bosun, which asks no network itself: of the tracker labelled issue.
+  if [ -n "$R" ]; then
+    gh issue list -R "$R" --state all --limit 1000 --json number,state,assignees,labels \
+      -q ".[]|\"\(.number) \(.state) \(any(.assignees[]; .login == \"$BOT\")) \([.labels[].name]|join(\" \"))\"" > "$W/issues.new" ||
+      rm -f "$W/issues.new"
+  fi
   if [ -f "$W/issues.new" ] && [ "$dry" != 1 ]; then mv "$W/issues.new" "$W/issues"; else rm -f "$W/issues.new"; fi
   # The pull requests, into a file of their own first: a failed call keeps the last list, and with -n the list is
-  # read from outside $W, so a dry pass changes nothing there.
+  # read from outside $W, so a dry pass changes nothing there. Those of the tracker labelled issue, which finish its
+  # sessions and whose leftovers are listed.
   if [ "$dry" = 1 ]; then PRS=$(mktemp "${TMPDIR:-/tmp}/bosun-prs.XXXXXX"); else PRS=$(mktemp "$W/prs.tsv.XXXXXX"); fi
-  if ! gh pr list -R "$R" --state all --limit 200 --json number,headRefName,headRefOid,state,mergedAt,closedAt \
+  if [ -n "$R" ] && ! gh pr list -R "$R" --state all --limit 200 --json number,headRefName,headRefOid,state,mergedAt,closedAt \
     -q '.[]|[.number, .headRefName, .headRefOid, .state, (.mergedAt // ""), (.closedAt // "")]|@tsv' > "$PRS"; then
     rm -f "$PRS"; return 1
   fi
@@ -800,80 +934,46 @@ watch() {
   # The figures of the dashboard's charts of quality (#45), kept in $W/kpi: the issues' milestones and titles, the
   # defects' "Found in" of the project (asked at most every 15 minutes), and the marks of the comments that stop a piece.
   # web/kpi.py has what it reads and keeps; a failure there is said on standard error and stops nothing.
-  if [ "$dry" = 1 ]; then python3 "$WEB/kpi.py" fetch "$W" "$R" "$BOT" "$CHECKOUT" -n
+  if [ -z "$R" ]; then :
+  elif [ "$dry" = 1 ]; then python3 "$WEB/kpi.py" fetch "$W" "$R" "$BOT" "$CHECKOUT" -n
   else python3 "$WEB/kpi.py" fetch "$W" "$R" "$BOT" "$CHECKOUT"; fi
-  # An issue assigned to the bot starts a piece, once for each assignment; a blocked one waits.
-  gh issue list -R "$R" --assignee "$BOT" --state open --limit 100 --json number -q '.[].number' |
-  while read -r n; do
-    at=$(gh api "repos/$R/issues/$n/events?per_page=100" \
-      -q "[.[]|select(.event==\"assigned\" and .assignee.login==\"$BOT\")|.created_at]|last // \"\"")
-    [ -n "$at" ] && [ "$(cat "$W/assigned-$n" 2>/dev/null)" != "$at" ] || continue
-    if active "issue-$n"; then [ "$dry" = 1 ] || echo "$at" > "$W/assigned-$n"; continue; fi
-    open=$(gh api "repos/$R/issues/$n/dependencies/blocked_by" -q '[.[]|select(.state=="open")|"#\(.number)"]|join(", ")' 2>/dev/null)
-    if [ -n "$open" ]; then
-      [ "$(cat "$W/blocked-$n" 2>/dev/null)" = "$open" ] || log "#$n: assigned to $BOT, blocked by $open; waits"
-      [ "$dry" = 1 ] || echo "$open" > "$W/blocked-$n"
-      continue
-    fi
-    log "#$n: assigned to $BOT; queued issue-$n"
-    [ "$dry" = 1 ] && continue
-    "$0" enqueue "$n" > /dev/null && { echo "$at" > "$W/assigned-$n"; rm -f "$W/blocked-$n"; }
-  done
+  # Each tracker (#132) is read for what it queues, with its own bot, brief, label and needs. One whose brief is not
+  # there queues nothing ($nob), and says so once in the log; a running session of it is still told of its draft.
+  while IFS= read -r tl_ <&3; do
+    [ -n "$tl_" ] || continue
+    tracker_fields "$tl_"
+    [ "$t_issues" = on ] || [ "$t_reviews" = on ] || continue
+    nob=""
+    if [ ! -f "$t_brief" ]; then
+      nob=1
+      [ -e "$W/$t_name.nobrief" ] || log "tracker $t_name: its brief $t_brief is not there; nothing is queued from $t_repo"
+      [ "$dry" = 1 ] || : > "$W/$t_name.nobrief"
+    elif [ "$dry" != 1 ]; then rm -f "$W/$t_name.nobrief"; fi
+    if [ "$t_issues" = on ]; then watch_issues; fi
+    if [ "$t_reviews" = on ] && [ -z "$nob" ]; then watch_reviews; fi
+  done 3<<EOF
+$TL
+EOF
   # A queued issue that is closed, or no longer assigned to the bot, leaves the queue before it starts.
   # A running one is left running: bosun never stops a session; it says so once in the log.
   jobs "$S" | while read -r id state rest; do
-    name=$(label_of "$state" "$rest"); n=${name#issue-}
-    [ "$n" != "$name" ] || continue
+    name=$(label_of "$state" "$rest")
     case $state in queued|running) ;; *) continue ;; esac
-    info=$(gh issue view "$n" -R "$R" --json state,assignees -q '"\(.state) \([.assignees[].login]|join(","))"') || continue
+    tracker_of "$name" && tracked || continue
+    n=$t_n
+    info=$(gh issue view "$n" -R "$t_repo" --json state,assignees -q '"\(.state) \([.assignees[].login]|join(","))"') || continue
     case $info in
-      OPEN*",$BOT,"*|OPEN*" $BOT,"*|OPEN*",$BOT"|"OPEN $BOT") continue ;;
-      OPEN*) gone="$BOT is no longer assigned" ;;
-      *) gone="the issue is closed" ;;
+      OPEN*",$t_bot,"*|OPEN*" $t_bot,"*|OPEN*",$t_bot"|"OPEN $t_bot") continue ;;
+      OPEN*) gone="$t_bot is no longer assigned to $t_repo#$n" ;;
+      *) gone="$t_repo#$n is closed" ;;
     esac
     if [ "$state" = queued ]; then
       log "$name: taken out of the queue (s$id): $gone"
-      [ "$dry" = 1 ] || { q "$S" -r "$id" && bot issue comment "$n" -R "$R" --body "[dequeued] issue-$n was taken out of the queue on $(hostname -s), session s$id: $gone." > /dev/null; }
+      [ "$dry" = 1 ] || { q "$S" -r "$id" && as_bot "$t_bot" issue comment "$n" -R "$t_repo" --body "[dequeued] $name was taken out of the queue on $(hostname -s), session s$id: $gone." > /dev/null; }
     elif [ ! -e "$W/$name-s$id.unwanted" ]; then
       log "$name: $gone, but it is running (s$id); left running"
       [ "$dry" = 1 ] || : > "$W/$name-s$id.unwanted"
     fi
-  done
-  # A ready pull request that no longer merges with main is brought up to date: its issue is queued, once for
-  # each head. A draft whose session runs in its window is told so there, once for each head (#87); a draft with no
-  # running session waits for its next one, which brings main in before it is made ready.
-  gh pr list -R "$R" --state open --json number,headRefName,headRefOid,isDraft,mergeable \
-    -q '.[]|select(.mergeable == "CONFLICTING")|"\(.number) \(.headRefName) \(.headRefOid) \(.isDraft)"' |
-  while read -r pr br head draft; do
-    n=$(printf '%s\n' "$br" | sed -n 's/^issue-\([0-9]*\)-.*/\1/p'); [ -n "$n" ] || continue
-    if [ "$draft" = true ]; then
-      [ -e "$W/told-$pr-$head" ] && continue
-      running "issue-$n" || continue
-      tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "issue-$n" || continue
-      log "PR #$pr: no longer merges with main; told issue-$n"
-      [ "$dry" = 1 ] && continue
-      line="From the watcher: PR #$pr no longer merges with main, so no checks will run on it. Merge origin/main into $br"
-      line="$line (never rebase), resolve keeping both sides, test, push, then wait for CI. A conflict whose right result"
-      line="$line is not clear goes to the owner."
-      tmux send-keys -t "watchbill:issue-$n" -l "$line" && tmux send-keys -t "watchbill:issue-$n" Enter &&
-        : > "$W/told-$pr-$head"
-      continue
-    fi
-    [ -e "$W/uplift-$pr-$head" ] && continue
-    active "issue-$n" && continue
-    log "PR #$pr: no longer merges with main; queued issue-$n to bring main in"
-    [ "$dry" = 1 ] && continue
-    "$0" enqueue "$n" > /dev/null && : > "$W/uplift-$pr-$head"
-  done
-  # A review requested from the bot starts a round, once.
-  gh pr list -R "$R" --search "review-requested:$BOT is:open" --json number,headRefName -q '.[]|"\(.number) \(.headRefName)"' |
-  while read -r pr br; do
-    n=$(printf '%s\n' "$br" | sed -n 's/^issue-\([0-9]*\)-.*/\1/p')
-    [ -n "$n" ] || { log "PR #$pr: review requested, but its branch $br names no issue"; continue; }
-    active "issue-$n" && continue
-    log "PR #$pr: review requested from $BOT; queued issue-$n"
-    [ "$dry" = 1 ] && continue
-    "$0" enqueue "$n" > /dev/null && gh api -X DELETE "repos/$R/pulls/$pr/requested_reviewers" -f "reviewers[]=$BOT" > /dev/null
   done
   # A finished session frees its slot; a stuck one is marked stalled.
   jobs "$S" | while read -r id state rest; do
@@ -882,9 +982,9 @@ watch() {
     [ -z "$name" ] || plain "$name" || continue   # a label that is no plain name: no path is built from it
     st=$(epoch "$(info "$S" "$id" | sed -n 's/^Start time: //p')")
     where "s$id"   # a session placed on a backend over ssh (#126): its window and its report are there
-    if [ "$n" != "$name" ] && [ ! -e "$W/started-$id" ]; then
-      log "$name: started as s$id; said [started] on #$n"
-      [ "$dry" = 1 ] || { bot issue comment "$n" -R "$R" --body "[started] issue-$n has a slot on ${job_on:-$(hostname -s)}, session s$id. Watch it with \`bosun attach issue-$n\`." > /dev/null && : > "$W/started-$id"; }
+    if [ ! -e "$W/started-$id" ] && tracker_of "$name" && tracked; then   # a tracker's session says so on its issue
+      log "$name: started as s$id; said [started] on $t_repo#$t_n"
+      [ "$dry" = 1 ] || { as_bot "$t_bot" issue comment "$t_n" -R "$t_repo" --body "[started] $name has a slot on ${job_on:-$(hostname -s)}, session s$id. Watch it with \`bosun attach $name\`." > /dev/null && : > "$W/started-$id"; }
     fi
     if [ -n "$name" ] && finished "$name" "$st" "$job_host"; then
       log "$name: finished ($why)$waits; closed its window"
@@ -950,7 +1050,8 @@ watch() {
     log "$name: round ${rd:-?} of $p ended ($how); closed its window; said [planned] on #$n"
     [ "$dry" = 1 ] && continue
     tmux kill-window -t "watchbill:$name" 2>/dev/null
-    bot issue comment "$n" -R "$R" --body "[planned] $p round ${rd:-?}: $said" > /dev/null && : > "$W/$name-p$id.planned"
+    [ -n "$R" ] || continue
+    as_bot "$BOT" issue comment "$n" -R "$R" --body "[planned] $p round ${rd:-?}: $said" > /dev/null && : > "$W/$name-p$id.planned"
   done
   # The leftovers of a piece merged since the watcher began are listed once, for a person to remove.
   # bosun deletes nothing.
@@ -1005,6 +1106,9 @@ case "${1:-show}" in
       esac
     done
     plain "$n" || { echo "bosun session: a session's name is [A-Za-z0-9._-]+, not starting with a dot; its report is /var/tmp/<name>-report.md" >&2; exit 2; }
+    # One session a name, so one an issue (#132): a name queued or running is refused, naming its job.
+    h=$(holder "$n") || { echo "bosun session: the sessions queue did not answer; nothing was queued" >&2; exit 1; }
+    [ -z "$h" ] || { echo "bosun session: $n is already $h" >&2; exit 1; }
     q "$S" -L "$n" "$0" run-session ${o_on:+--on "$o_on"} ${o_needs:+--needs "$o_needs"} "$n" "$brief" ;;
   run-session) # the job of a session, run by tsp: its window is held by id, never by name
     shift; on=-; needs=-
@@ -1060,15 +1164,25 @@ case "${1:-show}" in
   plan) shift; plan "$@" ;;
   delegate) shift; delegate "$@" ;;
   enqueue) shift; dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
-         n=${1:?bosun enqueue [-n] <issue>}; case $n in *[!0-9]*) echo "bosun enqueue: an issue's number" >&2; exit 2 ;; esac
-         t=$HOME/.config/bosun/enqueue.md; f=/var/tmp/wb-$n-brief.md
-         [ $dry = 1 ] && { sed "s/{n}/$n/g" "$t"; exit 0; }
-         active "issue-$n" && { echo "bosun enqueue: issue-$n is already queued or running" >&2; exit 1; }
-         sed "s/{n}/$n/g" "$t" > "$f" && id=$("$0" session "issue-$n" "$f") || exit 1
+         # The issue's tracker (#132): <n> is the tracker labelled issue's, as before; <name>#<n> or <owner/name>#<n>
+         # another's. Its session is <label>-<n>, its brief the tracker's, {n} its number and {repo} its owner/name.
+         [ $# = 1 ] || { echo "bosun enqueue [-n] <n>|<name>#<n>|<owner/name>#<n>" >&2; exit 2; }
+         e_=$(python3 "$WEB/trackers.py" find "$1" 2>&1) || { echo "bosun enqueue: $e_" >&2; exit 2; }
+         IFS="$TAB" read -r e_label n e_repo e_bot t e_needs e_name <<EOF
+$e_
+EOF
+         name=$e_label-$n; [ "$e_needs" != - ] || e_needs=""
+         if [ "$e_label" = issue ]; then f=$REPORTS/wb-$n-brief.md; else f=$REPORTS/$name-brief.md; fi
+         [ -f "$t" ] || { echo "bosun enqueue: the brief $t of tracker $e_name is not there" >&2; exit 1; }
+         [ $dry = 1 ] && { sed "s/{n}/$n/g; s|{repo}|$e_repo|g" "$t"; exit 0; }
+         h=$(holder "$name") || exit 1
+         [ -z "$h" ] || { echo "bosun enqueue: $name is already $h" >&2; exit 1; }
+         sed "s/{n}/$n/g; s|{repo}|$e_repo|g" "$t" > "$f" && id=$("$0" session "$name" "$f" ${e_needs:+--needs "$e_needs"}) || exit 1
+         [ "$e_label" = issue ] || : > "$W/$name.enqueued"   # the watcher acts on its issue (tracked)
          echo "$id"
-         gh issue view "$n" -R "$R" --json assignees -q '.assignees[].login' | grep -qx "$BOT" ||
-           gh issue edit "$n" -R "$R" --add-assignee "$BOT" > /dev/null
-         bot issue comment "$n" -R "$R" --body "[enqueued] issue-$n is queued on $(hostname -s) as session s$id. Where it stands in the queue: \`bosun issue-$n\`." > /dev/null ;;
+         gh issue view "$n" -R "$e_repo" --json assignees -q '.assignees[].login' | grep -qx "$e_bot" ||
+           gh issue edit "$n" -R "$e_repo" --add-assignee "$e_bot" > /dev/null
+         as_bot "$e_bot" issue comment "$n" -R "$e_repo" --body "[enqueued] $name is queued on $(hostname -s) as session s$id. Where it stands in the queue: \`bosun $name\`." > /dev/null ;;
   out) shift; follow=0; [ "${1:-}" = -f ] && { follow=1; shift; }
        j=${1:?bosun out [-f] b<id>|s<id>|p<id>}; id=${j#?}
        case $j in
@@ -1096,6 +1210,16 @@ case "${1:-show}" in
           [ -n "$i" ] && where "s$i" && [ -n "$job_host" ] && exec ssh -t "$job_host" tmux attach $ro -t "watchbill:$n"
           exec tmux attach $ro -t "watchbill:$n" ;;
   stop) shift; stop "$@" ;;
+  tracker) shift
+           case ${1:-list} in
+             list|add) python3 "$WEB/trackers.py" "$@" ;;
+             set|remove)   # a tracker with a session queued or running keeps its label
+               a=$(jobs "$S") || { echo "bosun tracker $1: the sessions queue did not answer; nothing was changed" >&2; exit 1; }
+               a=$(printf '%s\n' "$a" | while read -r id state rest; do
+                 case $state in running|queued) printf 's%s:%s ' "$id" "$(label_of "$state" "$rest")" ;; esac; done)
+               BOSUN_ACTIVE=$a python3 "$WEB/trackers.py" "$@" ;;
+             *) echo "bosun tracker [add <owner/name> [<name>]|set <name> <key=value>...|remove <name>]" >&2; exit 2 ;;
+           esac ;;
   backend) shift
            case ${1:-list} in list|add|set|drain|check|remove) bk "$@" ;;
              *) echo "bosun backend [add <name> <user@host>|set <name> <key=value>...|drain <name>|check <name>|remove <name>]" >&2; exit 2 ;;

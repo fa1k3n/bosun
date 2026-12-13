@@ -10,6 +10,11 @@ of a queue (tsp -p of the job), or where its terminal is a pane of a window Bosu
 round (watchbill:<label>, as tmux list-panes -a says). Of the processes found, only the top one of a tree is a session: a
 `claude` under a `wb start` is that wb's, and its memory and CPU time count in it.
 
+The First Mate's own session (#123), the claude that wbq delegate start opened in the window watchbill:delegate, or one
+with WBQ_SESSION=delegate in its environment, is not outside either: its state is the Mate's symbol and pane on the page.
+Only the top one of such claudes is the Mate. What it runs is not the Mate's: a wb start or a claude under it is a
+session outside, the top of its own tree.
+
 The same table tells what a session in a window of Bosun's waits on (#89): the shell its claude runs for its newest tool
 call, its command after Claude Code's preamble, and since when it runs, where that is longer than a few minutes. It is
 worked out on each pass and nothing of it is kept.
@@ -46,6 +51,8 @@ KNOWN = 90             # a suspension's start is known where the process was las
 WAIT_SHOWN = 300       # seconds a session waits on one command before its row says so (#89)
 WAIT_WIDTH = 120       # the most characters of the command waited on that are shown
 SHELLS = ('bash', 'zsh', 'sh')
+MATE_WINDOW = 'watchbill:delegate'   # the First Mate's window, as wbq delegate start opens it (#113, #123)
+MATE_ENV = b'WBQ_SESSION=delegate'
 JOB_RE = re.compile(r'^(\d+)\s+(running)\s+\S+\s+(?:\[([^\]]*)\])?')
 
 
@@ -105,6 +112,12 @@ def read(proc=None):
                 'argv': [a.decode('utf-8', 'replace') for a in raw.split(b'\0') if a]}
         except (ValueError, IndexError):
             continue
+        if kind_of(out[int(name)]['argv']) == 'claude':   # the Mate's mark (#123): its environment, read for a claude alone
+            try:
+                with open(os.path.join(proc, name, 'environ'), 'rb') as f:
+                    out[int(name)]['mate'] = MATE_ENV in f.read().split(b'\0')
+            except OSError:
+                pass
     return out
 
 
@@ -151,6 +164,14 @@ def ancestors(procs, pid):
     return out
 
 
+def mate_pids(procs, panes):
+    """The First Mate's own session (#123): each claude in the window delegate or with WBQ_SESSION=delegate, but one
+    under another such claude (what the Mate runs has its window's terminal or its environment too)."""
+    marked = {p['pid'] for p in procs.values() if kind_of(p['argv']) == 'claude' and
+              (p.get('mate') or (p['tty'] and panes.get(p['tty']) == MATE_WINDOW))}
+    return {x for x in marked if not marked.intersection(ancestors(procs, x))}
+
+
 def find(procs, queue_pids=(), queue_ttys=(), panes=None):
     """The sessions outside the queues, the oldest first: each a dict of pid, kind, cmd, start, rss (of its tree), cpu
     (of its tree), state (running or suspended), terminal, and slot (whether it takes a session slot)."""
@@ -167,16 +188,17 @@ def find(procs, queue_pids=(), queue_ttys=(), panes=None):
             out.append(x)
             todo.extend(k for k in kids.get(x, []) if k not in out)
         return out
+    mates = mate_pids(procs, panes)
     found = []
     for p in procs.values():
         k = kind_of(p['argv'])
-        if not k:
+        if not k or p['pid'] in mates:
             continue
         up = ancestors(procs, p['pid'])
         if p['pid'] in queue_pids or queue_pids.intersection(up) or (p['tty'] and p['tty'] in queue_ttys):
             continue
-        if any(kind_of(procs[a]['argv']) for a in up):
-            continue   # a claude under a wb start is that wb's
+        if any(kind_of(procs[a]['argv']) and a not in mates for a in up):
+            continue   # a claude under a wb start is that wb's; what the Mate runs is not the Mate's
         t = tree(p['pid'])
         if p['tty'] in panes:
             term = panes[p['tty']]

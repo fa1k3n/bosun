@@ -19,7 +19,9 @@ lines, states, start times, memory, CPU time and terminals, and tmux list-panes 
 same table it reads what a running session or planner round waits on (#89): the command of its claude's newest tool
 call, and since when, where that is longer than a few minutes. It does nothing to the session.
 It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py) and -S, and a
-queue whose socket is not there is not asked at all (tsp would start a server for it). A Stop runs `wbq stop`, which does the stopping, and a drop `wbq move`. Agent delegation's Start, Stop and Check now, and the Settings page's autonomy, run `wbq delegate` (#113, #120); its state, /var/tmp/wbq/delegate.json, is read as the watcher keeps it. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
+queue whose socket is not there is not asked at all (tsp would start a server for it). It shows its own version, which
+`wbq --version` gives, read once at its start (an install restarts it), and the watchbill package installed, which
+`rpm -q` gives, read again only when the rpm database has changed (#122). A Stop runs `wbq stop`, which does the stopping, and a drop `wbq move`. Agent delegation's Start, Stop and Check now, and the Settings page's autonomy, run `wbq delegate` (#113, #120); its state, /var/tmp/wbq/delegate.json, is read as the watcher keeps it. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
 keeping 7 days, and, from its settings page with the token, ~/.config/wbq/resources; the watcher applies the slots
 with tsp -S on its next pass. Python's standard library only.
 """
@@ -46,6 +48,7 @@ import buildlog  # noqa: E402  a build's log: where it may be read from, what fa
 import outside  # noqa: E402  the sessions running on the host outside the queues, from /proc (#66)
 import waits as wait_rule  # noqa: E402  a report that waits for the owner, and the pull request it names (#99)
 import delegate  # noqa: E402  Agent delegation: its state, which the watcher keeps (#113)
+import question  # noqa: E402  Claude Code's question dialog in a session's window (#124)
 
 PORT = int(os.environ.get('WBQ_WEB_PORT', '8642'))
 BIND = os.environ.get('WBQ_WEB_BIND', '127.0.0.1')
@@ -77,6 +80,11 @@ KEEPALIVE = 15
 ID_OF = {'builds': 'b', 'sessions': 's', 'plans': 'p'}
 # wbq itself, which the page's Stop runs (wbq web says where it is)
 WBQ = os.environ.get('WBQ_BIN') or shutil.which('wbq') or os.path.expanduser('~/.local/bin/wbq')
+# The rpm command and the folder of its database, whose change (dnf installed or removed a package) has the wb installed
+# read again; a trial may point them elsewhere.
+RPM = os.environ.get('WBQ_RPM') or 'rpm'
+RPMDB = os.environ.get('WBQ_RPMDB') or '/usr/lib/sysimage/rpm'
+BOSUN_COMMIT = 'https://github.com/fa1k3n/bosun/commit/'
 STOP_ANSWER = 8   # seconds the page waits for wbq stop; a session's clean end may take up to a minute more
 JOB_RE = re.compile(r'^(\d+)\s+(queued|running|finished|skipped|allocating)\s+(.*)$')
 LABEL_RE = re.compile(r'\[([^\]]*)\]')
@@ -238,6 +246,11 @@ def capture(label):
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout.split('\n') if r.returncode == 0 else None
+
+
+def ssh_host():
+    """This host's short name, as the page shows it: where a session's window is reached over ssh."""
+    return os.uname().nodename.split('.')[0]
 
 
 def windows():
@@ -1055,10 +1068,43 @@ def logged_only(sessions, log):
             for x in logged_sessions(log) if x['id'] not in in_tsp]
 
 
+PLAIN_LABEL = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')   # as wbq's plain(): no path is built from another
+
+
+def questions(sessions):
+    """The running sessions whose window shows a question (#124), as the watcher's pass found it and keeps it in
+    <label>-s<id>.question until the dialog is gone: {(label, id): (the question, since when)}."""
+    out = {}
+    for j in sessions:
+        if j.get('state') != 'running' or not PLAIN_LABEL.match(j.get('label') or ''):
+            continue
+        p = f"{W}/{j['label']}-s{j['id']}.question"
+        try:
+            with open(p, encoding='utf-8', errors='replace') as f:
+                text = f.read().strip()
+            t = int(os.path.getmtime(p))   # whole seconds: the log's line that it was notified is never before it
+        except OSError:
+            continue
+        out[(j['label'], j['id'])] = (text[:ONE_LINE] or 'a question', t)
+    return out
+
+
+def question_rows(sessions):
+    """A row of Waits for you for each running session at a question (#124), linked to its issue where it names one."""
+    rows = []
+    for (label, ident), (text, t) in questions(sessions).items():
+        n = issue_of(label)
+        rows.append({'queue': 'sessions', 'id': ident, 'label': label, 'issue': n, 'why': 'question', 'text': text,
+                     'url': f'https://github.com/{REPO}/issues/{n}' if n else None, 'link': f'#{n}' if n else None,
+                     'stopped': t})
+    return rows
+
+
 def waiting(sessions, done, log, issues, now=None):
     """The rows of Waits for you, from the sessions' queue, the finished rows (done: of any queue, the sessions' with
     their outcome), the watcher's log and its issues file. Sets "waits" on each finished session that waits, and
-    "waits_aged" on one that has left after 7 days (#99), which History says."""
+    "waits_aged" on one that has left after 7 days (#99), which History says. A running session at a question in its
+    window (#124) is a row too, from when the watcher saw it, until the dialog is gone."""
     now = time.time() if now is None else now
     for d in done:
         if d['queue'] == 'sessions':
@@ -1077,7 +1123,10 @@ def waiting(sessions, done, log, issues, now=None):
         m = re.match(r'^\S+: started as s(\d+)', ln['text'])
         if m:
             starts.append({'id': int(m.group(1)), 'label': ln['name'], 'issue': issue_of(ln['name']), 'start': ln['t']})
-    return for_you(done, starts, issues, KPI_COMMENTS.get(), pr_of, pr_of_report, now, number_gone)
+    out = for_you(done, starts, issues, KPI_COMMENTS.get(), pr_of, pr_of_report, now, number_gone) + \
+        question_rows(sessions)
+    out.sort(key=lambda w: (w['stopped'] or 0, w['id']), reverse=True)
+    return out
 
 
 def for_you_now():
@@ -1261,12 +1310,15 @@ def collect():
     running, queued, done = [], [], []
     build_kinds, plan_median = job_medians(queues)
     on = waits_now(now) if any(j['state'] == 'running' for q in ('sessions', 'plans') for j in queues[q]) else {}
+    asks = questions(queues['sessions'])
     for q in ('sessions', 'plans', 'builds'):
         for j in queues[q]:
             if j['state'] == 'running':
                 stalled = os.path.exists(f"{W}/{j['label']}-s{j['id']}.stalled")
                 r = {**base(j), 'state': 'stalled' if stalled else 'running', 'start': j.get('start'),
                      'window': j['label'] in wins if q != 'builds' else None}
+                if q == 'sessions' and (j['label'], j['id']) in asks:
+                    r['question'] = asks[(j['label'], j['id'])][0]   # it waits for the owner (#124)
                 if q != 'builds' and f"watchbill:{j['label']}" in on:
                     r['wait'] = on[f"watchbill:{j['label']}"]   # the command it waits on, for long (#89)
                 if q == 'sessions' and j['label'] in etas:
@@ -1344,10 +1396,11 @@ def collect():
         if d in whours:
             whours[d] += (w['to'] - w['from']) / 3600
     return {
-        'host': os.uname().nodename.split('.')[0], 'repo': REPO, 'cpus': os.cpu_count(),
+        'host': ssh_host(), 'repo': REPO, 'cpus': os.cpu_count(),
         'slots': {q: {'used': counts[q], 'total': sl.get(q),
                       **({'outside': sum(1 for o in outs if o['slot'])} if q == 'sessions' else {})} for q in SOCKS},
         'outside': outs,
+        'about': about(),   # which Bosun runs, and the wb it watches (#122)
         'stop': res.token() is not None,   # the Stop buttons show only where a token is set
         'waits_for_you': for_you_,
         'delegate': delegate.page(delegate.load(DELEGATE), delegate.WINDOW in wins),
@@ -1496,7 +1549,12 @@ def job_log(queue, ident, start=0):
          'first': 0, 'total': 0, 'lines': [], 'failure': [], 'sections': []}
     if queue != 'builds':
         got = capture(j['label']) if j['state'] == 'running' else None
-        if got is not None:
+        ask = question.find(got) if got is not None else None
+        if ask is not None:   # a question waits (#124): the dialog as the window shows it, and how to answer it
+            got = got[ask['top']:ask['foot'] + 1]
+            d.update(source='window', lines=got, total=len(got), question={
+                'text': ask['text'], 'attach': f"ssh -t {ssh_host()} tmux attach -t watchbill:{j['label']}"})
+        elif got is not None:
             got = [x for x in got if buildlog.plain(x).strip()][-WINDOW_LINES:]
             d.update(source='window', lines=got, total=len(got))
         return d
@@ -1565,6 +1623,68 @@ def change_settings(auth, body):
         return 400, {'error': err}
     res.write(res.path(), conf)
     return 200, settings()
+
+
+# ---- which Bosun runs, and the wb it watches (#122) ----
+
+VERSION_RE = re.compile(r'(?:^|-g)([0-9a-f]{7,40})(?:-dirty)?$')   # the commit of `git describe --tags --always --dirty`
+_bosun = {}   # Bosun's version, once read
+_wb = {}      # the wb installed, with the signature of the rpm database it was read at
+
+
+def commit_url(v):
+    """The commit on GitHub of a version as install.sh writes it (v0.1.0-90-g34955e1, or 34955e1 with no tag; -dirty
+    where it was built with changes, from that commit); None for dev, unknown, or a tag alone."""
+    m = VERSION_RE.search(v or '')
+    return BOSUN_COMMIT + m.group(1) if m else None
+
+
+def bosun_version():
+    """wbq's version, as install.sh writes it into the wbq it installs: read once, as an install restarts this server."""
+    if 'v' not in _bosun:
+        try:
+            out = subprocess.run([WBQ, '--version'], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ''
+        m = re.fullmatch(r'wbq (\S+)\s*', out)
+        _bosun['v'] = m.group(1) if m else 'unknown'
+    return _bosun['v']
+
+
+def rpmdb_sig():
+    """When the rpm database last changed: the times of its files (the sqlite database and its journal, or the older
+    Packages), so that a query, which touches only the shared memory file, does not count."""
+    sig = []
+    for n in ('rpmdb.sqlite', 'rpmdb.sqlite-wal', 'Packages'):
+        try:
+            sig.append((n, os.stat(os.path.join(RPMDB, n)).st_mtime_ns))
+        except OSError:
+            pass
+    return tuple(sig)
+
+
+def wb_installed():
+    """The watchbill package installed, `rpm -q watchbill`: (its version-release, None), or (None, why not). Read again
+    only when the rpm database has changed, not on each state."""
+    sig = rpmdb_sig()
+    if _wb.get('sig') != sig or 'v' not in _wb:
+        try:
+            p = subprocess.run([RPM, '-q', '--qf', '%{VERSION}-%{RELEASE}', 'watchbill'], capture_output=True,
+                               text=True, timeout=10)
+            v = re.sub(r'\.(fc|el)\d+(_\d+)?$', '', p.stdout.strip())  # the dist tag says nothing of which wb
+            _wb['v'] = (v, None) if p.returncode == 0 and v else (None, 'not installed')
+        except OSError:
+            _wb['v'] = (None, 'unknown: there is no rpm here')
+        except subprocess.SubprocessError:
+            _wb['v'] = (None, 'unknown: rpm did not answer')
+        _wb['sig'] = sig
+    return _wb['v']
+
+
+def about():
+    v = bosun_version()
+    wb, note = wb_installed()
+    return {'bosun': v, 'bosun_url': commit_url(v), 'wb': wb, 'wb_note': note}
 
 
 # ---- stopping a job: the page runs `wbq stop`, the same code as the command line ----

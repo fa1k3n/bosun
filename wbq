@@ -69,7 +69,7 @@
 # wbq watch [-n]                      once: start an issue assigned to the bot or a review requested from it,
 #                                     take a queued issue out of the queue when it is closed or the bot unassigned,
 #                                     say [started] on an issue whose session got a slot, close the window of a finished
-#                                     session, mark a stuck one stalled, close a planner's window after its round's [end]
+#                                     session, mark a stuck one stalled (one at a question waits for the owner), close a planner's window after its round's [end]
 #                                     and comment [planned], list a merged piece's leftovers (it removes nothing; it never
 #                                     runs wb accept), keep the figures of the dashboard's charts of quality, send the owner's phone one
 #                                     notification for each row coming into Waits for you (~/.config/wbq/notify.env); -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
@@ -668,13 +668,31 @@ watch() {
     fi
     if [ -n "$name" ] && finished "$name" "$st"; then
       log "$name: finished ($why)$waits; closed its window"
-      [ "$dry" = 1 ] || { tmux kill-window -t "watchbill:$name" 2>/dev/null; rm -f "$W/$name-s$id.hash" "$W/$name-s$id.stalled"; }
+      [ "$dry" = 1 ] || { tmux kill-window -t "watchbill:$name" 2>/dev/null; rm -f "$W/$name-s$id.hash" "$W/$name-s$id.stalled" "$W/$name-s$id.question"; }
       continue
     fi
-    h=$(tmux capture-pane -p -t "watchbill:$name" 2>/dev/null | sha256sum | cut -c1-16)
+    # The window is read once: its hash for a stall, and Claude Code's question dialog (#124), which web/question.py
+    # finds. A question waits for the owner: it is kept in $W/<label>-s<id>.question, which Waits for you and the
+    # notification read, until the dialog is gone; a window at a question is never marked stalled.
+    pane=$(tmux capture-pane -p -t "watchbill:$name" 2>/dev/null)
+    h=$(printf '%s\n' "$pane" | sha256sum | cut -c1-16)
+    ask=""; qf="$W/$name-s$id.question"
+    if [ -n "$name" ] && printf '%s\n' "$pane" | grep -qi 'enter to select.*esc to cancel'; then
+      ask=$(printf '%s\n' "$pane" | python3 "$WEB/question.py" line)
+    fi
+    if [ -n "$ask" ]; then
+      if [ "$(cat "$qf" 2>/dev/null)" != "$ask" ]; then
+        log "$name: s$id asks the owner: $ask"
+        [ "$dry" = 1 ] || printf '%s\n' "$ask" > "$qf"
+      fi
+      [ "$dry" = 1 ] || rm -f "$W/$name-s$id.stalled"
+    elif [ -n "$name" ] && [ -e "$qf" ]; then
+      log "$name: s$id has had its question answered"
+      [ "$dry" = 1 ] || rm -f "$qf"
+    fi
     if [ "$(cat "$W/$name-s$id.hash" 2>/dev/null)" != "$h" ]; then
       [ "$dry" = 1 ] || { echo "$h" > "$W/$name-s$id.hash"; rm -f "$W/$name-s$id.stalled"; }
-    elif [ ! -e "$W/$name-s$id.stalled" ] && [ -n "$(find "$W/$name-s$id.hash" -mmin +"$STALL")" ]; then
+    elif [ -z "$ask" ] && [ ! -e "$W/$name-s$id.stalled" ] && [ -n "$(find "$W/$name-s$id.hash" -mmin +"$STALL")" ]; then
       log "$name: stalled, its window unchanged for $STALL minutes; left running"
       [ "$dry" = 1 ] || : > "$W/$name-s$id.stalled"
     fi

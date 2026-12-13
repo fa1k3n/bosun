@@ -1,0 +1,29 @@
+⏺ Read(web/server.py)
+  ⎿  Read 2028 lines
+
+⏺ Bash(cd /var/tmp/bosun-122 && python3 -m unittest discover -s tests 2>&1 | tail -3)
+  ⎿  Ran 812 tests in 41.207s
+
+     OK
+
+⏺ The tests are green. Two things in the issue are left to the owner before I open
+  the pull request.
+
+────────────────────────────────────────────────────────────────────────────────
+ ←  ☐ Release  ☐ Format  ✔ Submit  →
+
+Should the change to the JSON form wait for the next format, or go in now as a
+field added?
+
+❯ 1. Wait for the next format
+     The field is added with format 4, which the owner decides.
+  2. Add the field now
+     A field may be added within a format; the extension ignores it.
+  3. Type something.
+────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+enter to select · esc to cancel
+
+
+

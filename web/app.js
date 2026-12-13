@@ -935,7 +935,7 @@ function runningCells(x) {
   if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', outcomePill(j)]);
   if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
   return head.concat([since(j.start), barCell(j), etaCell(j),
-    (j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
+    (j.question ? pill('waits for you', 'bg-amber-950 text-amber-300') : j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
 }
 // What a running session or planner round waits on, where it has waited on one command longer than a few minutes
 // (#89): the command's own words and for how long, from the server's look at its process tree. The page only says it.
@@ -966,7 +966,8 @@ function historyCells(x) {
 // ---- Waits for you (#83): every finished session that stopped for the owner, until its piece moves on (server.py's
 // for_you works it out each time). A row: the session, its decision in one line, a link to the comment or the pull
 // request, and since when; a click on it opens the session in the pane, as its row in History does. ----
-const WHY = { report: 'its report', 'changes requested': 'a review requests changes', comment: 'its last [session] comment' };
+const WHY = { report: 'its report', 'changes requested': 'a review requests changes', comment: 'its last [session] comment',
+  question: 'a question in its window (#124)' };
 function waitsRows(list) {
   // on a phone (#92) a row is 44 px high, its decision is cut with an ellipsis, and when it stopped is for the wide page
   const narrow = [' max-md:whitespace-nowrap max-md:py-0', ' max-md:w-full max-md:max-w-0 max-md:truncate max-md:py-0',
@@ -1410,7 +1411,9 @@ const SETTING_LABEL = (k) => WARN_LABEL[k] || (k === 'delegate_every_min' ? 'Che
 function renderSettings() {
   if (view !== 'settings') return;
   const d = settingsData;
-  const notices = `<div class="mb-4 max-w-2xl">${noticeSettings(noticeKinds)}</div>`;
+  const notices = `<div class="mb-4 max-w-2xl">${noticeSettings(noticeKinds)}</div>` +
+    `<div class="mb-4 max-w-2xl rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">Version</div>
+    <div id="settings-about" class="mt-1 text-slate-400">${aboutHtml(state && state.about)}</div></div>`;
   if (!d) { $('view-settings').innerHTML = notices + `<p class="text-slate-500">${esc(settingsNote || 'Loading…')}</p>`; return; }
   const ro = !d.writable, dis = ro ? 'disabled' : '';
   const field = (k) => `<label class="flex items-center justify-between gap-3 py-1"><span class="text-slate-400">${esc(SETTING_LABEL(k))}</span>
@@ -1726,13 +1729,14 @@ function hitsOf(d, q) {
   return out;
 }
 // The whole of it, drawn into its own element: the failure first, then the log in sections that fold, with a search and
-// the raw log. A session's window is its last lines.
+// the raw log. A session's window is its last lines; at a question (#124), the dialog as the window shows it, and the
+// command that reaches the window over ssh to answer it.
 function drawLog() {
   const v = logView, d = v.d, el = v.el;
   if (!el) return;
   const body = el.querySelector('[data-log-body]'), follow = !body || atEndOf(body), top = body ? body.scrollTop : 0;
   if (d.queue !== 'builds') {
-    el.innerHTML = h3('Its window') + (d.source === 'window'
+    el.innerHTML = (d.question ? h3('Its question') + `<p class="mb-1.5 text-slate-300">It waits for you. Answer it in its window: <code class="select-all break-all text-xs text-slate-200">${esc(d.question.attach)}</code></p>` : h3('Its window')) + (d.source === 'window'
       ? `<div data-log-body class="max-h-96 overflow-auto rounded border border-slate-800 bg-slate-950 p-2 font-mono text-xs leading-5 text-slate-300">${d.lines.map((l) => `<div class="whitespace-pre-wrap break-all">${ansiHtml(l) || ' '}</div>`).join('')}</div>`
       : '<p class="text-slate-500">Its window is closed.</p>');
     const b = el.querySelector('[data-log-body]');
@@ -2263,7 +2267,9 @@ function unseenOf(bell, seen) {
   return bell.filter((n) => n.t > seen).length;
 }
 // A toast stays 5 seconds, a failure (or a summary that holds one) 10.
+// A toast to reload stays until it is closed or clicked (#122).
 function toastMs(n) {
+  if (n.reload) return 0;
   return n.kind === 'failed' || (n.items || []).some((x) => x.kind === 'failed') ? 10000 : 5000;
 }
 // The Settings page's choice of kinds, kept in this browser.
@@ -2294,13 +2300,13 @@ function showToast(n) {
     '<button type="button" data-toast-close aria-label="Close" title="Close" class="-my-1 -mr-1.5 flex h-7 w-7 shrink-0 items-center justify-center rounded opacity-70 hover:bg-black/30 hover:opacity-100 phone:h-11 phone:w-11">×</button>';
   let left = toastMs(n), from = Date.now(), timer = 0;
   const close = () => { clearTimeout(timer); el.remove(); };
-  const run = () => { from = Date.now(); timer = setTimeout(close, left); };
-  el.addEventListener('pointerenter', () => { clearTimeout(timer); left = Math.max(1000, left - (Date.now() - from)); });
+  const run = () => { from = Date.now(); if (left) timer = setTimeout(close, left); };
+  el.addEventListener('pointerenter', () => { clearTimeout(timer); if (left) left = Math.max(1000, left - (Date.now() - from)); });
   el.addEventListener('pointerleave', run);
   el.querySelector('[data-toast-close]').addEventListener('click', (e) => { e.stopPropagation(); close(); });
   el.querySelector('[data-toast-open]').addEventListener('click', (e) => {
     e.stopPropagation(); close();
-    if (n.key) openPane('job/' + n.key); else setBell(true);
+    if (n.reload) location.reload(); else if (n.key) openPane('job/' + n.key); else setBell(true);
   });
   box.append(el);
   while (box.children.length > TOAST_MAX) box.firstElementChild.remove();
@@ -2349,6 +2355,28 @@ document.addEventListener('change', (e) => {
 });
 renderBell();
 
+// ---- which Bosun runs, and the wb it watches (#122): at the foot of the left panel and on the Settings page. Bosun's
+// version links to its commit on GitHub where it names one. An install restarts the server, which then reports its new
+// version: a page open from before, whose scripts are the old ones, says once that it should be reloaded. ----
+function aboutHtml(a) {
+  if (!a) return '';
+  const v = a.bosun_url ? `<a href="${esc(a.bosun_url)}" target="_blank" rel="noopener" title="Its commit on GitHub" class="text-sky-400 hover:underline">${esc(a.bosun)}</a>` : esc(a.bosun);
+  return `<span>Bosun ${v}</span> · <span title="The watchbill package installed on the server (rpm -q watchbill)">wb ${esc(a.wb || a.wb_note || 'unknown')}</span>`;
+}
+// The version the page was loaded with, whether it was told of another, and whether this state tells it now.
+function updateOf(seen, next) {
+  const v = next && next.about && next.about.bosun;
+  if (!v) return { ...seen, toast: false };
+  if (seen.loaded == null) return { loaded: v, told: false, toast: false };
+  const toast = !seen.told && v !== seen.loaded;
+  return { loaded: seen.loaded, told: seen.told || toast, toast };
+}
+let update = {};
+function renderAbout() {
+  const h = aboutHtml(state && state.about);
+  for (const el of [$('about'), $('settings-about')]) if (el && el.innerHTML !== h) el.innerHTML = h;
+}
+
 // ---- live: the stream reconnects by itself, and is opened again if it closes ----
 function connect() {
   const es = new EventSource('/events');
@@ -2357,7 +2385,10 @@ function connect() {
   es.onmessage = (ev) => {
     const next = JSON.parse(ev.data);
     notify(state, next);
+    update = updateOf(update, next);
+    if (update.toast) showToast({ kind: 'update', text: 'Bosun was updated: reload', tone: 'amber', reload: true });
     state = next;
+    renderAbout();
     skew = state.now - Date.now() / 1000;
     $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour12: false });
     renderTables();

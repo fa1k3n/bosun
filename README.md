@@ -113,6 +113,11 @@ resident memory of its tree), its terminal (its tmux `session:window`, "an ssh t
 state, running or **suspended** (state `T`, as after Ctrl-Z), with since when where the dashboard saw it stop. There is
 no Stop for them: they are not Bosun's to stop. `wbq` lists them too, under "outside the queues".
 
+The First Mate's own session (#123) is not outside the queues: the `claude` in the window `delegate` that `wbq delegate
+start` opened, or one with `WBQ_SESSION=delegate` in its environment. Its state is the Mate's symbol and its pane, and it
+takes no slot. What it runs is not its: a `wb start` or a `claude` under it is a session outside, as any other, and a
+session it queued is the queue's.
+
 An outside `wb start <role> …` has the bar "of its median" and an ETA, as a session has (#109), from the median length
 of that role's earlier runs as Bosun has seen them. The watcher's pass logs a line when it first sees one, `outside: wb
 start planner <plan> (pid <pid> from <start>): seen`, and one when it no longer sees it, `…: ended; planner ran
@@ -161,6 +166,13 @@ no CPU time for an hour (the last two from what the dashboard has seen since it 
   `[planned] <plan> round <n>: <k> questions open`, or `ready to accept (wb accept <plan>)`, or, for a round that did
   not complete, `ended <how> (wb status <plan>)`.
 - **A stuck session**, its window unchanged for `WBQ_STALL` minutes (30), shows as `stalled`. It is never stopped.
+- **A session at a question** (#124), its window showing Claude Code's question dialog, is not stalled: it waits for
+  the owner. The pass reads each window once (`tmux capture-pane`), for its hash and for the dialog, which
+  `web/question.py` finds: the foot `enter to select · esc to cancel` (case ignored, with anything between) among the
+  window's last 3 lines with words, a `❯` on a numbered option above it, and the question the paragraph above option 1,
+  its wrapped lines joined. The words quoted higher up in the window are no dialog. The log says
+  `<label>: s<id> asks the owner: <the question>`, and the question is kept in `<label>-s<id>.question` until the
+  dialog is gone (`<label>: s<id> has had its question answered`). It stands in Waits for you meanwhile.
 - **A merged piece** (merged after the watcher first ran) has its leftovers under `/var/tmp` listed once in
   the log, for a person to remove: `wb-<n>`, `wb-<n>-…`, `wb-<n><letter>`, `wb-<n><letter>-…`. A checkout
   with work on no remote is listed as kept. wbq deletes nothing.
@@ -177,7 +189,9 @@ no CPU time for an hour (the last two from what the dashboard has seen since it 
   [ntfy](https://ntfy.sh): the row's label and "waits for you" (`issue-651 waits for you`), never words of the
   decision or the report. A tap opens the page. Each row is notified once: the log says `<label>: s<id> waits for you;
   notified the owner's phone`, and the next pass reads it. A later stop of the same label is a new session, so a new
-  row, and notifies again. A send that fails is logged once and tried again on the next pass; it never stops the pass.
+  row, and notifies again. A question in a session's window (#124) sends the title `Question: <label>` and the
+  question in one line, and a tap opens its pane (`WBQ_NOTIFY_PAGE` with `#job/sessions/<id>`); a new question in the
+  same session notifies again. A send that fails is logged once and tried again on the next pass; it never stops the pass.
   It is off unless set, in `~/.config/wbq/notify.env` (`web/notify.py`):
 
   ```
@@ -371,7 +385,11 @@ rows, a group that holds a match is shown open.
 Above them, **Waits for you** (#83), shown only while it holds something: every finished session that stopped for the
 owner, until its piece moves on. A session is in where a line of its report's first 5 begins with `waits for the owner` (#76, #99),
 where it ended on a review that requests changes, or where its issue's last `[session]` comment, said after it began,
-starts `[session] waits for the owner` (or the watcher's log says it ended on one). It leaves by itself where a newer
+starts `[session] waits for the owner` (or the watcher's log says it ended on one). A running session is in, at once,
+while its window shows a question (#124), with the question, from when the watcher saw it until the dialog is gone;
+its row in Running says `waits for you`, and its pane shows the dialog as the window shows it and the command that
+reaches the window to answer it, `ssh -t <host> tmux attach -t watchbill:<label>` (the host's short name, as the page
+shows it). A finished session leaves by itself where a newer
 session of its label or issue started or waits in the queue (#85), its issue's pull request was merged after it began, or its issue was closed.
 A session whose label names no issue (`bosun-89`, `vsc-101`) leaves where the pull request its report names is merged
 or closed (its first link to a pull request, else its first `<owner>/<repo>#<n>`, else its first `PR #<n>` in
@@ -473,6 +491,14 @@ server. The bell in the header lists the last 20, newest first, with a count of 
 Settings page chooses which kinds give a notice. Both are kept in the browser (`localStorage`, `wbq-web.notices` and
 `wbq-web.notice-kinds`). They are not the browser's notifications: those stay ntfy's, for the phone. On a phone the
 header shows the logo without the word Bosun, to make room for the bell.
+
+**Which Bosun, and which wb** (#122). The foot of the left panel and the Settings page show Bosun's version, as
+`install.sh` writes it into the wbq it installs (`wbq --version`, e.g. `v0.1.0-90-g34955e1`), linked to that commit on
+GitHub (`dev`, `unknown` or a tag alone has no link), and beside it the `wb` installed on the server, `rpm -q watchbill`
+(or "not installed", or "unknown" where there is no rpm). The server reads its own version once, at its start; an
+install restarts it. It reads the wb installed at its start and again only when the rpm database has changed (a `dnf`
+install), never on each push. A page open across an install sees the server report another version, and says once, in
+a toast that stays until it is closed, "Bosun was updated: reload"; a click on it reloads the page.
 
 **On the home screen** (#104). Added to an iPhone's home screen, the page shows Bosun's icon, `web/icon-180.png`
 (`web/icon-512.png` for the manifest, `web/manifest.webmanifest`), and opens full screen, without Safari's bars, the

@@ -1,0 +1,15 @@
+⏺ Bash(gh issue view 124 -R fa1k3n/bosun --json body)
+  ⎿  A session whose window shows a question waiting (Claude Code's dialog:
+     the lines `enter to select · esc to cancel` at its foot, read with
+     `tmux capture-pane`) is not stalled: it waits for the owner.
+     ❯ 1. an option quoted in the issue
+     enter to select · esc to cancel
+
+⏺ I have read the issue. Now the code.
+
+✻ Thinking…
+
+────────────────────────────────────────────────────────────────────────────────
+> 
+────────────────────────────────────────────────────────────────────────────────
+  ? for shortcuts

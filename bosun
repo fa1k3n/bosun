@@ -959,7 +959,7 @@ EOF
   jobs "$S" | while read -r id state rest; do
     name=$(label_of "$state" "$rest")
     case $state in queued|running) ;; *) continue ;; esac
-    tracker_of "$name" && tracked || continue
+    if ! tracker_of "$name" || ! tracked; then continue; fi
     n=$t_n
     info=$(gh issue view "$n" -R "$t_repo" --json state,assignees -q '"\(.state) \([.assignees[].login]|join(","))"') || continue
     case $info in

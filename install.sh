@@ -106,7 +106,7 @@ if [ ! -e "$NEW_CONFIG/trackers" ]; then
     "${repos:-fa1k3n/watchbill fa1k3n/bosun fa1k3n/watchbill-vscode}"
   stamp=$(date +%Y%m%d%H%M%S)
   for f in "$NEW_CONFIG"/*.env; do
-    [ -f "$f" ] && grep -Eq "$SETTING" "$f" || continue
+    if [ ! -f "$f" ] || ! grep -Eq "$SETTING" "$f"; then continue; fi
     cp -p "$f" "$f.$stamp"
     sed -i -E "/$SETTING/d" "$f"
     echo "moved BOSUN_REPO and BOSUN_DELEGATE_REPOS out of $f (kept as it was in $f.$stamp)"

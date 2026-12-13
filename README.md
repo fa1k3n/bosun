@@ -113,6 +113,11 @@ resident memory of its tree), its terminal (its tmux `session:window`, "an ssh t
 state, running or **suspended** (state `T`, as after Ctrl-Z), with since when where the dashboard saw it stop. There is
 no Stop for them: they are not Bosun's to stop. `wbq` lists them too, under "outside the queues".
 
+The First Mate's own session (#123) is not outside the queues: the `claude` in the window `delegate` that `wbq delegate
+start` opened, or one with `WBQ_SESSION=delegate` in its environment. Its state is the Mate's symbol and its pane, and it
+takes no slot. What it runs is not its: a `wb start` or a `claude` under it is a session outside, as any other, and a
+session it queued is the queue's.
+
 An outside `wb start <role> …` has the bar "of its median" and an ETA, as a session has (#109), from the median length
 of that role's earlier runs as Bosun has seen them. The watcher's pass logs a line when it first sees one, `outside: wb
 start planner <plan> (pid <pid> from <start>): seen`, and one when it no longer sees it, `…: ended; planner ran

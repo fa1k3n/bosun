@@ -1,0 +1,183 @@
+// The interfaces of Bosun (#140), each found in the code on main at 9e912bf: the page's API (every route of
+// web/server.py's do_GET and do_POST, tagged #read or #act, with what guards it today), the command's words (every
+// branch of bosun's last case), and what Bosun asks of wb, the forge, tmux, task-spooler, ntfy and Claude Code.
+// The rule for wb is the extension's: its JSON forms only. Every read beyond them is a relationship tagged
+// #difference in bosun.c4 and records.c4.
+
+model {
+
+  pageApi = contract "The page's API" {
+    technology 'HTTP/1.1 on BOSUN_WEB_BIND:BOSUN_WEB_PORT (127.0.0.1:8642); JSON; Server-Sent Events'
+    description 'What the page calls, and nothing else. A read is open to whoever reaches the port; an act needs Authorization: Bearer <BOSUN_WEB_TOKEN>, compared in constant time, and is refused (403) where no token is set'
+
+    staticFiles = route 'GET the page files' {
+      #read
+      technology 'GET /, /index.html, /app.css, /app.js, /icon-180.png, /icon-512.png, /manifest.webmanifest'
+      description 'The page, served from the folder of server.py. Guard: none'
+    }
+
+    events = route 'GET /events' {
+      #read
+      technology 'Server-Sent Events'
+      description 'The whole state, pushed on each change, a keep-alive every 15 seconds. The page lives on it. Guard: none'
+    }
+
+    state = route 'GET /api/state' {
+      #read
+      technology 'JSON'
+      description 'The same state once. The page does not call it. Guard: none'
+    }
+
+    samplesRoute = route 'GET /api/samples' {
+      #read
+      technology 'JSON; ?hours= from 0.25 to 168'
+      description 'The samples of the host in at most 300 buckets, for the resource page. Guard: none'
+    }
+
+    job = route 'GET /api/job/<queue>/<id>' {
+      #read
+      technology 'JSON; queue builds, sessions, plans or held'
+      description "A job's detail: its issue and pull request, its builds, the watcher's lines, tokens, outcome, report head, a planner's rounds. Guard: none"
+    }
+
+    log = route 'GET /api/log/<queue>/<id>' {
+      #read
+      technology 'JSON; ?from=<line>'
+      description "A build's log with its failure first and its sections, or a session's or planner's window, its last lines. Guard: none"
+    }
+
+    logEvents = route 'GET /api/log/<queue>/<id>/events' {
+      #read
+      technology 'Server-Sent Events'
+      description 'The same as it grows, a line a second at most; it ends when the job ends. Guard: none'
+    }
+
+    logRaw = route 'GET /api/log/<queue>/<id>/raw' {
+      #read
+      technology 'text/plain, as an attachment'
+      description "A build's whole log. Guard: none"
+    }
+
+    settingsRead = route 'GET /api/settings' {
+      #read
+      technology 'JSON'
+      description 'The resources settings, defaults, what fits, the host, whether a token is set, the autonomy and its texts. Guard: none'
+    }
+
+    settingsWrite = route 'POST /api/settings' {
+      #act
+      technology 'JSON object of settings, 4096 bytes at most'
+      description 'Changes ~/.config/bosun/resources, the one file the server writes itself. Guard: the token'
+    }
+
+    stop = route 'POST /api/stop/<queue>/<id>' {
+      #act
+      technology 'no body'
+      description 'Runs bosun stop <b|s|p><id> (a planner round is refused). Guard: the token'
+    }
+
+    move = route 'POST /api/move/<queue>/<id>/<before|after>/<id>' {
+      #act
+      technology 'no body'
+      description 'Runs bosun move <name> before|after <name>, the jobs taken by name. Guard: the token'
+    }
+
+    backend = route 'POST /api/backend/<add|set|drain|check|remove>' {
+      #act
+      technology 'JSON {name, host, set}, 4096 bytes at most'
+      description 'Runs bosun backend with the words checked first. Guard: the token'
+    }
+
+    delegate = route 'POST /api/delegate/<start|stop|check|autonomy>' {
+      #act
+      technology 'JSON {issues} or {level}, 1024 bytes at most'
+      description 'Runs bosun delegate with the issues (digits and spaces) or the level. Guard: the token'
+    }
+  }
+
+  commandWords = contract "The command's words" {
+    technology 'bosun <word> …; exit 0 done, 1 refused, 2 used wrongly'
+    description "The words of bosun. A person's words are completed by bosun.bash; the queue runs the four job words, which no person types"
+    metadata {
+      person ['show', 'out', 'attach', 'stop', 'clear', 'move', 'build', 'buildwait', 'session', 'run', 'queue', 'backend', 'enqueue', 'plan', 'delegate', 'watch', 'web', 'statusline', 'version', 'help']
+      jobs ['run-build', 'run-session', 'run-plan', 'run-hold']
+      forms ['bosun queue --mine --format json: {"format":1,"jobs":[…]}']
+    }
+  }
+
+  wbJsonForms = contract "wb's JSON forms" {
+    technology 'one JSON line, format 1'
+    description 'What Bosun may read of wb, as the extension: today wb status <plan> --format json alone, for the questions of a plan'
+    metadata {
+      forms ['status']
+    }
+  }
+
+  forgeCalls = contract 'What Bosun asks of the forge' {
+    technology 'gh, as the owner; gh with GH_TOKEN of the bot for its comments'
+    description 'Every call of the command, the watcher and its modules'
+    metadata {
+      reads ['gh issue list (all, 1000; assigned to the bot)', 'gh issue view (state, assignees, title)', 'gh pr list (all, 200; open with mergeable; review-requested:bot; open with checks and reviews, per repository)', 'gh pr view (state)', 'gh api issues/<n>/events', 'gh api issues/<n>/dependencies/blocked_by', 'gh api pulls/<pr>/reviews', 'gh api issues/<n>/comments', 'gh api search/issues', 'gh project item-list <project> --owner <owner>']
+      writes ['gh issue edit --add-assignee / --remove-assignee <bot>', 'gh issue comment as the bot: [enqueued], [started], [dequeued], [planned]', 'gh api -X DELETE pulls/<pr>/requested_reviewers']
+    }
+  }
+
+  tmuxUse = contract 'What Bosun asks of tmux' {
+    technology 'the tmux session watchbill, here or over ssh'
+    description 'Windows by name: <label>, plan-<issue>, delegate, home (never closed)'
+    metadata {
+      commands ['new-window -d -P -e BOSUN_SESSION=<label> -c <checkout>', 'send-keys (claude …, the brief line, wb start planner, Escape, /exit, [bosun] lines, a note to a draft session)', 'capture-pane -p [-e]', 'list-windows', 'list-panes -a', 'display-message pane_current_command', 'kill-window', 'attach [-r]', 'has-session, new-session -d (on a backend)']
+    }
+  }
+
+  tspUse = contract 'What Bosun asks of task-spooler' {
+    technology 'tsp with TS_SOCKET=/var/tmp/bosun/<queue>.sock, read whole within 10 seconds'
+    description 'The server keeps the queue; Bosun reads its text output'
+    metadata {
+      flags ['-L <label> (queue)', '-l (list)', '-i (info)', '-p (pid)', '-S [n] (slots)', '-r (remove)', '-k (kill)', '-U a-b (swap)', '-w (wait)', '-o (output file)', '-C (clear)']
+    }
+  }
+
+  ntfyMessage = contract 'The notification' {
+    technology 'POST <BOSUN_NOTIFY_SERVER>/<BOSUN_NOTIFY_TOPIC>, headers Title and Click'
+    description '"<label> waits for you"; or, for a question in a window, the title "Question: <label>" and the question in one line. Click: the page address, with #job/sessions/<id> for a question. Once a row'
+  }
+
+  statusLine = contract "Claude Code's status line" {
+    technology 'bosun statusline, given the status line JSON on standard input'
+    description "Keeps rate_limits.five_hour and seven_day (used_percentage, resets_at) alone, for Claude's usage on the page"
+  }
+
+  reportForm = contract "A session's report and marks" {
+    technology '/var/tmp/<label>-report.md; comments on the issue'
+    description 'A session is finished when its report is written after it began, or for issue-<n> when the bot approves the head, requests changes, a comment starts [session] waits for the owner, or the pull request is merged or closed. A report waits for the owner where one of its first 5 lines begins "waits for the owner"'
+  }
+
+  // ---- who meets each ----
+  bosun.page -> pageApi 'calls'
+  bosun.server.handler -> pageApi 'serves'
+  pageApi.settingsWrite -> bosun.server.acts 'is'
+  pageApi.stop -> bosun.server.acts 'is'
+  pageApi.move -> bosun.server.acts 'is'
+  pageApi.backend -> bosun.server.acts 'is'
+  pageApi.delegate -> bosun.server.acts 'is'
+  bosun.command -> commandWords 'has'
+  bosun.server.acts -> commandWords 'stop, move, backend, delegate'
+  wb -> wbJsonForms 'prints'
+  bosun.command -> forgeCalls 'makes'
+  bosun.watcher -> forgeCalls 'makes'
+  forgeCalls -> gh 'through'
+  bosun.command -> tmuxUse 'uses'
+  bosun.watcher -> tmuxUse 'uses'
+  bosun.server.hub -> tmuxUse 'reads'
+  tmuxUse -> tmux 'of'
+  bosun.queues -> tspUse 'answers'
+  tspUse -> taskSpooler 'of'
+  bosun.server.notify -> ntfyMessage 'sends'
+  ntfyMessage -> ntfy 'to'
+  runners -> statusLine 'gives'
+  bosun.server.resources -> statusLine 'keeps'
+  runners -> reportForm 'write'
+  bosun.watcher -> reportForm 'reads'
+
+}

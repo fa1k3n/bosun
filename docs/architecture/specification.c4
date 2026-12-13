@@ -1,0 +1,42 @@
+// The kinds of element and the tags of Bosun's architecture (#140), as fa1k3n/watchbill's docs/architecture/ has them,
+// with three kinds of its own: a record (a file or a store Bosun keeps or reads), a route of the page's API, and a
+// secret. Each difference of today's main from what it should be carries the tag #difference and a sentence under
+// `difference` in its metadata, so that the view "differences" shows them.
+
+specification {
+  element person
+  element system
+  element container
+  element component
+  element contract
+  element library
+
+  element record {
+    style {
+      shape storage
+    }
+  }
+
+  element route {
+    style {
+      shape rectangle
+    }
+  }
+
+  element secret {
+    style {
+      shape storage
+      color red
+    }
+  }
+
+  // A difference of today's main from #137, #139, #65 or the rules of CLAUDE.md
+  tag difference
+  // How a record is kept: written once and never changed, appended to, or changed in place
+  tag once
+  tag appended
+  tag changed
+  // A route's role: it only reads, or it acts
+  tag read
+  tag act
+}

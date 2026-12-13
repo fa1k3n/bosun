@@ -1,0 +1,275 @@
+// The records of Bosun (#140): every file or store it keeps or reads, where it is (paths as the code has them, under
+// BOSUN_ROOT /var/tmp/bosun, BOSUN_CONFIG ~/.config/bosun and BOSUN_REPORTS /var/tmp), how it is kept (#once: written
+// once and never changed; #appended: lines added; #changed: changed or replaced in place), and who writes and reads it.
+// Secrets are of the kind `secret`. The records Bosun only reads of others are at the end, outside the system.
+
+model {
+
+  extend bosun {
+
+    queueState = record 'The queue of jobs' {
+      #changed
+      #difference
+      technology 'in the memory of each task-spooler server: /var/tmp/bosun/builds.sock, sessions.sock, plans.sock'
+      description 'Each job: its id, state, label, command, slots, times and exit. Lost when a server stops; ids start again'
+      metadata {
+        difference "What holds is the memory of a server, changed in place, not records written once as wb keeps its own; Bosun keeps its checks, placements and runs so, and the rest not (#139 line 4)"
+      }
+    }
+
+    tsOutput = record "task-spooler's output files" {
+      #appended
+      technology '/var/tmp/bosun/ts-out.* (TMPDIR is /var/tmp/bosun)'
+      description "A job's output as task-spooler keeps it; the page reads a build's log from it where it has no log of its own"
+    }
+
+    buildLogs = record 'Build logs' {
+      #appended
+      technology '/var/tmp/bosun/logs/b<id>.log'
+      description "A build's output as it runs, a file its command wrote with > copied in at its end, and a line where it was stopped; removed when the queue forgets the job"
+    }
+
+    watchLog = record "The watcher's log" {
+      #appended
+      technology '/var/tmp/bosun/watch/watch.log'
+      description 'One line an act, with its time: queued, started, finished, stopped, moved, stalled, a question, a notification, a backend, the First Mate. The history of sessions past BOSUN_KEEP, the ETA and the charts are worked out from it'
+    }
+
+    issuesList = record "The issues' list" {
+      #changed
+      technology '/var/tmp/bosun/watch/issues'
+      description 'Each issue of BOSUN_REPO: number, state, whether the bot is assigned, labels; replaced on each pass, so that bosun asks no network for its ETA'
+    }
+
+    prsList = record 'The pull requests list' {
+      #changed
+      technology '/var/tmp/bosun/watch/prs.tsv'
+      description 'The last 200 pull requests: number, branch, head, state, merged and closed times; replaced on each pass, the last kept where a call fails'
+    }
+
+    reportPrs = record 'The pull requests the reports name' {
+      #changed
+      technology '/var/tmp/bosun/watch/report-prs.tsv'
+      description 'Repository, number, state, merged and closed times of the pull requests named by the reports of Waits for you whose label names no issue'
+    }
+
+    kpiFiles = record 'The figures of the charts' {
+      #changed
+      technology '/var/tmp/bosun/watch/kpi/issues.json, found-in.json, comments.json, asked.json'
+      description 'Issues with milestones and titles; the defects of the project with Found in; the marks of comments (time and kind) and the first line of the last [session] comment; when each was asked'
+    }
+
+    marks = record "The watcher's marks" {
+      #changed
+      technology '/var/tmp/bosun/watch/: assigned-<n>, blocked-<n>, started-<id>, told-<pr>-<head>, uplift-<pr>-<head>, <label>-s<id>.hash, .stalled, .question, .unwanted, <label>-p<id>.planned, since, cleaned'
+      description 'What the watcher has done or seen, so that it acts once: some written once, some changed or removed (.hash, .stalled, .question, blocked-, assigned-), cleaned appended'
+    }
+
+    delegateState = record "Agent delegation's state" {
+      #changed
+      technology '/var/tmp/bosun/delegate.json, with delegate.json.lock'
+      description 'On or off, since when, the issues awaited, the last check and its result, what it saw, the last changes sent, the autonomy; changed by each start, stop, check and pass'
+    }
+
+    checks = record 'Backend checks' {
+      #once
+      technology '/var/tmp/bosun/backends/<name>/check-<epoch>.json'
+      description 'One check of a backend: reachable, wb, whether wb check passed, OS, what it has, load and cores. The newest is what holds'
+    }
+
+    placements = record 'Placements' {
+      #once
+      technology '/var/tmp/bosun/backends/placed/<s|b><id>.<epoch>'
+      description 'The backend a job was placed on, written before it starts; the newest record of an id is its job'
+    }
+
+    runRecords = record 'Run records' {
+      #once
+      technology '/var/tmp/bosun/run/<key>.json, <key>.granted, <key>.done'
+      description "A bosun run: its user, the caller's pid and process group, backend, folder and command; then its grant; then its exit status"
+    }
+
+    claudeLimits = record "Claude's usage" {
+      #changed
+      technology '/var/tmp/bosun/claude-limits.json'
+      description "The plan's 5-hour and 7-day windows, their per cent used and when they reset, as bosun statusline keeps them"
+    }
+
+    claudeSettings = record "Claude's settings for a session" {
+      #changed
+      technology '/var/tmp/bosun/claude-settings.json'
+      description 'The status line command, bosun statusline, written again before each claude Bosun starts here'
+    }
+
+    samplesFile = record 'Samples of the host' {
+      #appended
+      technology '/var/tmp/bosun/web/samples.jsonl'
+      description 'Load, memory, swap in and out, slots and Claude usage every 30 seconds; rewritten each hour to keep 7 days'
+    }
+
+    resourcesFile = record 'The resources settings' {
+      #changed
+      technology '~/.config/bosun/resources, key=value'
+      description "What each kind of job needs, the host's reserve, slots set by hand, Claude's budget, the warnings' thresholds, delegate_every_min"
+    }
+
+    backendsFile = record 'The backends file' {
+      #changed
+      technology '~/.config/bosun/backends, <name>.<key>=value'
+      description 'Each backend: host, slots of sessions and builds, a build cap, available, has, checkouts, drain; its order is the order jobs are offered'
+    }
+
+    webEnv = secret 'web.env' {
+      #changed
+      technology '~/.config/bosun/web.env, written by hand (chmod 600 advised)'
+      description 'BOSUN_WEB_TOKEN, the one token of every act of the page; BOSUN_WEB_BIND and BOSUN_WEB_PORT. systemd gives it to the server as its environment; resources.py reads the token from the file at each act'
+    }
+
+    notifyEnv = secret 'notify.env' {
+      #changed
+      technology '~/.config/bosun/notify.env, written by hand (chmod 600 advised)'
+      description "BOSUN_NOTIFY_SERVER, BOSUN_NOTIFY_TOPIC (a secret: whoever knows it reads the notifications) and BOSUN_NOTIFY_PAGE, read on each pass"
+    }
+
+    enqueueBrief = record 'The brief of a queued issue' {
+      #changed
+      #difference
+      technology '~/.config/bosun/enqueue.md, installed from enqueue.md; a changed copy kept with a date'
+      description 'The brief bosun enqueue turns into a session brief: how a piece of fa1k3n/watchbill is run, reviewed and readied, on this server'
+      metadata {
+        difference 'Our own process, our accounts and the build server and its container images, shipped as the product brief (#137 line 9); it runs a whole review outside wb, which #65 retires when watchbill #649 to #651 land, and they have'
+      }
+    }
+
+    briefs = record 'Session briefs' {
+      #changed
+      technology '/var/tmp/wb-<n>-brief.md (bosun enqueue), /var/tmp/delegate-brief.md (the skill delegate); copied to the same path on a backend'
+      description 'What a session or the First Mate is told to read and run first'
+    }
+
+    reports = record 'Session reports' {
+      #changed
+      #difference
+      technology '/var/tmp/wb-<n>-report.md for issue-<n>, /var/tmp/<label>-report.md for another label; on the backend where the session ran'
+      description 'Written by a session when it is done; one of its first 5 lines beginning "waits for the owner" puts it in Waits for you. A report from before the session began is ignored'
+      metadata {
+        difference 'Kept in /var/tmp, where any local user may write a file of that name: the watcher ends a session on it. The roles of #137 lines 4 to 7 do not reach the files yet'
+      }
+    }
+
+    browserStore = secret "The browser's storage" {
+      #changed
+      #difference
+      technology 'localStorage: bosun-web.token, bosun-web.cards, .nested, .panel, .groups, .notices, .notices.seen, .notice-kinds'
+      description "The token, asked once and kept; a person's cards, folds, panel, notices and their kinds"
+      metadata {
+        difference 'The shared token is kept in the browser, readable by any script of the page, until a session of a login replaces it (#137 lines 4 and 5; #139 line 2)'
+      }
+    }
+
+    installed = record 'The installed files' {
+      #changed
+      #difference
+      technology '~/.local/bin/bosun (its VERSION written in), ~/.local/share/bosun/web/, ~/.local/share/bash-completion/completions/bosun, ~/.config/systemd/user/bosun-*'
+      description 'What install.sh puts in the user home; an install overwrites them and restarts the server'
+      metadata {
+        difference 'In a user home, not an RPM (#137 line 10)'
+      }
+    }
+  }
+
+  // ---- the records Bosun only reads of others ----
+
+  transcripts = record "Claude Code's transcripts" {
+    technology '~/.claude/projects/<the checkout path>/'
+    description 'The sessions of the checkout, their subagents included; Bosun reads timestamp, sessionId, message.model and message.usage alone'
+  }
+
+  orgFile = record "wb's organisation file" {
+    technology '/etc/watchbill/organisation.yml'
+    description "The organisation's policy for wb: its runners, their uses: and their planner's model"
+  }
+
+  wbRefs = record "wb's records in the checkout" {
+    technology 'refs/watchbill/jobs/*, refs/watchbill/plans/* in BOSUN_CHECKOUT'
+    description 'The jobs and plans wb records in git; the plans refs are fetched from origin into the checkout by the watcher'
+  }
+
+  ghStore = secret "gh's store" {
+    technology "gh's own configuration and keyring, on the build server and on each backend"
+    description "The forge tokens of the owner's account and of the bot's. Bosun asks gh auth token --user <bot> for one gh call at a time, and writes no token"
+  }
+
+  // ---- who keeps each ----
+  bosun.queues -> bosun.queueState 'keeps'
+  bosun.queues -> bosun.tsOutput 'writes'
+  bosun.command -> bosun.buildLogs 'writes as a build runs; a stop appends; removes with the job'
+  bosun.command -> bosun.watchLog 'appends: stop, move, delegation, a job waiting for a backend'
+  bosun.watcher -> bosun.watchLog 'appends each act'
+  bosun.watcher -> bosun.issuesList 'replaces'
+  bosun.watcher -> bosun.prsList 'replaces'
+  bosun.watcher -> bosun.marks 'writes, changes and removes'
+  bosun.watcher -> bosun.buildLogs 'removes with the job'
+  bosun.server.waits -> bosun.reportPrs 'replaces'
+  bosun.server.kpi -> bosun.kpiFiles 'replaces'
+  bosun.server.kpi -> wbRefs "fetches the plans' refs into the checkout"
+  bosun.server.delegateRules -> bosun.delegateState 'changes'
+  bosun.server.backendRules -> bosun.checks 'writes once'
+  bosun.server.backendRules -> bosun.placements 'writes once'
+  bosun.server.backendRules -> bosun.backendsFile 'changes (bosun backend)'
+  bosun.server.runs -> bosun.runRecords 'writes the record once'
+  bosun.command -> bosun.runRecords 'writes the grant and the exit once'
+  bosun.server.resources -> bosun.claudeLimits 'replaces (bosun statusline)'
+  bosun.command -> bosun.claudeSettings 'writes before each claude'
+  bosun.server.samples -> bosun.samplesFile 'appends; rewrites hourly'
+  bosun.server.acts -> bosun.resourcesFile 'changes (the Settings page)'
+  itAdmin -> bosun.resourcesFile 'changes by hand'
+  itAdmin -> bosun.webEnv 'writes by hand'
+  itAdmin -> bosun.notifyEnv 'writes by hand'
+  bosun.installer -> bosun.enqueueBrief 'installs'
+  bosun.installer -> bosun.installed 'installs'
+  bosun.command -> bosun.briefs 'writes wb-<n>-brief.md; copies a brief to a backend'
+  bosun.mate -> bosun.briefs 'reads delegate-brief.md'
+  runners -> bosun.reports 'write when done'
+  runners -> bosun.briefs 'read'
+  bosun.page -> bosun.browserStore 'keeps the token and the choices'
+  runners -> transcripts 'write'
+  wb -> wbRefs 'records'
+
+  // ---- who reads each ----
+  bosun.command -> bosun.queueState 'reads'
+  bosun.server.hub -> bosun.queueState 'reads'
+  bosun.server.buildlog -> bosun.buildLogs 'reads'
+  bosun.server.buildlog -> bosun.tsOutput 'reads where there is no log'
+  bosun.command -> bosun.tsOutput 'bosun out, where there is no log'
+  bosun.server.hub -> bosun.watchLog 'reads'
+  bosun.server.eta -> bosun.watchLog 'reads the lengths'
+  bosun.server.notify -> bosun.watchLog 'reads what was notified'
+  bosun.server.hub -> bosun.issuesList 'reads'
+  bosun.command -> bosun.issuesList 'reads for the ETA'
+  bosun.server.hub -> bosun.prsList 'reads'
+  bosun.server.hub -> bosun.reportPrs 'reads'
+  bosun.server.hub -> bosun.kpiFiles 'reads'
+  bosun.server.hub -> bosun.marks 'reads blocked-, .stalled, .question'
+  bosun.server.hub -> bosun.delegateState 'reads'
+  bosun.server.backendRules -> bosun.checks 'reads the newest'
+  bosun.server.backendRules -> bosun.placements 'reads'
+  bosun.server.backendRules -> bosun.backendsFile 'reads'
+  bosun.server.runs -> bosun.runRecords 'reads'
+  bosun.server.hub -> bosun.claudeLimits 'reads'
+  runners -> bosun.claudeSettings 'read (claude --settings)'
+  bosun.server.resources -> bosun.resourcesFile 'reads'
+  bosun.server.resources -> bosun.webEnv 'reads the token at each act'
+  systemd -> bosun.webEnv "gives it to the server's environment"
+  bosun.server.notify -> bosun.notifyEnv 'reads on each pass'
+  bosun.command -> bosun.enqueueBrief 'reads (bosun enqueue)'
+  bosun.watcher -> bosun.reports 'reads the time and the first 5 lines, here or over ssh'
+  bosun.server.hub -> bosun.reports 'reads the head'
+  bosun.server.tokens -> transcripts 'reads the usage fields'
+  bosun.server.wbFiles -> orgFile 'reads with a reader of its own'
+  bosun.server.wbFiles -> wbRefs 'reads the subjects of the plans refs'
+  bosun.command -> wbRefs 'reads job.yml and plan.yml (bosun plan)'
+  bosun.watcher -> wbRefs "reads [end] and [stamp]; fetches the plans' refs"
+  gh -> ghStore 'keeps the tokens'
+
+}

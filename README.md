@@ -44,6 +44,8 @@ the roles; it decides only when and where a job runs, and holds no rule.
 It is a tool for building Watchbill, kept apart from it. `wb` never needs it, and it holds no rule of
 Watchbill's process: the briefs say how a piece is run, and in time `wb start` decides what may start.
 
+Its architecture, in C4, with the decisions it asks of the owner, is in [docs/architecture/](docs/architecture/README.md).
+
 ## Use
 
 ```

@@ -1,0 +1,75 @@
+// Bosun in its landscape (#140): the people and the systems around it, drawn from the code on main at 9e912bf.
+// Bosun's model stands alone: it does not import fa1k3n/watchbill's model, so `wb` is a system of its own here, and
+// Bosun reads it only as the processes and files named in interfaces.c4. Joining Watchbill's whole model (its
+// docs/architecture/REPOS and whole.sh, as the extension and the adapters are joined) is a later step.
+// The containers of Bosun are in bosun.c4, its records in records.c4, the interfaces in interfaces.c4, the trust
+// boundaries in the views of views.c4.
+
+model {
+
+  itAdmin = person 'IT' {
+    description 'Runs and administers Bosun for an organisation: installs it, sets its resources, backends and the First Mate, stops and moves jobs. Today the owner, alone'
+  }
+
+  teamPerson = person "A team's person" {
+    description "Follows their own jobs across every repository and machine, and is reached when away. Today the owner, who is IT too"
+  }
+
+  wb = system 'wb' {
+    technology 'Rust, an RPM, on the build server and on each backend'
+    description 'Watchbill: the rules of the work, on one machine. Bosun runs it as a process and reads its JSON forms, and, today, more (see interfaces.c4)'
+  }
+
+  forge = system 'GitHub: the forge and the tracker' {
+    technology 'HTTPS, through gh'
+    description 'Where the work comes from and goes to: issues, pull requests, reviews, the project of defects. The only tracker and forge today'
+  }
+
+  ntfy = system 'ntfy' {
+    technology 'HTTPS POST to <server>/<topic>'
+    description "A notification server: a person's phone subscribes to the topic. Its address is a setting; the README's example is the public ntfy.sh"
+  }
+
+  backends = system 'Backends over ssh' {
+    technology 'ssh -o BatchMode=yes -o ConnectTimeout=5'
+    description 'Machines that run sessions and builds, each with its own slots, wb, tmux, Claude and checkout. Nothing of Bosun is installed there: Bosun reaches them over ssh alone'
+  }
+
+  runners = system 'Model runners' {
+    technology 'Claude Code (claude), and the runners of the organisation file'
+    description 'The agents that do the work. wb starts them for its roles (wb start); Bosun today also starts claude itself, in a tmux window, for a queued session and for the First Mate'
+  }
+
+  tmux = system 'tmux' {
+    technology 'the tmux session watchbill, on the build server and on each backend'
+    description 'Holds a window for each session, planner round and the First Mate, shared with the person who attaches to it'
+  }
+
+  systemd = system 'systemd, the user manager' {
+    technology 'user units, systemd-run --user --scope'
+    description "Runs the watcher's timer and the server's service, and caps a build's memory in a scope of its own"
+  }
+
+  host = system 'The host' {
+    technology 'Linux: /proc, /proc/vmstat, the rpm database, /etc/os-release'
+    description 'The build server itself: its memory, cores, load, processes and the packages installed'
+  }
+
+  taskSpooler = library 'task-spooler' {
+    technology "tsp, Fedora's package"
+    description "One machine's queue of commands, a server on a socket. Bosun runs three of them as its queues (bosun.c4)"
+  }
+
+  gh = library 'gh' {
+    technology "the GitHub CLI, logged in as the owner and as the bot"
+    description 'Every call of Bosun to the forge goes through it; it keeps the tokens in its own store'
+  }
+
+  itAdmin -> bosun 'administers: settings, backends, the First Mate, stop and move'
+  teamPerson -> bosun 'follows their jobs, on the page and with the command'
+  bosun -> teamPerson 'notifies when a job waits for them, through ntfy'
+  runners -> wb 'run under wb start, in its view'
+  wb -> forge 'reads a job in, pushes its records'
+  gh -> forge 'calls, as the owner or as the bot'
+
+}

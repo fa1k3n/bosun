@@ -14,6 +14,6 @@ jobs:
         run: dnf install -y --setopt=install_weak_deps=False ShellCheck python3 gawk /usr/bin/node
       - uses: actions/checkout@v4
       - name: ShellCheck
-        run: shellcheck wbq install.sh web/build-css.sh && shellcheck -s bash wbq.bash
+        run: shellcheck bosun install.sh web/build-css.sh && shellcheck -s bash bosun.bash
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v

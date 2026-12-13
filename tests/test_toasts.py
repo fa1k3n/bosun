@@ -221,7 +221,7 @@ class Text(unittest.TestCase):
         self.assertIn('phone\\:inset-x-2', self.css)
 
     def test_kept_in_the_browser_and_not_the_systems_notifications(self):
-        for text in ("const BELL_KEY = 'wbq-web.notices';", "const NOTICE_KINDS_KEY = 'wbq-web.notice-kinds';",
+        for text in ("const BELL_KEY = 'bosun-web.notices';", "const NOTICE_KINDS_KEY = 'bosun-web.notice-kinds';",
                      'localStorage.setItem(BELL_KEY', 'localStorage.getItem(BELL_KEY)',
                      'localStorage.setItem(NOTICE_KINDS_KEY', 'localStorage.getItem(NOTICE_KINDS_KEY)'):
             self.assertIn(text, self.js)

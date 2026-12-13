@@ -17,7 +17,7 @@ from unittest import mock
 
 from helpers import NO_PROC, NOW, SAMPLES, WEB, on_samples, sample, server
 from test_motion import read
-from test_watch_report import FAKES, INFO, WBQ
+from test_watch_report import FAKES, INFO, BOSUN
 
 try:
     import question
@@ -102,8 +102,8 @@ class Sender:
 
 # tmux as a stand-in: capture-pane prints the test's pane of that window, if any
 TMUX = '''#!/bin/sh
-echo "tmux $*" >> "$WBQ_ROOT/acts"
-case $1 in capture-pane) for a; do t=$a; done; cat "$WBQ_ROOT/panes/${t#watchbill:}" 2>/dev/null ;; esac
+echo "tmux $*" >> "$BOSUN_ROOT/acts"
+case $1 in capture-pane) for a; do t=$a; done; cat "$BOSUN_ROOT/panes/${t#watchbill:}" 2>/dev/null ;; esac
 '''
 
 
@@ -120,8 +120,8 @@ class Watch(unittest.TestCase):
                 f.write(text)
             os.chmod(os.path.join(bin_, name), 0o755)
         cls.env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': cls.dir, 'TZ': 'UTC',
-                   'LC_ALL': 'C', 'WBQ_WEB_DIR': WEB, 'WBQ_REPO': 'example/repo', 'WBQ_BOT': 'the-bot',
-                   'WBQ_PROC': NO_PROC, 'WBQ_CHECKOUT': os.path.join(cls.dir, 'no-checkout')}
+                   'LC_ALL': 'C', 'BOSUN_WEB_DIR': WEB, 'BOSUN_REPO': 'example/repo', 'BOSUN_BOT': 'the-bot',
+                   'BOSUN_PROC': NO_PROC, 'BOSUN_CHECKOUT': os.path.join(cls.dir, 'no-checkout')}
 
     @classmethod
     def tearDownClass(cls):
@@ -135,14 +135,14 @@ class Watch(unittest.TestCase):
             f.write('2026-12-09T08:00:00+00:00\n')
         with open(os.path.join(self.root, 'tsp', 'sessions-l.txt'), 'w') as f:
             f.write('ID   State      Output               E-Level  Times(r/u/s)   Command [run=1/2]\n'
-                    '60   running    /var/tmp/wbq/ts-out.A0                         '
-                    '[issue-790]/home/user/.local/bin/wbq run-session issue-790 /var/tmp/wb-790-brief.md\n')
+                    '60   running    /var/tmp/bosun/ts-out.A0                         '
+                    '[issue-790]/home/user/.local/bin/bosun run-session issue-790 /var/tmp/wb-790-brief.md\n')
         with open(os.path.join(self.root, 'tsp', 'sessions-i-60.txt'), 'w') as f:
             f.write(INFO)
         open(os.path.join(self.root, 'sessions.sock'), 'w').close()   # the page's reader asks a queue that is there
         self.sender = Sender()
         with open(os.path.join(self.root, 'config', 'notify.env'), 'w') as f:
-            f.write(f'WBQ_NOTIFY_SERVER={self.sender.url}\nWBQ_NOTIFY_TOPIC={TOPIC}\nWBQ_NOTIFY_PAGE={PAGE}\n')
+            f.write(f'BOSUN_NOTIFY_SERVER={self.sender.url}\nBOSUN_NOTIFY_TOPIC={TOPIC}\nBOSUN_NOTIFY_PAGE={PAGE}\n')
 
     def tearDown(self):
         self.sender.close()
@@ -152,9 +152,9 @@ class Watch(unittest.TestCase):
         shutil.copy(os.path.join(SAMPLES, 'panes', name), os.path.join(self.root, 'panes', 'issue-790'))
 
     def watch(self, *args):
-        return subprocess.run([WBQ, 'watch', *args], env={
-            **self.env, 'WBQ_ROOT': self.root, 'WBQ_REPORTS': os.path.join(self.root, 'reports'),
-            'WBQ_CONFIG': os.path.join(self.root, 'config'), 'WBQ_TEST_TSP': os.path.join(self.root, 'tsp')},
+        return subprocess.run([BOSUN, 'watch', *args], env={
+            **self.env, 'BOSUN_ROOT': self.root, 'BOSUN_REPORTS': os.path.join(self.root, 'reports'),
+            'BOSUN_CONFIG': os.path.join(self.root, 'config'), 'BOSUN_TEST_TSP': os.path.join(self.root, 'tsp')},
             capture_output=True, text=True, timeout=60)
 
     def logged(self):

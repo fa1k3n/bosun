@@ -1,4 +1,4 @@
-"""wbq stop and the page's Stop (#62): a running build, a running session (cleanly, and hard after the wait), a queued
+"""bosun stop and the page's Stop (#62): a running build, a running session (cleanly, and hard after the wait), a queued
 job (and a queued issue's bot unassigned, with its comment), a planner round refused; each stop in the watcher's log.
 task-spooler, tmux and gh are stand-ins that write what they were asked to a file; nothing real is asked."""
 import json
@@ -15,26 +15,26 @@ from unittest import mock
 
 from helpers import CONFIG, NOW, REPO, SAMPLES, WEB, on_samples, server
 
-WBQ = os.path.join(REPO, 'wbq')
+BOSUN = os.path.join(REPO, 'bosun')
 FAKES = {
     'tsp': '''#!/bin/sh
-q=$(basename "$TS_SOCKET" .sock); s=$WBQ_TEST_SAMPLES/tsp
+q=$(basename "$TS_SOCKET" .sock); s=$BOSUN_TEST_SAMPLES/tsp
 case $1 in
   -l) cat "$s/$q-l.txt" ;;
   -i) cat "$s/$q-i-$2.txt" 2>/dev/null ;;
   -S) [ $# = 1 ] && cat "$s/$q-S.txt" ;;
-  -k|-r) echo "tsp $q $*" >> "$WBQ_ROOT/acts" ;;
+  -k|-r) echo "tsp $q $*" >> "$BOSUN_ROOT/acts" ;;
   *) echo "the stand-in tsp is not asked $*" >&2; exit 1 ;;
 esac
 ''',
     'tmux': '''#!/bin/sh
-echo "tmux $*" >> "$WBQ_ROOT/acts"
-case $1 in display-message) [ -n "${WBQ_TEST_PANE:-}" ] || exit 1; echo "$WBQ_TEST_PANE" ;; esac
+echo "tmux $*" >> "$BOSUN_ROOT/acts"
+case $1 in display-message) [ -n "${BOSUN_TEST_PANE:-}" ] || exit 1; echo "$BOSUN_TEST_PANE" ;; esac
 ''',
     'hostname': '#!/bin/sh\necho buildhost\n',
     'gh': '''#!/bin/sh
 case "$1 $2" in "auth token") echo bot-token; exit 0 ;; esac
-echo "gh $* (token ${GH_TOKEN:-none})" >> "$WBQ_ROOT/acts"
+echo "gh $* (token ${GH_TOKEN:-none})" >> "$BOSUN_ROOT/acts"
 ''',
 }
 
@@ -50,8 +50,8 @@ class Stop(unittest.TestCase):
                 f.write(text)
             os.chmod(os.path.join(bin_, name), 0o755)
         cls.env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': cls.dir, 'TZ': 'UTC',
-                   'LC_ALL': 'C', 'WBQ_WEB_DIR': WEB, 'WBQ_TEST_SAMPLES': SAMPLES, 'WBQ_REPO': 'example/repo',
-                   'WBQ_BOT': 'the-bot', 'WBQ_CONFIG': os.path.join(cls.dir, 'config')}
+                   'LC_ALL': 'C', 'BOSUN_WEB_DIR': WEB, 'BOSUN_TEST_SAMPLES': SAMPLES, 'BOSUN_REPO': 'example/repo',
+                   'BOSUN_BOT': 'the-bot', 'BOSUN_CONFIG': os.path.join(cls.dir, 'config')}
 
     @classmethod
     def tearDownClass(cls):
@@ -62,7 +62,7 @@ class Stop(unittest.TestCase):
         shutil.copytree(os.path.join(SAMPLES, 'watch'), os.path.join(self.root, 'watch'))
 
     def stop(self, job, **env):
-        return subprocess.run([WBQ, 'stop', job], env={**self.env, 'WBQ_ROOT': self.root, **env}, capture_output=True,
+        return subprocess.run([BOSUN, 'stop', job], env={**self.env, 'BOSUN_ROOT': self.root, **env}, capture_output=True,
                               text=True, timeout=60)
 
     def acts(self):
@@ -81,15 +81,15 @@ class Stop(unittest.TestCase):
         with open(os.path.join(self.root, 'logs', 'b7.log'), 'w') as f:
             f.write('compiling\n')
         r = self.stop('b7')
-        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'stopped b7 issue-11/suite; its log is kept: wbq out b7\n', ''))
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'stopped b7 issue-11/suite; its log is kept: bosun out b7\n', ''))
         self.assertEqual(self.acts(), ['tsp builds -k 7'])
         with open(os.path.join(self.root, 'logs', 'b7.log')) as f:
             log = f.read()
-        self.assertRegex(log, r'^compiling\nwbq: stopped by the owner, from the command line at \d{4}-\d\d-\d\dT\S+ \(wbq stop\)\n$')
+        self.assertRegex(log, r'^compiling\nbosun: stopped by the owner, from the command line at \d{4}-\d\d-\d\dT\S+ \(bosun stop\)\n$')
         self.assertEqual(self.logged()[-1], 'issue-11/suite: b7 stopped by the owner, from the command line: tsp -k; its log is kept')
 
     def test_a_running_session_ends_cleanly_after_exit(self):
-        r = self.stop('s49', WBQ_TEST_PANE='bash', WBQ_STOP_FROM='the page at 10.0.0.5')
+        r = self.stop('s49', BOSUN_TEST_PANE='bash', BOSUN_STOP_FROM='the page at 10.0.0.5')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.acts(), ['tmux send-keys -t watchbill:issue-11 Escape',
                                        'tmux send-keys -t watchbill:issue-11 -l /exit',
@@ -100,14 +100,14 @@ class Stop(unittest.TestCase):
                                          'issue-11: s49 ended after /exit; closed its window'])
 
     def test_a_session_that_does_not_end_is_stopped_hard(self):
-        r = self.stop('s49', WBQ_TEST_PANE='claude', WBQ_STOP_WAIT='0')
+        r = self.stop('s49', BOSUN_TEST_PANE='claude', BOSUN_STOP_WAIT='0')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.acts()[-3:], ['tmux display-message -p -t watchbill:issue-11 #{pane_current_command}',
                                             'tsp sessions -k 49', 'tmux kill-window -t watchbill:issue-11'])
         self.assertEqual(self.logged()[-1], 'issue-11: s49 had not ended 0 seconds after /exit; stopped hard (tsp -k, its window killed)')
 
     def test_a_queued_issue_leaves_the_queue_and_the_bot(self):
-        r = self.stop('s51', WBQ_STOP_FROM='the page at 10.0.0.5')
+        r = self.stop('s51', BOSUN_STOP_FROM='the page at 10.0.0.5')
         self.assertEqual((r.returncode, r.stderr), (0, ''))
         self.assertEqual(self.acts(), [
             'tsp sessions -r 51',
@@ -122,7 +122,7 @@ class Stop(unittest.TestCase):
         r = self.stop('p3')
         self.assertEqual(r.returncode, 1)
         self.assertIn('wb stop (fa1k3n/watchbill#534)', r.stderr)
-        self.assertIn('wbq attach plan-20, then /exit', r.stderr)
+        self.assertIn('bosun attach plan-20, then /exit', r.stderr)
         self.assertEqual((self.acts(), self.logged()), ([], before))
 
     def test_a_finished_job_or_none_or_a_wrong_word(self):
@@ -134,9 +134,9 @@ class Stop(unittest.TestCase):
 
 
 STAND_IN = '''#!/bin/sh
-echo "$* | $WBQ_STOP_FROM" >> "$WBQ_TEST_ASKED"
+echo "$* | $BOSUN_STOP_FROM" >> "$BOSUN_TEST_ASKED"
 case $2 in
-  p*) echo "wbq stop: $2 plan-20 is a planner round of wb: it is stopped through wb stop" >&2; exit 1 ;;
+  p*) echo "bosun stop: $2 plan-20 is a planner round of wb: it is stopped through wb stop" >&2; exit 1 ;;
   s49) sleep 3; echo "s49 issue-11 ended" ;;
   *) echo "stopped $2" ;;
 esac
@@ -144,16 +144,16 @@ esac
 
 
 class StopOverHttp(unittest.TestCase):
-    """The page's Stop runs wbq stop, only with the token, as the settings: a Bearer header, compared in constant time."""
+    """The page's Stop runs bosun stop, only with the token, as the settings: a Bearer header, compared in constant time."""
 
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp()
         cls.asked = os.path.join(cls.dir, 'asked')
-        cls.wbq = os.path.join(cls.dir, 'wbq')
-        with open(cls.wbq, 'w') as f:
+        cls.bosun = os.path.join(cls.dir, 'bosun')
+        with open(cls.bosun, 'w') as f:
             f.write(STAND_IN)
-        os.chmod(cls.wbq, 0o755)
+        os.chmod(cls.bosun, 0o755)
         cls.srv = server.Server(('127.0.0.1', 0), server.Handler)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
@@ -164,10 +164,10 @@ class StopOverHttp(unittest.TestCase):
         shutil.rmtree(cls.dir)
 
     def setUp(self):
-        p = mock.patch.multiple(server, WBQ=self.wbq, STOP_ANSWER=1)
+        p = mock.patch.multiple(server, BOSUN=self.bosun, STOP_ANSWER=1)
         p.start()
         self.addCleanup(p.stop)
-        e = mock.patch.dict(os.environ, {'WBQ_TEST_ASKED': self.asked})
+        e = mock.patch.dict(os.environ, {'BOSUN_TEST_ASKED': self.asked})
         e.start()
         self.addCleanup(e.stop)
         if os.path.exists(self.asked):
@@ -176,7 +176,7 @@ class StopOverHttp(unittest.TestCase):
     def token(self, t):
         f = os.path.join(CONFIG, 'web.env')
         with open(f, 'w') as h:
-            h.write(f'WBQ_WEB_TOKEN={t}\n')
+            h.write(f'BOSUN_WEB_TOKEN={t}\n')
         self.addCleanup(os.remove, f)
 
     def post(self, path, auth=None):
@@ -199,7 +199,7 @@ class StopOverHttp(unittest.TestCase):
     def test_without_a_token_set_nothing_is_stopped(self):
         code, a = self.post('/api/stop/sessions/51', 'Bearer anything')
         self.assertEqual(code, 403)
-        self.assertIn('WBQ_WEB_TOKEN', a['error'])
+        self.assertIn('BOSUN_WEB_TOKEN', a['error'])
         self.assertEqual(self.asked_(), [])
 
     def test_the_token_is_required(self):
@@ -208,13 +208,13 @@ class StopOverHttp(unittest.TestCase):
             self.assertEqual(self.post('/api/stop/sessions/51', auth)[0], 401, auth)
         self.assertEqual(self.asked_(), [])
 
-    def test_with_the_token_it_runs_wbq_stop_saying_from_where(self):
+    def test_with_the_token_it_runs_bosun_stop_saying_from_where(self):
         self.token('sekret')
         self.assertEqual(self.post('/api/stop/sessions/51', 'Bearer sekret'), (200, {'message': 'stopped s51'}))
         self.assertEqual(self.post('/api/stop/builds/7', 'Bearer sekret'), (200, {'message': 'stopped b7'}))
         self.assertEqual(self.asked_(), ['stop s51 | the page at 127.0.0.1', 'stop b7 | the page at 127.0.0.1'])
 
-    def test_a_planner_round_is_refused_by_wbq_stop(self):
+    def test_a_planner_round_is_refused_by_bosun_stop(self):
         self.token('sekret')
         code, a = self.post('/api/stop/plans/3', 'Bearer sekret')
         self.assertEqual(code, 409)

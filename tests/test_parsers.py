@@ -10,7 +10,7 @@ class TspList(unittest.TestCase):
         self.assertEqual([(j['id'], j['state'], j['label']) for j in jobs],
                          [(49, 'running', 'issue-11'), (50, 'running', 'issue-12'), (51, 'queued', 'issue-13'),
                           (48, 'finished', 'issue-10'), (47, 'finished', 'issue-9')])
-        self.assertEqual(jobs[0]['cmd'], '/home/user/.local/bin/wbq run-session issue-11 /var/tmp/wb-11-brief.md')
+        self.assertEqual(jobs[0]['cmd'], '/home/user/.local/bin/bosun run-session issue-11 /var/tmp/wb-11-brief.md')
         self.assertNotIn('exit', jobs[0])
         self.assertEqual((jobs[3]['exit'], jobs[3]['run']), ('1', 1800))
         self.assertEqual((jobs[4]['exit'], jobs[4]['run']), ('0', 240))

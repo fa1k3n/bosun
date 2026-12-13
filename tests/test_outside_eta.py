@@ -136,12 +136,12 @@ class Page(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which('sh'), 'no sh')
-class Wbq(unittest.TestCase):
+class Bosun(unittest.TestCase):
     """The watcher's pass writes the lines to its log; with -n it says them and writes nothing."""
 
     @classmethod
     def setUpClass(cls):
-        from test_wbq import Base
+        from test_bosun import Base
         Base.setUpClass.__func__(cls)
         cls.start = int(time.time()) - 600
         cls.proc = fake_proc([
@@ -149,25 +149,25 @@ class Wbq(unittest.TestCase):
             (10, 1, ['tmux'], 'S', cls.start - 9000, 1, None, 0),
             (11, 10, ['bash'], 'S', cls.start, 1, 3, 0),
             (12, 11, ['wb', 'start', 'coder', 'demo-plan'], 'S', cls.start, 1536, 3, 0)], btime=cls.start - 9000)
-        cls.env.update(WBQ_PROC=cls.proc)
+        cls.env.update(BOSUN_PROC=cls.proc)
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.dir)
         shutil.rmtree(cls.proc)
 
-    def run_wbq(self, *args, env=None):
-        return subprocess.run([os.path.join(REPO, 'wbq'), *args], env={**self.env, **(env or {})}, capture_output=True,
+    def run_bosun(self, *args, env=None):
+        return subprocess.run([os.path.join(REPO, 'bosun'), *args], env={**self.env, **(env or {})}, capture_output=True,
                               text=True, timeout=60)
 
     def test_a_dry_pass_says_it(self):
-        r = self.run_wbq('watch', '-n')
+        r = self.run_bosun('watch', '-n')
         self.assertIn(f'would: outside: wb start coder demo-plan (pid 12 from {self.start}): seen', r.stdout.splitlines())
 
     def test_a_pass_writes_it_to_the_log(self):
         root = os.path.join(self.dir, 'root-real-pass')   # a copy: a real pass writes its log
-        shutil.copytree(self.env['WBQ_ROOT'], root)
-        self.run_wbq('watch', env={'WBQ_ROOT': root})   # the stand-in gh fails: the pass stops at the network, after this
+        shutil.copytree(self.env['BOSUN_ROOT'], root)
+        self.run_bosun('watch', env={'BOSUN_ROOT': root})   # the stand-in gh fails: the pass stops at the network, after this
         with open(os.path.join(root, 'watch', 'watch.log')) as f:
             lines = [ln.split(' ', 1)[1] for ln in f.read().splitlines()]
         self.assertIn(f'outside: wb start coder demo-plan (pid 12 from {self.start}): seen', lines)

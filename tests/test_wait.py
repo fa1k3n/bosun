@@ -39,17 +39,17 @@ T39 = NOW - 39 * 60
 TREE = [
     (1, 0, ['/usr/lib/systemd/systemd'], 'S', NOW - 86400, 10, None, 1),
     (600, 1, ['tmux', 'new-session', '-d', '-s', 'watchbill'], 'S', NOW - 7200, 8, None, 0),
-    (610, 600, ['/bin/sh', '/home/user/.local/bin/wbq', 'run-session', 'issue-11', '/b'], 'S', NOW - 3600, 2, 4, 0),
-    (611, 610, ['claude', '--model', 'opus', '--settings', '/var/tmp/wbq/claude-settings.json'], 'S', NOW - 3600, 900, 4, 30),
+    (610, 600, ['/bin/sh', '/home/user/.local/bin/bosun', 'run-session', 'issue-11', '/b'], 'S', NOW - 3600, 2, 4, 0),
+    (611, 610, ['claude', '--model', 'opus', '--settings', '/var/tmp/bosun/claude-settings.json'], 'S', NOW - 3600, 900, 4, 30),
     (612, 611, ['sh', '-c', 'exec node /opt/mcp/server.js'], 'S', NOW - 3590, 50, None, 1),   # a server of claude's
     (613, 611, shell(LOOP), 'S', T39, 4, None, 0),
     (614, 613, ['gh', 'pr', 'checks', '753', '--watch'], 'S', NOW - 20, 20, None, 0),
     (615, 613, ['sleep', '15'], 'S', NOW - 5, 1, None, 0),
-    (620, 600, ['/bin/sh', '/home/user/.local/bin/wbq', 'run-session', 'issue-12', '/b'], 'S', NOW - 3000, 2, 5, 0),
+    (620, 600, ['/bin/sh', '/home/user/.local/bin/bosun', 'run-session', 'issue-12', '/b'], 'S', NOW - 3000, 2, 5, 0),
     (621, 620, ['claude', '--model', 'sonnet'], 'S', NOW - 3000, 700, 5, 30),
-    (622, 621, shell('wbq buildwait 12-suite cargo test'), 'S', NOW - 2400, 4, None, 0),   # run in the background
+    (622, 621, shell('bosun buildwait 12-suite cargo test'), 'S', NOW - 2400, 4, None, 0),   # run in the background
     (623, 621, shell('cargo build'), 'S', NOW - 120, 4, None, 0),
-    (630, 600, ['/bin/sh', '/home/user/.local/bin/wbq', 'run-plan', 'plan-20', '20-sample-plan'], 'S', NOW - 2400, 2, 6, 0),
+    (630, 600, ['/bin/sh', '/home/user/.local/bin/bosun', 'run-plan', 'plan-20', '20-sample-plan'], 'S', NOW - 2400, 2, 6, 0),
     (631, 630, ['claude', '--model', 'opus'], 'S', NOW - 2400, 700, 6, 30),
     (632, 631, shell('gh pr checks 21\n  --watch'), 'S', NOW - 600, 4, None, 0),
 ]

@@ -13,21 +13,21 @@ import unittest
 
 from helpers import NO_PROC, REPO, WEB
 
-WBQ = os.path.join(REPO, 'wbq')
+BOSUN = os.path.join(REPO, 'bosun')
 FAKES = {
     'tsp': '''#!/bin/sh
-q=$(basename "$TS_SOCKET" .sock); s=$WBQ_ROOT/tsp
+q=$(basename "$TS_SOCKET" .sock); s=$BOSUN_ROOT/tsp
 case $1 in
   -l) cat "$s/$q-l.txt" 2>/dev/null || echo 'ID   State      Output               E-Level  Times(r/u/s)   Command [run=0/2]' ;;
   -i) cat "$s/$q-i-$2.txt" 2>/dev/null ;;
   -S) [ $# = 1 ] && echo 2 ;;
-  *) echo "tsp $q $*" >> "$WBQ_ROOT/acts" ;;
+  *) echo "tsp $q $*" >> "$BOSUN_ROOT/acts" ;;
 esac
 ''',
     'tmux': '''#!/bin/sh
-echo "tmux $*" >> "$WBQ_ROOT/acts"
+echo "tmux $*" >> "$BOSUN_ROOT/acts"
 case $1 in
-  list-windows) cat "$WBQ_ROOT/windows" 2>/dev/null ;;
+  list-windows) cat "$BOSUN_ROOT/windows" 2>/dev/null ;;
   capture-pane) echo "a window" ;;
 esac
 ''',
@@ -38,11 +38,11 @@ case "$1 $2" in
   "issue view") echo "OPEN the-bot"; exit 0 ;;
 esac
 case "$*" in *isDraft*) ;; *) exit 0 ;; esac
-[ -f "$WBQ_ROOT/open-prs.json" ] || exit 0
+[ -f "$BOSUN_ROOT/open-prs.json" ] || exit 0
 exec python3 -c 'import json, sys
 for p in json.load(open(sys.argv[1])):
     if p["mergeable"] == "CONFLICTING":
-        print(p["number"], p["headRefName"], p["headRefOid"], str(p["isDraft"]).lower())' "$WBQ_ROOT/open-prs.json"
+        print(p["number"], p["headRefName"], p["headRefOid"], str(p["isDraft"]).lower())' "$BOSUN_ROOT/open-prs.json"
 ''',
     'git': '#!/bin/sh\nexit 1\n',
 }
@@ -65,9 +65,9 @@ class Draft(unittest.TestCase):
             os.chmod(os.path.join(bin_, name), 0o755)
         os.makedirs(os.path.join(cls.dir, 'config'))
         cls.env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': cls.dir, 'TZ': 'UTC',
-                   'LC_ALL': 'C', 'WBQ_WEB_DIR': WEB, 'WBQ_REPO': 'example/repo', 'WBQ_BOT': 'the-bot',
-                   'WBQ_CONFIG': os.path.join(cls.dir, 'config'), 'WBQ_PROC': NO_PROC,
-                   'WBQ_CHECKOUT': os.path.join(cls.dir, 'no-checkout')}
+                   'LC_ALL': 'C', 'BOSUN_WEB_DIR': WEB, 'BOSUN_REPO': 'example/repo', 'BOSUN_BOT': 'the-bot',
+                   'BOSUN_CONFIG': os.path.join(cls.dir, 'config'), 'BOSUN_PROC': NO_PROC,
+                   'BOSUN_CHECKOUT': os.path.join(cls.dir, 'no-checkout')}
 
     @classmethod
     def tearDownClass(cls):
@@ -86,8 +86,8 @@ class Draft(unittest.TestCase):
         lines = ['ID   State      Output               E-Level  Times(r/u/s)   Command [run=1/2]']
         windows = []
         for i, (label, state) in enumerate(jobs):
-            out = f'/var/tmp/wbq/ts-out.A{i}                        ' if state == 'running' else '(file)' + ' ' * 39
-            lines.append(f'{60 + i}   {state:<10} {out}[{label}]/home/user/.local/bin/wbq run-session {label} '
+            out = f'/var/tmp/bosun/ts-out.A{i}                        ' if state == 'running' else '(file)' + ' ' * 39
+            lines.append(f'{60 + i}   {state:<10} {out}[{label}]/home/user/.local/bin/bosun run-session {label} '
                          f'/var/tmp/{label}-brief.md')
             with open(os.path.join(self.root, 'tsp', f'sessions-i-{60 + i}.txt'), 'w') as f:
                 f.write(INFO)
@@ -105,8 +105,8 @@ class Draft(unittest.TestCase):
                        for n, br, head, draft, m in prs], f)
 
     def watch(self, *args):
-        r = subprocess.run([WBQ, 'watch', *args], env={**self.env, 'WBQ_ROOT': self.root,
-                           'WBQ_REPORTS': os.path.join(self.root, 'reports')}, capture_output=True, text=True,
+        r = subprocess.run([BOSUN, 'watch', *args], env={**self.env, 'BOSUN_ROOT': self.root,
+                           'BOSUN_REPORTS': os.path.join(self.root, 'reports')}, capture_output=True, text=True,
                            timeout=60)
         return r
 

@@ -1,6 +1,6 @@
 ID   State      Output               E-Level  Times(r/u/s)   Command [run=2/2]
-49   running    /var/tmp/wbq/ts-out.AAAAAA                         [issue-11]/home/user/.local/bin/wbq run-session issue-11 /var/tmp/wb-11-brief.md
-50   running    /var/tmp/wbq/ts-out.BBBBBB                         [issue-12]/home/user/.local/bin/wbq run-session issue-12 /var/tmp/wb-12-brief.md
-51   queued     (file)                                       [issue-13]/home/user/.local/bin/wbq run-session issue-13 /var/tmp/wb-13-brief.md
-48   finished   /var/tmp/wbq/ts-out.CCCCCC 1        1800.10/0.20/0.30 [issue-10]/home/user/.local/bin/wbq run-session issue-10 /var/tmp/wb-10-brief.md
-47   finished   /var/tmp/wbq/ts-out.DDDDDD 0        240.00/0.10/0.20 [issue-9]/home/user/.local/bin/wbq run-session issue-9 /var/tmp/wb-9-brief.md
+49   running    /var/tmp/bosun/ts-out.AAAAAA                         [issue-11]/home/user/.local/bin/bosun run-session issue-11 /var/tmp/wb-11-brief.md
+50   running    /var/tmp/bosun/ts-out.BBBBBB                         [issue-12]/home/user/.local/bin/bosun run-session issue-12 /var/tmp/wb-12-brief.md
+51   queued     (file)                                       [issue-13]/home/user/.local/bin/bosun run-session issue-13 /var/tmp/wb-13-brief.md
+48   finished   /var/tmp/bosun/ts-out.CCCCCC 1        1800.10/0.20/0.30 [issue-10]/home/user/.local/bin/bosun run-session issue-10 /var/tmp/wb-10-brief.md
+47   finished   /var/tmp/bosun/ts-out.DDDDDD 0        240.00/0.10/0.20 [issue-9]/home/user/.local/bin/bosun run-session issue-9 /var/tmp/wb-9-brief.md

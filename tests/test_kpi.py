@@ -167,7 +167,7 @@ class Cache(unittest.TestCase):
     """The watcher's pass: the project at most every 15 minutes, the last good copy kept, comments read again only
     when an issue's updatedAt moves, and nothing written with -n."""
     def setUp(self):
-        self.w = tempfile.mkdtemp(prefix='wbq-test-kpi-')
+        self.w = tempfile.mkdtemp(prefix='bosun-test-kpi-')
         self.asked, self.fail, self.issues = [], False, json.loads(sample('kpi', 'issues.json'))
 
     def tearDown(self):

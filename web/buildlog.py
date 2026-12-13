@@ -1,13 +1,13 @@
 """A build's log, as the dashboard shows it (#59): where it may be read from, what failed (first), and its sections.
 
-A build's log is /var/tmp/wbq/logs/b<id>.log, which `wbq run-build` writes as the build runs; where there is none (a
-build queued before wbq kept logs), task-spooler's output file of the job, in wbq's folder. Nothing else is read: a
+A build's log is /var/tmp/bosun/logs/b<id>.log, which `bosun run-build` writes as the build runs; where there is none (a
+build queued before bosun kept logs), task-spooler's output file of the job, in bosun's folder. Nothing else is read: a
 path is resolved, links and all, and must be a file of that folder. Python's standard library only.
 """
 import os
 import re
 
-COPIED = 'wbq: the output the command wrote to '   # the line wbq run-build writes before a file it copies in
+COPIED = 'bosun: the output the command wrote to '   # the line bosun run-build writes before a file it copies in
 TAIL = 40          # the lines shown as the failure where nothing else is known of it
 
 ANSI_RE = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]')
@@ -104,7 +104,7 @@ def robot_failure(lines):
 
 def analyse(raw, failed):
     """What the page shows of a log: its kind, the failure (blocks of lines, start and end as indexes, the end not
-    included) and the sections (cargo: one a target, else one; a file wbq copied in begins its own)."""
+    included) and the sections (cargo: one a target, else one; a file bosun copied in begins its own)."""
     lines = [plain(x) for x in raw]
     k = kind(lines)
     fail = cargo_failure(lines) if k == 'cargo' else robot_failure(lines) if k == 'robot' else []
@@ -155,7 +155,7 @@ def log_file(logs, ident):
 
 
 def output_file(root, path):
-    """task-spooler's output file of a job, as tsp -l names it: ts-out.* in wbq's folder, resolved; else None."""
+    """task-spooler's output file of a job, as tsp -l names it: ts-out.* in bosun's folder, resolved; else None."""
     if not isinstance(path, str) or not os.path.isabs(path) or not os.path.basename(path).startswith('ts-out.'):
         return None
     real = _inside(path, root)

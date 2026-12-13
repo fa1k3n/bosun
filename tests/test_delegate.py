@@ -1,7 +1,7 @@
 """Agent delegation (#113): the watcher checks the three repositories every 4 minutes while it is on, and wakes the
 delegate session only on a change, one line "[bosun] <what changed>" a change. These are the rule's pure parts
 (web/delegate.py): what a check reads of GitHub, what is a change, when a check is due, what the page is given; the
-page's Start, Stop and Check now (they run the fixed `wbq delegate …`); and the header's words and colours, in node.
+page's Start, Stop and Check now (they run the fixed `bosun delegate …`); and the header's words and colours, in node.
 gh is a stand-in that answers from a table; nothing real is asked."""
 import json
 import os
@@ -67,8 +67,8 @@ class Rule(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.path = os.path.join(self.dir, 'delegate.json')
-        self.env = mock.patch.dict(os.environ, {'WBQ_DELEGATE_REPOS': ' '.join(REPOS), 'WBQ_BOT': 'the-bot',
-                                                'WBQ_OWNER': 'the-owner'})
+        self.env = mock.patch.dict(os.environ, {'BOSUN_DELEGATE_REPOS': ' '.join(REPOS), 'BOSUN_BOT': 'the-bot',
+                                                'BOSUN_OWNER': 'the-owner'})
         self.env.start()
 
     def tearDown(self):
@@ -215,7 +215,7 @@ class Rule(unittest.TestCase):
         self.assertEqual(delegate.page({}, False), {'on': False, 'window': False, 'period': 240, 'every': 4,
                                                     'every_from': 'setting', 'autonomy': delegate.autonomy_of({})})
 
-    def test_wbq_delegate_says_the_state_in_words(self):
+    def test_bosun_delegate_says_the_state_in_words(self):
         self.assertEqual(delegate.show({}, NOW, False).splitlines()[0], 'Mate: off')
         self.started()
         self.check(FakeGh())
@@ -226,10 +226,10 @@ class Rule(unittest.TestCase):
 
 
 class Page(unittest.TestCase):
-    """The page's buttons run the fixed `wbq delegate …` with the token, and nothing given as free text."""
+    """The page's buttons run the fixed `bosun delegate …` with the token, and nothing given as free text."""
     def setUp(self):
         with open(os.path.join(CONFIG, 'web.env'), 'w') as f:
-            f.write('WBQ_WEB_TOKEN=secret\n')
+            f.write('BOSUN_WEB_TOKEN=secret\n')
 
     def tearDown(self):
         os.remove(os.path.join(CONFIG, 'web.env'))
@@ -242,16 +242,16 @@ class Page(unittest.TestCase):
             code, obj = server.delegate_action(auth, action, body, '10.0.0.2')
         return code, obj, popen
 
-    def test_start_runs_wbq_delegate_start_with_the_issues(self):
+    def test_start_runs_bosun_delegate_start_with_the_issues(self):
         code, _, popen = self.run_('start', b'{"issues": "757 758"}')
         self.assertEqual(code, 200)
-        self.assertEqual(popen.call_args[0][0], [server.WBQ, 'delegate', 'start', '757', '758'])
+        self.assertEqual(popen.call_args[0][0], [server.BOSUN, 'delegate', 'start', '757', '758'])
 
     def test_check_and_stop_run_their_command(self):
         for a in ('check', 'stop'):
             code, _, popen = self.run_(a)
             self.assertEqual(code, 200)
-            self.assertEqual(popen.call_args[0][0], [server.WBQ, 'delegate', a])
+            self.assertEqual(popen.call_args[0][0], [server.BOSUN, 'delegate', a])
 
     def test_issues_other_than_digits_and_spaces_are_refused(self):
         for body in (b'{"issues": "757; rm -rf ~"}', b'{"issues": 757}', b'not json', b'{"issues": "--help"}'):

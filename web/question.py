@@ -8,7 +8,7 @@ The dialog is found in what tmux capture-pane gives of the window, read from its
 - above the foot, the cursor ❯ stands on a numbered option ("❯ 1. ...");
 - the question is the paragraph above option 1, its wrapped lines joined into one line; the dialog's top is the rule
   (a line of ─) above it, over the tabs of its questions, where there is one.
-The watcher (wbq watch, `question.py line`) and the page (server.py) read it here alone. Python's standard library only.
+The watcher (bosun watch, `question.py line`) and the page (server.py) read it here alone. Python's standard library only.
 """
 import re
 import sys

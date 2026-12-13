@@ -4,7 +4,7 @@
 
 The build server's crew: queues, a watcher and a dashboard, for building Watchbill with agents. An internal tool for
 the development of Watchbill, not a product. Bosun calls `wb` and holds no rule of its own about the work: who may
-start what, and what passes, stays in `wb`; Bosun decides only when and where. Its command is `wbq`.
+start what, and what passes, stays in `wb`; Bosun decides only when and where. Its command is `bosun`.
 
 Its queues: three queues of
 [task-spooler](https://viric.name/soft/ts/), and a watcher of GitHub.
@@ -17,7 +17,7 @@ Its queues: three queues of
 Each queue's slots are what fits the host (see Resources below), or a count set by hand.
 
 **One server, and backends.** Bosun runs on one host, and places sessions and builds on backends: this machine, or
-machines it reaches over ssh (see Backends below). The plans queue stays on this host. wbq is a bridge until `wb` starts
+machines it reaches over ssh (see Backends below). The plans queue stays on this host. Bosun is a bridge until `wb` starts
 the roles; it decides only when and where a job runs, and holds no rule.
 
 It is a tool for building Watchbill, kept apart from it. `wb` never needs it, and it holds no rule of
@@ -26,57 +26,57 @@ Watchbill's process: the briefs say how a piece is run, and in time `wb start` d
 ## Use
 
 ```
-wbq                        what runs and waits, one line a job; wbq help for the rest
-wbq -f                     the same, kept up to date
-wbq enqueue 681            a session that takes issue 681 from where it stands to ready
-wbq attach issue-681       go into its window (Ctrl-b d to leave)
-wbq out b12                the last lines of build 12's log
-wbq out -f b12             follow a build's log
-wbq watch -n               what the watcher would do now
-wbq move issue-415         a waiting job to the front (or: before issue-520, after issue-520)
-wbq stop s55               stop session 55 (b12 a build), running or queued
-wbq plan -n 712            what wbq plan 712 would do: the job, the plan, the planner round
-wbq plan 712               queue a planner round for issue 712 (window plan-712)
-wbq delegate start 757 758 Agent delegation: the window delegate, awaiting #757 and #758 (stop, check, or the state)
-wbq backend                the backends: where each is reached, its state, its slots in use, what it has
-wbq backend add laptop me@laptop   a backend over ssh, checked at once
-wbq session x /var/tmp/x-brief.md --on laptop   a session pinned to a backend (--needs podman: one that has podman)
+bosun                        what runs and waits, one line a job; bosun help for the rest
+bosun -f                     the same, kept up to date
+bosun enqueue 681            a session that takes issue 681 from where it stands to ready
+bosun attach issue-681       go into its window (Ctrl-b d to leave)
+bosun out b12                the last lines of build 12's log
+bosun out -f b12             follow a build's log
+bosun watch -n               what the watcher would do now
+bosun move issue-415         a waiting job to the front (or: before issue-520, after issue-520)
+bosun stop s55               stop session 55 (b12 a build), running or queued
+bosun plan -n 712            what bosun plan 712 would do: the job, the plan, the planner round
+bosun plan 712               queue a planner round for issue 712 (window plan-712)
+bosun delegate start 757 758 Agent delegation: the window delegate, awaiting #757 and #758 (stop, check, or the state)
+bosun backend                the backends: where each is reached, its state, its slots in use, what it has
+bosun backend add laptop me@laptop   a backend over ssh, checked at once
+bosun session x /var/tmp/x-brief.md --on laptop   a session pinned to a backend (--needs podman: one that has podman)
 ```
 
-`wbq plan <issue> [<plan>]` works in the checkout (`WBQ_CHECKOUT`). Where the issue has no job, it runs
+`bosun plan <issue> [<plan>]` works in the checkout (`BOSUN_CHECKOUT`). Where the issue has no job, it runs
 `wb add --from github <issue>`; where the job is in no plan, `wb plan <job> -b <plan>`. The plan's name is by default
 `<issue>-<words>`, the first three words of over 3 letters of the issue's title; a name that starts with `issue-` is
 refused, as the branch would read `issue-issue-…`. It then queues `wb start planner <plan>` in `plans`, and refuses
 an issue that has a planner queued or running already. It never accepts a plan: `wb accept` is the owner's.
 
-**Every build keeps its own log** (#59). `wbq build` and `buildwait` queue the command under `wbq run-build`, which
-keeps its output, standard output and error, in `/var/tmp/wbq/logs/b<id>.log` as it runs (and in task-spooler's output
+**Every build keeps its own log** (#59). `bosun build` and `buildwait` queue the command under `bosun run-build`, which
+keeps its output, standard output and error, in `/var/tmp/bosun/logs/b<id>.log` as it runs (and in task-spooler's output
 file, as before). Where the command sends its output to a file of its own with `>`, that file is copied into the log
-when the build ends, after a line `wbq: the output the command wrote to <file>:`, if the build wrote it. A log is kept
-as long as task-spooler keeps the job (`WBQ_KEEP`, or until `wbq clear`), and removed with it by the watcher; where a
+when the build ends, after a line `bosun: the output the command wrote to <file>:`, if the build wrote it. A log is kept
+as long as task-spooler keeps the job (`BOSUN_KEEP`, or until `bosun clear`), and removed with it by the watcher; where a
 queue does not answer, nothing is removed. `buildwait` says the build's id on standard error, and the brief asks
-sessions not to redirect a build and to read its log with `wbq out b<id>`.
+sessions not to redirect a build and to read its log with `bosun out b<id>`.
 
-**Stopping a job** (#62). `wbq stop <b|s><id>` stops a build or a session, running or queued; the dashboard's Stop
+**Stopping a job** (#62). `bosun stop <b|s><id>` stops a build or a session, running or queued; the dashboard's Stop
 button runs the same. A running build is stopped at once (`tsp -k`); its log is kept, and its last line says it was
 stopped, by whom and when. A running session is ended cleanly: what it is doing is interrupted (Escape), `/exit` is sent
 to its window, and the window is closed once Claude Code has ended, which ends the job; only where it has not ended
-within a minute (`WBQ_STOP_WAIT`, 60 seconds) is it stopped hard, `tsp -k` of its job and then its window killed. A
+within a minute (`BOSUN_STOP_WAIT`, 60 seconds) is it stopped hard, `tsp -k` of its job and then its window killed. A
 queued job is taken out of the queue (`tsp -r`); a queued issue's session is also unassigned from the bot, so that the
 watcher does not queue it again, and the bot comments `[dequeued] … stopped by the owner` on the issue. A planner round
 (`p<id>`) is refused: it is stopped through `wb stop` (fa1k3n/watchbill#534), which records the round as cancelled and
-takes its work back; until then, end it by hand with `wbq attach plan-<n>`, then `/exit`. Every stop is a line in the
+takes its work back; until then, end it by hand with `bosun attach plan-<n>`, then `/exit`. Every stop is a line in the
 watcher's log: the job, where it came from (the command line, or the page and its address), and the time.
 
-The ETA of a session is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`WBQ_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log; a label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers, on a line `held`. The labels are those the watcher last read, so `wbq` asks no network. Builds and planner rounds have no ETA. An outside `wb start <role>` on the page takes the median of that role's earlier runs the watcher saw, and has none under 3 of them (#109; see Resources). The time a person takes to answer or merge is not in it; `wbq -v` gives the medians.
-The rule is kept in one place, `web/eta.py`, which `wbq` runs and the dashboard imports.
+The ETA of a session is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`BOSUN_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log; a label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers, on a line `held`. The labels are those the watcher last read, so `bosun` asks no network. Builds and planner rounds have no ETA. An outside `wb start <role>` on the page takes the median of that role's earlier runs the watcher saw, and has none under 3 of them (#109; see Resources). The time a person takes to answer or merge is not in it; `bosun -v` gives the medians.
+The rule is kept in one place, `web/eta.py`, which `bosun` runs and the dashboard imports.
 
 ## Resources
 
 A resource is what a job needs that is limited: the host's memory and cores, Claude's usage, each queue's slots, and
 Ollama, a GPU or a HIL rig where a runner's `uses:` names them (capacity 1). A person is not a resource.
 
-**What a job needs** is declared in `~/.config/wbq/resources`, `key=value` lines, with defaults when the file or a key is
+**What a job needs** is declared in `~/.config/bosun/resources`, `key=value` lines, with defaults when the file or a key is
 missing: a build 6 GiB and 4 cores (`builds_memory_gb`, `builds_cores`), a session 2 GiB and 1 core, a planner round 2 GiB
 and 1 core (`sessions_…`, `plans_…`); the host keeps back 4 GiB and 1 core (`reserve_memory_gb`, `reserve_cores`).
 
@@ -87,15 +87,15 @@ watcher works them out on each pass and sets a changed count with `tsp -S`; a ru
 defaults, the build server (31 GiB, 8 cores) has builds 1, sessions 2, plans 1: a second build would need 4 cores
 more. `python3 web/resources.py slots` says what fits here.
 
-**A build's cap.** `wbq build` runs a build under its declared memory, `systemd-run --user --scope -p MemoryMax=<n>G
+**A build's cap.** `bosun build` runs a build under its declared memory, `systemd-run --user --scope -p MemoryMax=<n>G
 -p MemorySwapMax=0`, so a build that needs more fails alone, not the host. A build whose command has a cap of its own
 (`MemoryMax=` or a container's `--memory`) is not wrapped again, and where there is no user systemd it runs as it is.
 
 **Claude.** Claude Code gives a status line command the plan's own usage: `rate_limits.five_hour` and
-`rate_limits.seven_day`, each its `used_percentage` and `resets_at` (seen in Claude Code 2.1.340). `wbq statusline` is
-such a command: it keeps only those fields, in `/var/tmp/wbq/claude-limits.json`, and prints them. The sessions wbq
-starts use it (`claude --settings /var/tmp/wbq/claude-settings.json`); any other session can, with `"statusLine":
-{"type": "command", "command": "wbq statusline"}` in its settings. Until one has, the dashboard counts the tokens of
+`rate_limits.seven_day`, each its `used_percentage` and `resets_at` (seen in Claude Code 2.1.340). `bosun statusline` is
+such a command: it keeps only those fields, in `/var/tmp/bosun/claude-limits.json`, and prints them. The sessions Bosun
+starts use it (`claude --settings /var/tmp/bosun/claude-settings.json`); any other session can, with `"statusLine":
+{"type": "command", "command": "bosun statusline"}` in its settings. Until one has, the dashboard counts the tokens of
 the last 5 hours and 7 days from the transcripts against a budget (`claude_budget_5h`, `claude_budget_7d`).
 
 **Warnings.** A resource over its threshold is marked on the dashboard with a "!" in a yellow badge, red at or past
@@ -116,10 +116,10 @@ session or planner round. Of a tree, only its top is a session: a `claude` under
 memory counts in it. Each is shown under Running, as **outside the queue**: its command, since when, its memory (the
 resident memory of its tree), its terminal (its tmux `session:window`, "an ssh terminal", or the terminal), and its
 state, running or **suspended** (state `T`, as after Ctrl-Z), with since when where the dashboard saw it stop. There is
-no Stop for them: they are not Bosun's to stop. `wbq` lists them too, under "outside the queues".
+no Stop for them: they are not Bosun's to stop. `bosun` lists them too, under "outside the queues".
 
-The First Mate's own session (#123) is not outside the queues: the `claude` in the window `delegate` that `wbq delegate
-start` opened, or one with `WBQ_SESSION=delegate` in its environment. Its state is the Mate's symbol and its pane, and it
+The First Mate's own session (#123) is not outside the queues: the `claude` in the window `delegate` that `bosun delegate
+start` opened, or one with `BOSUN_SESSION=delegate` in its environment. Its state is the Mate's symbol and its pane, and it
 takes no slot. What it runs is not its: a `wb start` or a `claude` under it is a session outside, as any other, and a
 session it queued is the queue's.
 
@@ -145,7 +145,7 @@ A backend is a machine that runs sessions and builds (#126): this machine, where
 ssh, as the laptop over Meshnet. Each has its own slots for sessions and for builds, and its own cap for a build's
 memory. The plans queue stays on this machine.
 
-**The file** is `~/.config/wbq/backends` (beside `resources`), `key=value` lines keyed by the backend's name
+**The file** is `~/.config/bosun/backends` (beside `resources`), `key=value` lines keyed by the backend's name
 (`[a-z0-9-]+`). The order of the file is the order a job is offered to them.
 
 ```
@@ -164,13 +164,13 @@ laptop.drain=1             what runs there finishes; nothing new is sent
 
 With no file there is one backend: this machine, named by its short host name, available always, its slots those of
 Resources above. So an install with no backends works as before. This machine's slots, where the file sets them, hold
-over what fits. `web/backends.py` is the one reader of the file; `wbq` asks it.
+over what fits. `web/backends.py` is the one reader of the file; `bosun` asks it.
 
-**The check.** `wbq backend check <name>`, and the watcher on each pass for a backend whose last check is over 10
+**The check.** `bosun backend check <name>`, and the watcher on each pass for a backend whose last check is over 10
 minutes old, reaches the backend (here, or `ssh -o BatchMode=yes -o ConnectTimeout=5 <host>`) and finds in one call:
 whether it answers, `wb --version`, whether `wb check` passes in its checkout (`<checkouts>/watchbill`, or
-`WBQ_CHECKOUT` here), its OS (`/etc/os-release`), which of `podman`, `claude` and `ollama` it has, its load and its
-cores. Each check is a record, `/var/tmp/wbq/backends/<name>/check-<epoch>.json`, written once and never changed; the
+`BOSUN_CHECKOUT` here), its OS (`/etc/os-release`), which of `podman`, `claude` and `ollama` it has, its load and its
+cores. Each check is a record, `/var/tmp/bosun/backends/<name>/check-<epoch>.json`, written once and never changed; the
 newest is what holds. What a backend has is what its check found and the owner's words. Whether its `wb` matches the
 pin of the repository is `wb check`'s rule: Bosun only reads its exit. Credentials stay on each backend, set up once by
 the owner (Claude logged in, gh); Bosun copies no secret.
@@ -187,14 +187,14 @@ backend's `wb` differs.
 **The queues' slots.** The watcher sets the slots of the sessions and builds queues (`tsp -S`) to the sum, over the
 backends that may take work now, of their slots of that kind, one at least. A running job is never stopped.
 
-**Placement.** `wbq session <label> <brief> [--on <backend>] [--needs <word>,…]`, and `wbq build` and `buildwait` with
-the same two options before the label, keep them in the job's command, where `wbq -v` and the page read them back. An
-unknown backend is refused at once, exit 2. `wbq enqueue` passes none. When task-spooler gives the job a slot,
+**Placement.** `bosun session <label> <brief> [--on <backend>] [--needs <word>,…]`, and `bosun build` and `buildwait` with
+the same two options before the label, keep them in the job's command, where `bosun -v` and the page read them back. An
+unknown backend is refused at once, exit 2. `bosun enqueue` passes none. When task-spooler gives the job a slot,
 `run-session` or `run-build` chooses its backend: the one it is pinned to, else the first in the file's order with a free
 slot of its kind and every word needed; a slot in use is a running job placed there, or, for a job from before
 backends, this machine's. Where none can take it now (its backend full, drained or away), the job waits, says so once in
 the watcher's log (`<label>: s<id> waits for a backend: <why>`), and looks again every 30 seconds. Its placement is a
-record, `/var/tmp/wbq/backends/placed/<s|b><id>.<epoch>`, holding the backend's name, written once before it starts (a
+record, `/var/tmp/bosun/backends/placed/<s|b><id>.<epoch>`, holding the backend's name, written once before it starts (a
 queue started anew gives its ids again: the newest record of an id is its job's). With no file nothing is recorded,
 and `--needs` asks nothing of the one backend. A running session is never moved.
 
@@ -205,26 +205,26 @@ run it.", and the job waits until the window is gone, asking over ssh every 30 s
 is not the window gone: the laptop may sleep; it is said once in the log, and the job goes on waiting. Claude there has
 no status line of Bosun's: Claude's usage is read here. The watcher reads its report there, `stat` and the first lines
 of `<reports>/<label>-report.md` over ssh, reads its pane there for a stall or a question, and closes its window there.
-`wbq stop` sends `/exit` to it there; `wbq attach <label>` runs `ssh -t <host> tmux attach -t watchbill:<label>`; `wbq
+`bosun stop` sends `/exit` to it there; `bosun attach <label>` runs `ssh -t <host> tmux attach -t watchbill:<label>`; `bosun
 out s<id>` reads its pane there.
 
 **A build on a backend over ssh** runs `ssh <host> 'cd <checkouts>/watchbill && systemd-run --user --scope -q
---unit=wbq-b<id> -p MemoryMax=<build_memory_gb>G -p MemorySwapMax=0 -- <command>'` (no cap where its command has one of
-its own), its output kept in the build's log here, as a build's here is. `wbq stop` stops its scope there (`systemctl
---user stop wbq-b<id>.scope`), then its job here.
+--unit=bosun-b<id> -p MemoryMax=<build_memory_gb>G -p MemorySwapMax=0 -- <command>'` (no cap where its command has one of
+its own), its output kept in the build's log here, as a build's here is. `bosun stop` stops its scope there (`systemctl
+--user stop bosun-b<id>.scope`), then its job here.
 
 **The command line.** Every write says in one line what it wrote.
 
 ```
-wbq backend                          one a line: name, reached by, state, sessions and builds in use/slots, has
-wbq backend add <name> <user@host>   appended with sessions 1, builds 0, available reachable, checkouts /var/tmp,
-                                     then checked; refused where the name is there (exit 1). The first write of the
-                                     file puts this machine first, so it keeps its work
-wbq backend set <name> key=value…    sessions, builds, build_memory_gb, available, has, checkouts, host, drain; an
-                                     unknown key, value or backend is refused (exit 2)
-wbq backend drain <name>             drain=1; wbq backend set <name> drain=0 undoes it
-wbq backend check <name>             check it now and say what holds; exit 1 where it is not online
-wbq backend remove <name>            refused while a job runs there (exit 1)
+bosun backend                          one a line: name, reached by, state, sessions and builds in use/slots, has
+bosun backend add <name> <user@host>   appended with sessions 1, builds 0, available reachable, checkouts /var/tmp,
+                                       then checked; refused where the name is there (exit 1). The first write of the
+                                       file puts this machine first, so it keeps its work
+bosun backend set <name> key=value…    sessions, builds, build_memory_gb, available, has, checkouts, host, drain; an
+                                       unknown key, value or backend is refused (exit 2)
+bosun backend drain <name>             drain=1; bosun backend set <name> drain=0 undoes it
+bosun backend check <name>             check it now and say what holds; exit 1 where it is not online
+bosun backend remove <name>            refused while a job runs there (exit 1)
 ```
 
 **For the page.** The state the page reads (`/api/state`) has `backends`, a list in the file's order, each:
@@ -239,19 +239,19 @@ wbq backend remove <name>            refused while a job runs there (exit 1)
 - `jobs`: the running sessions and builds placed there, each `{queue, id, label}`
 
 and each row of `running` has `backend`, the name of the backend it runs on (a planner round, this machine's).
-`POST /api/backend/<add|set|drain|check|remove>`, with the token as Stop has it, runs `wbq backend` with a JSON body:
+`POST /api/backend/<add|set|drain|check|remove>`, with the token as Stop has it, runs `bosun backend` with a JSON body:
 `{"name": …}`, with `"host": "user@host"` for add and `"set": {key: value, …}` for set. Anything else is refused.
 
 ## The watcher
 
-`wbq watch`, run by `wbq-watch.timer` every 2 minutes, reads GitHub and the queue:
+`bosun watch`, run by `bosun-watch.timer` every 2 minutes, reads GitHub and the queue:
 
-- **An issue assigned to the bot** (`WBQ_BOT`, fa1k3n-bot) is queued with `wbq enqueue <n>`, once for each
+- **An issue assigned to the bot** (`BOSUN_BOT`, fa1k3n-bot) is queued with `bosun enqueue <n>`, once for each
   assignment; the assignment stays. An issue blocked by an open issue waits, and is queued when the blocker closes.
 - **A review requested from the bot** on an open pull request whose branch is
-  `issue-<n>-…` queues `wbq enqueue <n>`, once, and clears the request.
+  `issue-<n>-…` queues `bosun enqueue <n>`, once, and clears the request.
 - **A ready pull request that no longer merges with `main`** (GitHub says `CONFLICTING`) queues
-  `wbq enqueue <n>` for its issue, once for each head, so the session brings `main` in and has the merge looked at.
+  `bosun enqueue <n>` for its issue, once for each head, so the session brings `main` in and has the merge looked at.
   A draft that no longer merges, whose `issue-<n>` session is running, has one line typed into that session's window,
   once for each head, to merge `origin/main` in (never rebase), and the log says `PR #<pr>: no longer merges with main;
   told issue-<n>`. A draft with no running session waits for its next one.
@@ -264,7 +264,7 @@ and each row of `running` has `backend`, the name of the backend it runs on (a p
   the page read it from one pattern, in `web/waits.py` (#99). An `issue-<n>` session is also
   finished when its last step is on GitHub after it started: the bot's approval at the pull request's head, its review
   that requests changes, a comment on the issue starting `[session] waits for the owner`, the pull request merged or
-  closed. A session's label is a plain name, `[A-Za-z0-9._-]+` not starting with a dot: `wbq session` refuses another,
+  closed. A session's label is a plain name, `[A-Za-z0-9._-]+` not starting with a dot: `bosun session` refuses another,
   and the watcher builds no path from one. Only the sessions queue's own windows are closed, never `home`.
 - **A queued issue that is closed, or no longer assigned to the bot,** leaves the queue before it starts, and
   the bot comments `[dequeued]` with why. A running one is left running, with one line in the log: unassign the
@@ -273,7 +273,7 @@ and each row of `running` has `backend`, the name of the backend it runs on (a p
   origin) after the round began, has its window closed, and the bot comments once on the issue
   `[planned] <plan> round <n>: <k> questions open`, or `ready to accept (wb accept <plan>)`, or, for a round that did
   not complete, `ended <how> (wb status <plan>)`.
-- **A stuck session**, its window unchanged for `WBQ_STALL` minutes (30), shows as `stalled`. It is never stopped.
+- **A stuck session**, its window unchanged for `BOSUN_STALL` minutes (30), shows as `stalled`. It is never stopped.
 - **A session at a question** (#124), its window showing Claude Code's question dialog, is not stalled: it waits for
   the owner. The pass reads each window once (`tmux capture-pane`), for its hash and for the dialog, which
   `web/question.py` finds: the foot `enter to select · esc to cancel` (case ignored, with anything between) among the
@@ -283,9 +283,9 @@ and each row of `running` has `backend`, the name of the backend it runs on (a p
   dialog is gone (`<label>: s<id> has had its question answered`). It stands in Waits for you meanwhile.
 - **A merged piece** (merged after the watcher first ran) has its leftovers under `/var/tmp` listed once in
   the log, for a person to remove: `wb-<n>`, `wb-<n>-…`, `wb-<n><letter>`, `wb-<n><letter>-…`. A checkout
-  with work on no remote is listed as kept. wbq deletes nothing.
-- **The figures of the charts of quality** are kept in `/var/tmp/wbq/watch/kpi/` (`web/kpi.py fetch`): every issue's
-  milestone and title; the defects of the project (`WBQ_PROJECT`, 4, of the repository's owner) with their field
+  with work on no remote is listed as kept. Bosun deletes nothing.
+- **The figures of the charts of quality** are kept in `/var/tmp/bosun/watch/kpi/` (`web/kpi.py fetch`): every issue's
+  milestone and title; the defects of the project (`BOSUN_PROJECT`, 4, of the repository's owner) with their field
   "Found in", asked at most every 15 minutes, the last good copy kept where a call fails (gh needs the `read:project`
   scope); and of each issue of the milestones from 0.13.0 on, the times of its comments that start or stop a piece
   (`[session] waits for the owner`, the bot's `[started]`, the owner's own), read again only when the issue's
@@ -298,24 +298,24 @@ and each row of `running` has `backend`, the name of the backend it runs on (a p
   decision or the report. A tap opens the page. Each row is notified once: the log says `<label>: s<id> waits for you;
   notified the owner's phone`, and the next pass reads it. A later stop of the same label is a new session, so a new
   row, and notifies again. A question in a session's window (#124) sends the title `Question: <label>` and the
-  question in one line, and a tap opens its pane (`WBQ_NOTIFY_PAGE` with `#job/sessions/<id>`); a new question in the
+  question in one line, and a tap opens its pane (`BOSUN_NOTIFY_PAGE` with `#job/sessions/<id>`); a new question in the
   same session notifies again. A send that fails is logged once and tried again on the next pass; it never stops the pass.
-  It is off unless set, in `~/.config/wbq/notify.env` (`web/notify.py`):
+  It is off unless set, in `~/.config/bosun/notify.env` (`web/notify.py`):
 
   ```
-  WBQ_NOTIFY_SERVER=https://ntfy.sh          # the ntfy server; the owner's own server later (#93)
-  WBQ_NOTIFY_TOPIC=<a long random word>      # a secret: whoever knows it reads the notifications
-  WBQ_NOTIFY_PAGE=http://192.168.1.187:8642/ # the page's address on the phone, opened by a tap (optional)
+  BOSUN_NOTIFY_SERVER=https://ntfy.sh          # the ntfy server; the owner's own server later (#93)
+  BOSUN_NOTIFY_TOPIC=<a long random word>      # a secret: whoever knows it reads the notifications
+  BOSUN_NOTIFY_PAGE=http://192.168.1.187:8642/ # the page's address on the phone, opened by a tap (optional)
   ```
 
   Keep the file to yourself (`chmod 600`), as `web.env`. The topic is never written to the log or printed. In the
   ntfy app, subscribe to the same topic on the same server. The file is read on each pass: no restart is needed.
 
 On the issue, the bot says where the piece is: **`[enqueued]`** when it is queued (with the host and the session's id;
-its place in the queue is `wbq`'s to show, as it changes), and **`[started]`** when it has a slot (with `wbq attach issue-<n>` to watch it).
-`wbq enqueue <n>` by hand assigns the bot and says `[enqueued]` too, so every issue in the queue carries the bot.
+its place in the queue is `bosun`'s to show, as it changes), and **`[started]`** when it has a slot (with `bosun attach issue-<n>` to watch it).
+`bosun enqueue <n>` by hand assigns the bot and says `[enqueued]` too, so every issue in the queue carries the bot.
 
-Each act is a line in `/var/tmp/wbq/watch/watch.log`.
+Each act is a line in `/var/tmp/bosun/watch/watch.log`.
 
 ### Agent delegation
 
@@ -325,32 +325,32 @@ return. "Agent delegation" is the feature's name. The watcher does the Mate's wa
 tokens on loops of its own:
 
 ```
-wbq delegate start 757 758   on: opens the window delegate and types "Read /var/tmp/delegate-brief.md and run it."
-wbq delegate start --every 2 757
-                             the same, checking every 2 minutes for this start, over the setting
-wbq delegate start --autonomy watch 757
-                             the same, with the Mate's autonomy set to watch (kept after this start too)
-wbq delegate autonomy act    the Mate's autonomy, watch, recommend or act, on or off
-wbq delegate check           check now, rather than at the next pass
-wbq delegate stop            off: /exit sent to the window, and the window closed
-wbq delegate                 the state, "Mate: on" or "Mate: off": since when, the last check, the interval, the
-                             autonomy (a line "autonomy: <level> (…)"), the issues awaited, the open questions, the
-                             last changes sent
+bosun delegate start 757 758   on: opens the window delegate and types "Read /var/tmp/delegate-brief.md and run it."
+bosun delegate start --every 2 757
+                               the same, checking every 2 minutes for this start, over the setting
+bosun delegate start --autonomy watch 757
+                               the same, with the Mate's autonomy set to watch (kept after this start too)
+bosun delegate autonomy act    the Mate's autonomy, watch, recommend or act, on or off
+bosun delegate check           check now, rather than at the next pass
+bosun delegate stop            off: /exit sent to the window, and the window closed
+bosun delegate                 the state, "Mate: on" or "Mate: off": since when, the last check, the interval, the
+                               autonomy (a line "autonomy: <level> (…)"), the issues awaited, the open questions, the
+                               last changes sent
 ```
 
 - **Start** opens the window as `run-session` opens one, outside the queues' slots, with `claude --model opus`, and
   types the brief. The brief is written first, by the skill, and names the issues; start is refused without it, where a
-  window `delegate` is open already, and for issues other than numbers. The numbers are those of `WBQ_REPO`'s issues.
+  window `delegate` is open already, and for issues other than numbers. The numbers are those of `BOSUN_REPO`'s issues.
 - **While it is on**, the watcher's pass checks every n minutes: the setting `delegate_every_min` (2 to 30, 4 by
   default; on the Settings page, "Check every", under Agent delegation; #115), or `--every` of the start, which holds
   over it for as long as that delegation is on. The watcher reads the setting at each pass, so a change takes effect
-  at its next. The check runs at the watcher's passes, every 2 minutes (wbq-watch.timer): a pass checks where the last
+  at its next. The check runs at the watcher's passes, every 2 minutes (bosun-watch.timer): a pass checks where the last
   check is about one interval old (30 seconds early is on time); an interval under 2 minutes is refused, as it could
   not be kept. One check asks GitHub 2 calls a repository (6 for the 3), 1 for each issue awaited, 1 search, and 1 for each
   item the bot commented on (more where one has over 100 comments); GitHub allows 5,000 an hour. A check reads, of fa1k3n/watchbill, fa1k3n/bosun and fa1k3n/watchbill-vscode
-  (`WBQ_DELEGATE_REPOS`): the open pull requests (draft, mergeable, the checks, an approval of the bot), the awaited
+  (`BOSUN_DELEGATE_REPOS`): the open pull requests (draft, mergeable, the checks, an approval of the bot), the awaited
   issues (open or closed), the issues opened since the start, and, for each comment of the bot whose first line starts
-  `[decide]`, the comments after it by `fa1k3n` alone (`WBQ_OWNER`); an answer by any other account is not read.
+  `[decide]`, the comments after it by `fa1k3n` alone (`BOSUN_OWNER`); an answer by any other account is not read.
 - **On a change** from the check before, it types one line a change into the Mate's window, `[bosun] <what changed>`, and
   writes the same to the log as `delegate: sent [bosun] …`. The first check says only what needs acting on: a pull
   request that does not merge, red checks, an awaited issue closed, a new issue, an answer. The lines read:
@@ -378,13 +378,13 @@ wbq delegate                 the state, "Mate: on" or "Mate: off": since when, t
   At every level, never: merging, signing, accepting a plan, deleting, changing a JSON format, installing.
 
   It is kept in the state as `autonomy`; where it is not there, it is recommend. A start and a stop keep it.
-  `wbq delegate start --autonomy <level>` sets it with the start, and `wbq delegate autonomy <level>`, or the dropdown
+  `bosun delegate start --autonomy <level>` sets it with the start, and `bosun delegate autonomy <level>`, or the dropdown
   "First Mate's autonomy" of the Settings page (beside "Check every", saved at once, with the token; its
   explanation and the line of what it never does under it), at any time, on or off; a word that is not a level is refused, the
   levels named. Each change is a line of the log, `delegate: autonomy <level>, by the owner, from …`, and while it is
   on and the window is there, it is typed into the window as `[bosun] autonomy: <level>`. A set to the level in effect
   changes nothing and sends nothing. The texts are kept in `web/delegate.py` alone; the page is given them.
-- **The state** is one file, `/var/tmp/wbq/delegate.json`: on or off, since when, the issues awaited, the last check
+- **The state** is one file, `/var/tmp/bosun/delegate.json`: on or off, since when, the issues awaited, the last check
   and its result, what it saw, the last changes sent, and the autonomy. Nothing else is kept. `web/delegate.py` has the
   rule.
 
@@ -400,33 +400,33 @@ awaited and their state, the open questions with links (one the owner answered s
 session's reply, a comment of fa1k3n-bot after the owner's, is there; the header counts only those not answered), the
 last changes sent, and, with the token, **Check now**,
 **Stop**, and when off **Start** with a field of issue numbers (digits and spaces only, refused otherwise). A button
-runs the fixed `wbq delegate …` and nothing given as free text.
+runs the fixed `bosun delegate …` and nothing given as free text.
 
 **How the skill `delegate` uses it:** its start writes `/var/tmp/delegate-brief.md` (the issues awaited, the limits,
-what to do on each line), then runs `wbq delegate start <issues…>` on the NUC; it no longer starts `watch.sh` or a
-loop of its own. It reads the autonomy from `wbq delegate`, the line `autonomy: <level>`, before each act. The
+what to do on each line), then runs `bosun delegate start <issues…>` on the NUC; it no longer starts `watch.sh` or a
+loop of its own. It reads the autonomy from `bosun delegate`, the line `autonomy: <level>`, before each act. The
 session it starts, the Mate, waits, and acts on each `[bosun] …` line typed into its window, as the skill's
-"On each change" says; it asks for a check with `wbq delegate check`, and its state with `wbq delegate`. Its stop
-writes the report first, then `wbq delegate stop` (or the owner's Stop on the page). The skill itself sends the owner's phone an ntfy push
+"On each change" says; it asks for a check with `bosun delegate check`, and its state with `bosun delegate`. Its stop
+writes the report first, then `bosun delegate stop` (or the owner's Stop on the page). The skill itself sends the owner's phone an ntfy push
 when it has read and understood an answer ("Done: #<n>") or could not ("Not clear: #<n>"), and replies on the issue;
 Bosun sends none of these.
 
 ## The dashboard
 
-`wbq web` serves a live page of the build server on `http://127.0.0.1:8642/`; the service
-`wbq-web.service` runs it. By default it listens on the host's own address only, so nothing is open on the network.
+`bosun web` serves a live page of the build server on `http://127.0.0.1:8642/`; the service
+`bosun-web.service` runs it. By default it listens on the host's own address only, so nothing is open on the network.
 Open it through a forwarded port: VS Code's Remote SSH forwards it by itself (Ports view), or
 
 ```
 ssh -L 8642:localhost:8642 nuc     # then open http://localhost:8642/
 ```
 
-To reach it on the LAN instead, set the address it listens on in `~/.config/wbq/web.env`: `0.0.0.0` for every interface,
+To reach it on the LAN instead, set the address it listens on in `~/.config/bosun/web.env`: `0.0.0.0` for every interface,
 or the host's address on one network, which then wants a fixed address (a reservation in the router's DHCP).
 
 ```
-echo WBQ_WEB_BIND=192.168.1.187 > ~/.config/wbq/web.env     # WBQ_WEB_PORT=8642 may go here too
-systemctl --user restart wbq-web
+echo BOSUN_WEB_BIND=192.168.1.187 > ~/.config/bosun/web.env     # BOSUN_WEB_PORT=8642 may go here too
+systemctl --user restart bosun-web
 ```
 
 Fedora Workstation's firewall zone lets in ports 1025 to 65535 from the LAN already. On a stricter zone, open the port:
@@ -436,8 +436,8 @@ sudo firewall-cmd --permanent --add-port=8642/tcp && sudo firewall-cmd --reload
 ```
 
 There is no login: whoever the firewall lets in sees the issues' titles, the token figures and the heads of the reports.
-The page changes no job but by its Stop and its drag of a waiting job. Its settings of the resources change `~/.config/wbq/resources` and nothing
-else, and only with the token `WBQ_WEB_TOKEN` of `~/.config/wbq/web.env` (asked once, kept in the browser, compared in
+The page changes no job but by its Stop and its drag of a waiting job. Its settings of the resources change `~/.config/bosun/resources` and nothing
+else, and only with the token `BOSUN_WEB_TOKEN` of `~/.config/bosun/web.env` (asked once, kept in the browser, compared in
 constant time); without a token set, the settings are shown and cannot be changed. A Stop needs the same token, and
 without one set there is no Stop button; so does a move, and without one set no row has a grip; so does a change of the
 backends, which are shown read-only without one. The page speaks plain HTTP: on the LAN, the token
@@ -450,7 +450,7 @@ its ETA in the tooltip; a click opens it, a free slot is a dashed box; a resourc
 badge on its line; a click on a resource opens it on the right, and again shuts it; the heading leads to the resource
 page), tokens a day by model,
 pull requests merged a day, the median length per label as its spread on one time axis with marks (0, 1h, 2h, …; one
-line per label of `WBQ_SIZES` and other: a thin line from the 25th to the 75th percentile of its sessions' lengths and a
+line per label of `BOSUN_SIZES` and other: a thin line from the 25th to the 75th percentile of its sessions' lengths and a
 tick at the median, the median and the number of sessions as text on the right; the ETA takes the same lengths, so the
 line shows how far an ETA can be trusted, #109), the
 session time by label as a pie (each label's share of all session time), and the time waiting for a person (from the
@@ -483,7 +483,7 @@ so it asks no network.
 In the middle, three groups by when, each holding every kind of activity (session, planner round, build), each row
 tagged with its kind: **Running** (time against the median of its label, orange past it, and the ETA), **Queued**
 (queued and held), and **History** (finished; a session ended on a report that waits for the owner is marked
-**waits for you**, with the report's first lines on hover). The history holds the newest `WBQ_KEEP` (50) finished jobs of each queue,
+**waits for you**, with the report's first lines on hover). The history holds the newest `BOSUN_KEEP` (50) finished jobs of each queue,
 as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
 and no build); the page says how far back each goes, and shows the newest 300. Every group is folded but Running by
 default, its heading alone with its count (Running's counts what runs: sessions, planner rounds and builds whose state
@@ -502,9 +502,9 @@ shows it). A finished session leaves by itself where a newer
 session of its label or issue started or waits in the queue (#85), its issue's pull request was merged after it began, or its issue was closed.
 A session whose label names no issue (`bosun-89`, `vsc-101`) leaves where the pull request its report names is merged
 or closed (its first link to a pull request, else its first `<owner>/<repo>#<n>`, else its first `PR #<n>` in
-`WBQ_REPO`), and 7 days after it ended in any case; History then marks it "left after 7 days" (#99). A label that
+`BOSUN_REPO`), and 7 days after it ended in any case; History then marks it "left after 7 days" (#99). A label that
 ends with a number its report names as `#<n>` (`look-727`, `fix2-727` and "decision asked on #727") leaves too where
-that pull request of `WBQ_REPO` was merged or closed after the session began, or that issue is closed, as the watcher's
+that pull request of `BOSUN_REPO` was merged or closed after the session began, or that issue is closed, as the watcher's
 `prs.tsv` and `issues` say (#109). The watcher's pass
 asks GitHub the state of those pull requests, for those rows alone, and keeps it in `report-prs.tsv`. So
 nothing is clicked away, and nothing is kept, as it is worked out each time from the watcher's log, the reports, and
@@ -532,31 +532,31 @@ or not. Two or more earlier builds fold; while the filter picks rows, nothing fo
 **A build's exit status is shown plainly** (#78). A build's tests that fail are its session's: it runs them, reads them
 and acts on them, and a session built tests first fails its builds on purpose. So a finished build shows its exit
 status as grey text ("exit 0", "exit 101") in its row and its detail, never red or green, nor "failed" or "done". Red
-is for a fault of the machine alone, in words: "stopped" (`wbq stop`, from the watcher's log), "killed (OOM)" (a kill,
+is for a fault of the machine alone, in words: "stopped" (`bosun stop`, from the watcher's log), "killed (OOM)" (a kill,
 signal 9, of a build with a cap of memory), "killed by signal N" (task-spooler's "killed by signal N", or an exit of 129
-to 192, as `wbq run-build`'s shell gives for its command), "timed out" (124, `timeout`'s) and "could not run"
+to 192, as `bosun run-build`'s shell gives for its command), "timed out" (124, `timeout`'s) and "could not run"
 (task-spooler's -1 with no signal, as for "Failed to find executable"). "failed" in the History filter and the fold
 line counts these faults and the sessions that did not end well or that wait for the owner; a session's outcome shows
-as before. `wbq` lists a finished build the same way: `exit 101`, `stopped`, `signal 9`, `timed out`, `not run`. A
+as before. `bosun` lists a finished build the same way: `exit 101`, `stopped`, `signal 9`, `timed out`, `not run`. A
 build's log is unchanged: its failure is still shown first.
 
 **Stop** (#62). Where a token is set, each running or queued build and session has a Stop button, on its row and in
 its pane; a planner round has none. A dialog says what is lost ("s55 issue-660 has run 40m; what it has not committed is
-lost") and asks the token once, as the settings do. The page runs `wbq stop` (see above), and the watcher's log has the
+lost") and asks the token once, as the settings do. The page runs `bosun stop` (see above), and the watcher's log has the
 address it came from.
 
 **Moving a waiting job** (#72). Where a token is set, each waiting job in Queued has a grip: drag it up or down among
 the waiting jobs of its own queue, or focus the grip and press Alt+↑ or Alt+↓. A running job, a build under a session
-and a job with no name (or a name another waiting job has: `wbq move` takes jobs by name) have none. The drop runs `wbq
+and a job with no name (or a name another waiting job has: `bosun move` takes jobs by name) have none. The drop runs `bosun
 move <name> before|after <name>`, with the token (asked once, as Stop asks it), and the watcher's log has a line for
-each move: the job, where to, the address it came from and when. `wbq move` from the command line logs its moves too.
+each move: the job, where to, the address it came from and when. `bosun move` from the command line logs its moves too.
 The page shows the new order at once and holds it until the queue shows it (at most 30 seconds); a refused move puts
 the row back and says why above the group. The ETAs follow on the next push.
 
 **The left column is the person's own** (#56). Each card has a handle on its heading: drag it to move the card, or
 focus it and press Alt+↑ or Alt+↓. The menu "Cards" at the top of the column lists every card with a check to show or
 hide it, and "Reset" shows them all in the default order. The order and what is hidden are kept in the browser
-(`localStorage`, `wbq-web.cards`).
+(`localStorage`, `bosun-web.cards`).
 
 **Motion** (#56). A live update patches the page rather than drawing it anew, keeping each row, card and slot box by
 its key, so the page can move: a row that comes, goes or changes group glides (FLIP); a slot box's fill moves smoothly,
@@ -597,12 +597,12 @@ stopped, neutral the rest; the words say the same. At most three show at once; m
 and outcome (`4 builds done`). The first load gives none; after the stream was lost, what came meanwhile is one notice
 (`While away: 2 queued, 1 done`). The page works them out from one push of the state and the next; nothing is kept on the
 server. The bell in the header lists the last 20, newest first, with a count of those since it was last opened; the
-Settings page chooses which kinds give a notice. Both are kept in the browser (`localStorage`, `wbq-web.notices` and
-`wbq-web.notice-kinds`). They are not the browser's notifications: those stay ntfy's, for the phone. On a phone the
+Settings page chooses which kinds give a notice. Both are kept in the browser (`localStorage`, `bosun-web.notices` and
+`bosun-web.notice-kinds`). They are not the browser's notifications: those stay ntfy's, for the phone. On a phone the
 header shows the logo without the word Bosun, to make room for the bell.
 
 **Which Bosun, and which wb** (#122). The foot of the left panel and the Settings page show Bosun's version, as
-`install.sh` writes it into the wbq it installs (`wbq --version`, e.g. `v0.1.0-90-g34955e1`), linked to that commit on
+`install.sh` writes it into the bosun it installs (`bosun --version`, e.g. `v0.1.0-90-g34955e1`), linked to that commit on
 GitHub (`dev`, `unknown` or a tag alone has no link), and beside it the `wb` installed on the server, `rpm -q watchbill`
 (or "not installed", or "unknown" where there is no rpm). The server reads its own version once, at its start; an
 install restarts it. It reads the wb installed at its start and again only when the rpm database has changed (a `dnf`
@@ -644,10 +644,10 @@ and one for each `Running …` target, open where one failed, else the last. Eac
 "Raw" downloads the log. Colours (ANSI) show as colours; the text is escaped. A running build's log follows over a
 stream of its own (`/api/log/builds/<id>/events`, a line a second at most), scrolling with it unless the person
 scrolled up; the pane is patched, so the log is not drawn again from nothing. A session's or planner round's detail shows
-its window's last 30 lines, as `wbq out s<id>`, kept up to date the same way.
+its window's last 30 lines, as `bosun out s<id>`, kept up to date the same way.
 
-The page reads a build's log only from `/var/tmp/wbq/logs/b<id>.log`, else from task-spooler's output file of the job
-(a `ts-out.*` of `/var/tmp/wbq`, as `tsp -l` names it); a path is resolved, links and all, and anything else is refused.
+The page reads a build's log only from `/var/tmp/bosun/logs/b<id>.log`, else from task-spooler's output file of the job
+(a `ts-out.*` of `/var/tmp/bosun`, as `tsp -l` names it); a path is resolved, links and all, and anything else is refused.
 It never reads a file a command names: a build queued before logs were kept, whose command wrote its own file, shows no
 log. Reading a log changes nothing. **Note:** the page is open to the LAN with no login (#30), so a build's log is
 readable there.
@@ -671,8 +671,8 @@ has. A click on a card chooses it, outlined, and its settings show beside the ca
 renamed), reached by (this machine, or SSH to `user@host`), runs (a toggle for sessions and one for builds: off is 0
 slots), its session slots and build slots as sliders with the count, available (always, or when reachable), has (what
 its check found, and the owner's words, with + add and a × on each), its checkouts' folder, and its `wb` against the pin.
-Check now, Drain (Undrain where it is drained) and Remove (asked first; refused by `wbq` while a job runs there, and the
-refusal is shown) are under them; "+ Add a backend" asks a name and `user@host`. Each change runs `wbq backend` on the
+Check now, Drain (Undrain where it is drained) and Remove (asked first; refused by `bosun` while a job runs there, and the
+refusal is shown) are under them; "+ Add a backend" asks a name and `user@host`. Each change runs `bosun backend` on the
 server (`POST /api/backend/<act>`, with the token, as the settings), and the page shows what holds on its next update.
 With more than one backend, the header counts the slots over them all (`3 backends · sessions 2/5 · builds 1/3`, then
 the plans queue's), and the left panel's resources give the sessions and builds their line each, then a row for each
@@ -683,10 +683,10 @@ attach -t watchbill:<label>`. Its window's lines are read there (`ssh -o BatchMo
 capture-pane …`) only while its pane is open, kept 10 seconds; a backend that does not answer gives no lines, and its
 row no "no window". A question in it, as the watcher found it there, is answered with the same line.
 
-It reads what `wbq` reads, and changes no job: task-spooler is asked only with `-l`, `-i` and `-S`, and tmux only for
+It reads what `bosun` reads, and changes no job: task-spooler is asked only with `-l`, `-i` and `-S`, and tmux only for
 a window's lines (`capture-pane`, over ssh for a session on a backend over SSH). The ETA follows the
 same rule, from `web/eta.py`; the resources', from `web/resources.py`. It writes its samples of load, memory, swap (with `pswpin` and `pswpout`), slots and
-Claude's usage, every 30 seconds, to `/var/tmp/wbq/web/samples.jsonl`, keeping 7 days, and the settings' file.
+Claude's usage, every 30 seconds, to `/var/tmp/bosun/web/samples.jsonl`, keeping 7 days, and the settings' file.
 
 **Tokens.** The figures come from Claude Code's transcripts of the checkout (`~/.claude/projects/<the checkout's path>/`,
 each session's subagents included). Of each line, the dashboard reads only `timestamp`, `sessionId`, `message.model` and
@@ -701,15 +701,21 @@ The page is plain JavaScript and Tailwind's classes, compiled into the committed
 
 ## Install
 
-Needs `tsp` (task-spooler), `tmux`, `gh` logged in as the owner and as the bot, `claude`, `jq`, `wb` for `wbq plan`, and
-`python3` for the ETA of `wbq` and for `wbq web`.
+Needs `tsp` (task-spooler), `tmux`, `gh` logged in as the owner and as the bot, `claude`, `jq`, `wb` for `bosun plan`, and
+`python3` for the ETA of `bosun` and for `bosun web`.
 
 ```
 ./install.sh
-wbq watch -n
-systemctl --user enable --now wbq-watch.timer wbq-web.service
+bosun watch -n
+systemctl --user enable --now bosun-watch.timer bosun-web.service
 loginctl enable-linger "$USER"     # so the timer runs with no one logged in
 ```
+
+The command had another name before (#128). `install.sh` moves an install under the old name once, saying each step in
+a line: its config to `~/.config/bosun` (its settings renamed `BOSUN_…`), its state to `/var/tmp/bosun`, its timer and
+service replaced by the bosun ones (enabled or started where the old ones were), and its command, completion and page
+removed. While a job runs or waits in an old queue, or the First Mate is on, it changes nothing and says to run it again
+later. A second run finds nothing old.
 
 ## Tests
 
@@ -725,8 +731,9 @@ the tokens and the matching of a transcript to a job, the groups of the page, th
 charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start and end, before and during the build,
 the lead time, per milestone, the 15-minute cache of the project), the notification to the owner's phone (sent to a
 stand-in ntfy on `127.0.0.1`, never the network), the sessions outside the queues (on a process table
-of the tests' own, `WBQ_PROC`; every other test is given an empty one, whatever runs on the machine), Agent delegation (what a check reads, what is a change, when one is due, the page's buttons, the header's words and colours), the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
+of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), Agent delegation (what a check reads, what is a change, when one is due, the page's buttons, the header's words and colours), the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
-ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list) run in node where it is installed; `wbq` itself
-runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`WBQ_ROOT` points it at a copy of the
-watcher's files). A pull request runs them, and ShellCheck, on Fedora (`.github/workflows/checks.yml`).
+ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list) run in node where it is installed; `bosun` itself
+runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`BOSUN_ROOT` points it at a copy of the
+watcher's files). `install.sh` runs in them against a home and roots of their own and stand-ins of `systemctl` and
+`tsp` that record what they are asked (`BOSUN_ROOT`, `BOSUN_OLD_ROOT`). A pull request runs them, and ShellCheck, on Fedora (`.github/workflows/checks.yml`).

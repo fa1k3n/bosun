@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """The resources of the build server: what each kind of job needs, what the host keeps back, the slots that fit, and
-Claude's usage. The one place these rules are kept: the dashboard (server.py) imports it, and wbq runs it. Python's
+Claude's usage. The one place these rules are kept: the dashboard (server.py) imports it, and bosun runs it. Python's
 standard library only; it asks no network.
 
-The settings are in ~/.config/wbq/resources (WBQ_CONFIG for the folder), key=value lines, so the script can read them;
+The settings are in ~/.config/bosun/resources (BOSUN_CONFIG for the folder), key=value lines, so the script can read them;
 a key that is missing takes its default:
-  builds_memory_gb, builds_cores       a build's need (6, 4); its memory is also its cap, where wbq wraps it
+  builds_memory_gb, builds_cores       a build's need (6, 4); its memory is also its cap, where bosun wraps it
   sessions_memory_gb, sessions_cores   a session's need (2, 1)
   plans_memory_gb, plans_cores         a planner round's need (2, 1)
   reserve_memory_gb, reserve_cores     what the host keeps back for itself (4, 1)
@@ -73,7 +73,7 @@ WINDOWS = ('five_hour', 'seven_day')
 
 
 def config_dir():
-    return os.environ.get('WBQ_CONFIG') or os.path.expanduser('~/.config/wbq')
+    return os.environ.get('BOSUN_CONFIG') or os.path.expanduser('~/.config/bosun')
 
 
 def path():
@@ -156,9 +156,9 @@ def change(c, new):
 def write(p, c):
     """The settings into the file, whole: written beside it and moved over it, so a reader never sees half."""
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    lines = ['# wbq: what each kind of job needs, what the host keeps back, the slots, Claude\'s budget, the warnings,',
+    lines = ['# bosun: what each kind of job needs, what the host keeps back, the slots, Claude\'s budget, the warnings,',
              '# the check of Agent delegation.',
-             '# Written by the settings of wbq web; see web/resources.py for each key. Empty: the default or none.']
+             '# Written by the settings of bosun web; see web/resources.py for each key. Empty: the default or none.']
     lines += [f'{k}={"" if c.get(k) is None else c[k]}' for k in KEYS]
     tmp = p + '.new'
     with open(tmp, 'w', encoding='utf-8') as f:
@@ -230,11 +230,11 @@ def host():
 # ---- the settings' token ----
 
 def read_token(text):
-    """WBQ_WEB_TOKEN of web.env's text (KEY=value lines, as systemd's EnvironmentFile), or None."""
+    """BOSUN_WEB_TOKEN of web.env's text (KEY=value lines, as systemd's EnvironmentFile), or None."""
     tok = None
     for line in text.splitlines():
         line = line.strip()
-        if line.startswith('WBQ_WEB_TOKEN='):
+        if line.startswith('BOSUN_WEB_TOKEN='):
             v = line.split('=', 1)[1].strip()
             if len(v) >= 2 and v[0] == v[-1] and v[0] in '"\'':
                 v = v[1:-1]
@@ -243,7 +243,7 @@ def read_token(text):
 
 
 def token():
-    """The token of ~/.config/wbq/web.env, read each time (a change needs no restart), else the environment's."""
+    """The token of ~/.config/bosun/web.env, read each time (a change needs no restart), else the environment's."""
     try:
         with open(os.path.join(config_dir(), 'web.env'), encoding='utf-8') as f:
             t = read_token(f.read())
@@ -251,7 +251,7 @@ def token():
             return t
     except OSError:
         pass
-    return os.environ.get('WBQ_WEB_TOKEN') or None
+    return os.environ.get('BOSUN_WEB_TOKEN') or None
 
 
 def token_ok(given, expected):

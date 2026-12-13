@@ -14,19 +14,19 @@ SAMPLES = os.path.join(REPO, 'tests', 'samples')
 NOW = 1796810400   # Wed 9 Dec 2026 10:00:00 UTC
 sys.path.insert(0, WEB)
 # The settings of the resources are read from a folder of the tests' own, empty until a test writes one.
-CONFIG = tempfile.mkdtemp(prefix='wbq-test-config-')
-os.environ['WBQ_CONFIG'] = CONFIG
-os.environ.pop('WBQ_WEB_TOKEN', None)
+CONFIG = tempfile.mkdtemp(prefix='bosun-test-config-')
+os.environ['BOSUN_CONFIG'] = CONFIG
+os.environ.pop('BOSUN_WEB_TOKEN', None)
 # The process table is a folder of the tests' own, empty but for its btime: no session runs outside the queues, whatever
 # runs on the machine the tests run on. A test of the sessions outside builds a tree of its own (test_outside.py).
-NO_PROC = tempfile.mkdtemp(prefix='wbq-test-proc-')
+NO_PROC = tempfile.mkdtemp(prefix='bosun-test-proc-')
 with open(os.path.join(NO_PROC, 'stat'), 'w') as _f:
     _f.write('btime 1796700000\n')
-os.environ['WBQ_PROC'] = NO_PROC
-# Neither the wbq installed nor rpm is asked which version they hold (#122): a test of the versions sets stand-ins.
-os.environ['WBQ_BIN'] = os.path.join(NO_PROC, 'no-wbq')
-os.environ['WBQ_RPM'] = os.path.join(NO_PROC, 'no-rpm')
-os.environ['WBQ_RPMDB'] = NO_PROC
+os.environ['BOSUN_PROC'] = NO_PROC
+# Neither the bosun installed nor rpm is asked which version they hold (#122): a test of the versions sets stand-ins.
+os.environ['BOSUN_BIN'] = os.path.join(NO_PROC, 'no-bosun')
+os.environ['BOSUN_RPM'] = os.path.join(NO_PROC, 'no-rpm')
+os.environ['BOSUN_RPMDB'] = NO_PROC
 
 import eta  # noqa: E402
 import server  # noqa: E402

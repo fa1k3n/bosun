@@ -64,7 +64,7 @@ class Text(unittest.TestCase):
         self.assertIn('flip(', function(self.js, 'renderCharts'))
 
     def test_the_layout_is_kept_in_the_browser(self):
-        for text in ("const CARD_KEY = 'wbq-web.cards';", 'localStorage.setItem(CARD_KEY', 'localStorage.getItem(CARD_KEY)'):
+        for text in ("const CARD_KEY = 'bosun-web.cards';", 'localStorage.setItem(CARD_KEY', 'localStorage.getItem(CARD_KEY)'):
             self.assertTrue(text in self.js, f'app.js has no {text}')
 
     def test_the_default_order_is_every_card_of_the_column(self):

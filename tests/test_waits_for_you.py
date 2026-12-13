@@ -143,7 +143,7 @@ class Kept(unittest.TestCase):
         self.assertEqual([k for _, k in kpi.marks(self.TSV, 'owner', 'the-bot')], ['wait', 'started', 'owner'])
 
     def test_kept_and_read_again_only_when_needed(self):
-        w = tempfile.mkdtemp(prefix='wbq-test-waits-')
+        w = tempfile.mkdtemp(prefix='bosun-test-waits-')
         try:
             issues = [{'number': 40, 'state': 'OPEN', 'title': 't', 'milestone': None, 'updatedAt': 'a', 'labels': []},
                       {'number': 41, 'state': 'OPEN', 'title': 't', 'milestone': None, 'updatedAt': 'a', 'labels': []},

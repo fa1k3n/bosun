@@ -58,7 +58,7 @@ class Count(unittest.TestCase):
         self.assertEqual(self.arrange(two_sessions(), 'issue-12')['runs'], {'hits': 2, 'all': 4})
 
     def test_a_lone_build_and_a_planner_round(self):
-        s = {'running': [job('builds', 7, 'wbq-rpm', 'running'), job('plans', 3, 'plan-20', 'running')],
+        s = {'running': [job('builds', 7, 'bosun-rpm', 'running'), job('plans', 3, 'plan-20', 'running')],
              'queued': [], 'history': [],
              'nest': {'running': [{'key': 'builds/7', 'open': False, 'builds': []},
                                   {'key': 'plans/3', 'open': False, 'builds': []}]}}

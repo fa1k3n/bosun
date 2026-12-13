@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""wbq web: a live dashboard of the build server, read-only but for its settings of the resources, its Stop
+"""bosun web: a live dashboard of the build server, read-only but for its settings of the resources, its Stop
 and its drag of a waiting job (#72).
 
-It serves on WBQ_WEB_BIND (127.0.0.1 by default: reached through a forwarded port) and WBQ_WEB_PORT (8642).
+It serves on BOSUN_WEB_BIND (127.0.0.1 by default: reached through a forwarded port) and BOSUN_WEB_PORT (8642).
 On another address, the host's firewall decides who reaches it: there is no login. The page is read-only, but for
-the settings of the resources and the Stop of a build or a session, which need the token WBQ_WEB_TOKEN of
-~/.config/wbq/web.env; without one set, the settings are shown and cannot be changed, and there is no Stop. A waiting
-job's row in Queued is dragged to its place in its queue with the same token; the drop runs `wbq move`.
-It reads what wbq reads: the three task-spooler queues, the watcher's files in /var/tmp/wbq/watch (with what it keeps
+the settings of the resources and the Stop of a build or a session, which need the token BOSUN_WEB_TOKEN of
+~/.config/bosun/web.env; without one set, the settings are shown and cannot be changed, and there is no Stop. A waiting
+job's row in Queued is dragged to its place in its queue with the same token; the drop runs `bosun move`.
+It reads what bosun reads: the three task-spooler queues, the watcher's files in /var/tmp/bosun/watch (with what it keeps
 for the charts of quality in kpi/, see kpi.py),
-the sessions' reports (/var/tmp/wb-<n>-report.md for issue-<n>, /var/tmp/<label>-report.md for another), each build's log (/var/tmp/wbq/logs/b<id>.log, else task-spooler's output file
-of the job in /var/tmp/wbq, and nothing else: see buildlog.py), a session's window (tmux capture-pane), the plans' refs in the checkout, /etc/watchbill/organisation.yml,
+the sessions' reports (/var/tmp/wb-<n>-report.md for issue-<n>, /var/tmp/<label>-report.md for another), each build's log (/var/tmp/bosun/logs/b<id>.log, else task-spooler's output file
+of the job in /var/tmp/bosun, and nothing else: see buildlog.py), a session's window (tmux capture-pane), the plans' refs in the checkout, /etc/watchbill/organisation.yml,
 the token counts of Claude Code's transcripts (see Tokens below for what it reads of them), the plan's usage that
-`wbq statusline` keeps (/var/tmp/wbq/claude-limits.json) and the settings of the resources (~/.config/wbq/resources).
+`bosun statusline` keeps (/var/tmp/bosun/claude-limits.json) and the settings of the resources (~/.config/bosun/resources).
 
 It reads the process table, /proc, for the sessions running on the host outside the queues (outside.py): their command
 lines, states, start times, memory, CPU time and terminals, and tmux list-panes for the windows they run in. From the
@@ -20,9 +20,9 @@ same table it reads what a running session or planner round waits on (#89): the 
 call, and since when, where that is longer than a few minutes. It does nothing to the session.
 It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py) and -S, and a
 queue whose socket is not there is not asked at all (tsp would start a server for it). It shows its own version, which
-`wbq --version` gives, read once at its start (an install restarts it), and the watchbill package installed, which
-`rpm -q` gives, read again only when the rpm database has changed (#122). A Stop runs `wbq stop`, which does the stopping, and a drop `wbq move`. Agent delegation's Start, Stop and Check now, and the Settings page's autonomy, run `wbq delegate` (#113, #120); its state, /var/tmp/wbq/delegate.json, is read as the watcher keeps it. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
-keeping 7 days, and, from its settings page with the token, ~/.config/wbq/resources; the watcher applies the slots
+`bosun --version` gives, read once at its start (an install restarts it), and the watchbill package installed, which
+`rpm -q` gives, read again only when the rpm database has changed (#122). A Stop runs `bosun stop`, which does the stopping, and a drop `bosun move`. Agent delegation's Start, Stop and Check now, and the Settings page's autonomy, run `bosun delegate` (#113, #120); its state, /var/tmp/bosun/delegate.json, is read as the watcher keeps it. It writes its samples, to /var/tmp/bosun/web/samples.jsonl,
+keeping 7 days, and, from its settings page with the token, ~/.config/bosun/resources; the watcher applies the slots
 with tsp -S on its next pass. Python's standard library only.
 """
 import hashlib
@@ -41,7 +41,7 @@ from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import eta  # noqa: E402  the ETA's rule, kept in one place, beside this file; wbq runs it too
+import eta  # noqa: E402  the ETA's rule, kept in one place, beside this file; bosun runs it too
 import resources as res  # noqa: E402  the resources' rules: needs, what fits, Claude's usage, a box's fill
 import kpi  # noqa: E402  the charts of quality: defects by the release found in, the stops for a person
 import buildlog  # noqa: E402  a build's log: where it may be read from, what failed, its sections (#59)
@@ -51,27 +51,27 @@ import delegate  # noqa: E402  Agent delegation: its state, which the watcher ke
 import question  # noqa: E402  Claude Code's question dialog in a session's window (#124)
 import backends  # noqa: E402  the backends sessions and builds are sent to, their checks and placements (#126)
 
-PORT = int(os.environ.get('WBQ_WEB_PORT', '8642'))
-BIND = os.environ.get('WBQ_WEB_BIND', '127.0.0.1')
-ROOT = os.environ.get('WBQ_ROOT', '/var/tmp/wbq')   # as wbq's
+PORT = int(os.environ.get('BOSUN_WEB_PORT', '8642'))
+BIND = os.environ.get('BOSUN_WEB_BIND', '127.0.0.1')
+ROOT = os.environ.get('BOSUN_ROOT', '/var/tmp/bosun')   # as bosun's
 W = ROOT + '/watch'
-REPORTS = os.environ.get('WBQ_REPORTS', '/var/tmp')   # where the sessions write their reports, as wbq's
-DELEGATE = ROOT + '/delegate.json'   # Agent delegation's state, as wbq delegate and the watcher keep it (#113)
+REPORTS = os.environ.get('BOSUN_REPORTS', '/var/tmp')   # where the sessions write their reports, as bosun's
+DELEGATE = ROOT + '/delegate.json'   # Agent delegation's state, as bosun delegate and the watcher keep it (#113)
 BACKENDS_ROOT = ROOT   # where the backends' checks and the jobs' placements are recorded, under backends/ (#126)
-LOGS = ROOT + '/logs'   # each build's own log, b<id>.log, as `wbq run-build` writes it (#59)
-STATE_DIR = os.environ.get('WBQ_WEB_STATE', ROOT + '/web')  # a trial may point it elsewhere
+LOGS = ROOT + '/logs'   # each build's own log, b<id>.log, as `bosun run-build` writes it (#59)
+STATE_DIR = os.environ.get('BOSUN_WEB_STATE', ROOT + '/web')  # a trial may point it elsewhere
 SOCKS = {q: f'{ROOT}/{q}.sock' for q in ('builds', 'sessions', 'plans')}
-REPO = os.environ.get('WBQ_REPO', 'fa1k3n/watchbill')
-CHECKOUT = os.environ.get('WBQ_CHECKOUT', os.path.expanduser('~/Documents/github/watchbill'))
-SIZES = os.environ.get('WBQ_SIZES', 'feature enhancement defect').split()
-KEEP = int(os.environ.get('WBQ_KEEP', '50') or 50)   # finished jobs a queue keeps, as wbq's
+REPO = os.environ.get('BOSUN_REPO', 'fa1k3n/watchbill')
+CHECKOUT = os.environ.get('BOSUN_CHECKOUT', os.path.expanduser('~/Documents/github/watchbill'))
+SIZES = os.environ.get('BOSUN_SIZES', 'feature enhancement defect').split()
+KEEP = int(os.environ.get('BOSUN_KEEP', '50') or 50)   # finished jobs a queue keeps, as bosun's
 HISTORY_ROWS = 300   # the newest finished activities the page is sent
 # Claude Code keeps a project's transcripts in a folder named after the project's path.
-TRANSCRIPTS = os.environ.get('WBQ_TRANSCRIPTS') or os.path.expanduser(
+TRANSCRIPTS = os.environ.get('BOSUN_TRANSCRIPTS') or os.path.expanduser(
     '~/.claude/projects/' + re.sub(r'[^A-Za-z0-9]', '-', CHECKOUT))
 ORG = '/etc/watchbill/organisation.yml'
-LIMITS = ROOT + '/claude-limits.json'   # the plan's usage, as `wbq statusline` keeps it
-PROC = os.environ.get('WBQ_PROC') or '/proc'   # the process table the sessions outside the queues are found in
+LIMITS = ROOT + '/claude-limits.json'   # the plan's usage, as `bosun statusline` keeps it
+PROC = os.environ.get('BOSUN_PROC') or '/proc'   # the process table the sessions outside the queues are found in
 host = res.host   # this host's memory and cores; the tests set their own
 SAMPLE_EVERY = 30
 KEEP_DAYS = 7
@@ -80,17 +80,17 @@ LOG_TICK = 1   # seconds between two reads of a log that is followed
 KEEPALIVE = 15
 
 ID_OF = {'builds': 'b', 'sessions': 's', 'plans': 'p'}
-# wbq itself, which the page's Stop runs (wbq web says where it is)
-WBQ = os.environ.get('WBQ_BIN') or shutil.which('wbq') or os.path.expanduser('~/.local/bin/wbq')
+# bosun itself, which the page's Stop runs (bosun web says where it is)
+BOSUN = os.environ.get('BOSUN_BIN') or shutil.which('bosun') or os.path.expanduser('~/.local/bin/bosun')
 # The rpm command and the folder of its database, whose change (dnf installed or removed a package) has the wb installed
 # read again; a trial may point them elsewhere.
-RPM = os.environ.get('WBQ_RPM') or 'rpm'
-RPMDB = os.environ.get('WBQ_RPMDB') or '/usr/lib/sysimage/rpm'
+RPM = os.environ.get('BOSUN_RPM') or 'rpm'
+RPMDB = os.environ.get('BOSUN_RPMDB') or '/usr/lib/sysimage/rpm'
 BOSUN_COMMIT = 'https://github.com/fa1k3n/bosun/commit/'
-STOP_ANSWER = 8   # seconds the page waits for wbq stop; a session's clean end may take up to a minute more
+STOP_ANSWER = 8   # seconds the page waits for bosun stop; a session's clean end may take up to a minute more
 JOB_RE = re.compile(r'^(\d+)\s+(queued|running|finished|skipped|allocating)\s+(.*)$')
 LABEL_RE = re.compile(r'\[([^\]]*)\]')
-WRAPPER_RE = re.compile(r'^\S*/wbq run-build ')   # wbq build runs a command under wbq run-build, which keeps its log
+WRAPPER_RE = re.compile(r'^\S*/bosun run-build ')   # bosun build runs a command under bosun run-build, which keeps its log
 
 
 def day_of(t):
@@ -421,7 +421,7 @@ def number_gone(label, start):
 
 
 def pr_of(n):
-    """As wbq's pr_of: the first pull request (the newest) whose branch is issue-<n>-…."""
+    """As bosun's pr_of: the first pull request (the newest) whose branch is issue-<n>-…."""
     for p in PRS.get():
         if p['branch'].startswith(f'issue-{n}-'):
             return {**p, 'url': f'https://github.com/{REPO}/pull/{p["number"]}'}
@@ -607,7 +607,7 @@ TOKENS = Tokens(TRANSCRIPTS)
 
 def match_sessions(jobs, sessions):
     """A transcript is a job's when its first timestamp is within 2 minutes of the job's start. A session's
-    transcript begins about 15 seconds after its job (wbq waits that long before it sends the brief), so where
+    transcript begins about 15 seconds after its job (bosun waits that long before it sends the brief), so where
     two could match, the pair nearest that is taken; a transcript is one job's at most."""
     pairs = []
     for key, start in jobs:
@@ -634,7 +634,7 @@ def billed(v):
 
 def read_org():
     """The runners of organisation.yml: whether each is local, its uses: list and its planner's model. A small
-    reader of this one shape; wbq takes no YAML library."""
+    reader of this one shape; bosun takes no YAML library."""
     runners, default, cur, in_runners, in_uses, in_planner = {}, None, None, False, False, False
     try:
         with open(ORG, encoding='utf-8') as f:
@@ -733,7 +733,7 @@ def plan_of(job):
 
 def resources(job, models=None):
     """The resources a job needs, as the names of their icons, with the runner and the models behind them: a build
-    is a container; a wbq session is Claude; a planner round takes its runner from its plan's newest stamp (else the
+    is a container; a bosun session is Claude; a planner round takes its runner from its plan's newest stamp (else the
     organisation's default), Ollama where the runner is local, and the runner's uses: (a GPU, a HIL rig).
     The models are those of the job's tokens, the most first; a planner round with none takes its stamp's model,
     else its runner's planner model."""
@@ -854,7 +854,7 @@ def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=(), 
 
 
 def claude_use(conf, now):
-    """Claude's usage: the plan's own per cent of each window where `wbq statusline` kept it, else the tokens of each
+    """Claude's usage: the plan's own per cent of each window where `bosun statusline` kept it, else the tokens of each
     window against the budget of the settings. The tokens of each window by model are given either way."""
     t5, t7 = TOKENS.window(now, 5 * 3600), TOKENS.window(now, 7 * 86400)
     plan = res.limits(res.read_limits(LIMITS), now)
@@ -1011,7 +1011,7 @@ def waits_for_you(job, log):
 ONE_LINE = 200   # the most characters of a row's decision
 AGED = 7 * 86400   # a row whose label names no issue leaves after this long from its end (#99)
 CHANGES_RE = re.compile(r'^PR #\d+ changes requested$')
-COMMENT_RE = re.compile(r'^#\d+ waits for the owner$')   # the watcher's line of the comment (wbq's finished())
+COMMENT_RE = re.compile(r'^#\d+ waits for the owner$')   # the watcher's line of the comment (bosun's finished())
 
 
 def plain_line(line):
@@ -1107,13 +1107,13 @@ def read_queue(q):
 
 
 def logged_only(sessions, log):
-    """The sessions the watcher's log saw end whose job the queue no longer keeps (past WBQ_KEEP)."""
+    """The sessions the watcher's log saw end whose job the queue no longer keeps (past BOSUN_KEEP)."""
     in_tsp = {j['id'] for j in sessions}
     return [dict(x, queue='sessions', state='finished', cmd='', source='log')
             for x in logged_sessions(log) if x['id'] not in in_tsp]
 
 
-PLAIN_LABEL = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')   # as wbq's plain(): no path is built from another
+PLAIN_LABEL = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')   # as bosun's plain(): no path is built from another
 
 
 def questions(sessions):
@@ -1204,14 +1204,14 @@ def outcome(job, log):
     return None
 
 
-CAP_RE = re.compile(r'MemoryMax=|(^|\s)--memory[=\s]')   # a command with a cap of memory, as wbq's cap_of reads it
+CAP_RE = re.compile(r'MemoryMax=|(^|\s)--memory[=\s]')   # a command with a cap of memory, as bosun's cap_of reads it
 SIGNAL_RE = re.compile(r'^killed by signal (\d+)')
 
 
 def fault(job, log):
     """What of the machine ended a finished build, in words (#78); None where its command ended by itself, whatever its
-    exit status: tests that fail are the session's. Stopped (wbq stop, in the watcher's log after the build began);
-    killed by a signal (task-spooler's "killed by signal N", or an exit of 128 and above, as wbq run-build's shell gives
+    exit status: tests that fail are the session's. Stopped (bosun stop, in the watcher's log after the build began);
+    killed by a signal (task-spooler's "killed by signal N", or an exit of 128 and above, as bosun run-build's shell gives
     for its command), a kill (9) under a cap of memory being out of memory; timed out (124, timeout(1)'s); could not run
     (task-spooler's -1 with no signal, as for "Failed to find executable")."""
     st = job.get('start') or 0
@@ -1334,7 +1334,7 @@ def collect():
     etas, held, meds = eta.forecast(int(now // 60 * 60), queues['sessions'], sl.get('sessions', 2), hist, issues,
                                     blocked(), SIZES)
     days, sessions = TOKENS.summary()
-    # Sessions the watcher saw end whose job the queue no longer keeps (past WBQ_KEEP): history from its log alone.
+    # Sessions the watcher saw end whose job the queue no longer keeps (past BOSUN_KEEP): history from its log alone.
     logged = logged_only(queues['sessions'], log)
     keyed = [((j['queue'], j['id']), j.get('start')) for q in ('sessions', 'plans') for j in queues[q]
              if j['state'] in ('running', 'finished')] + [(('sessions', x['id']), x['start']) for x in logged]
@@ -1488,7 +1488,7 @@ def detail(queue, ident):
         j = next((x for x in jobs if x['id'] == ident), None)
         if j is None and queue == 'sessions':
             x = next((x for x in logged_sessions(log) if x['id'] == ident), None)
-            if x:   # a session past WBQ_KEEP: what the watcher's log holds of it
+            if x:   # a session past BOSUN_KEEP: what the watcher's log holds of it
                 j = {'queue': queue, 'id': ident, 'label': x['label'], 'state': 'finished', 'cmd': '', 'logged': x}
         if j is None:
             return None
@@ -1583,12 +1583,12 @@ def detail(queue, ident):
 # ---- a job's log (#59): a build's own, else its output file of task-spooler; a session's window ----
 
 LOG_LINES = 20000   # the newest lines of a log the page is sent; the raw log has them all
-WINDOW_LINES = 30   # the last lines of a session's window, as `wbq out s<id>`
+WINDOW_LINES = 30   # the last lines of a session's window, as `bosun out s<id>`
 
 
 def log_source(j):
     """The file a build's log is read from, and which: ('log', path), ('output', path), or (None, None). Only a file
-    of the logs folder, or task-spooler's output file in wbq's folder, is ever read; never a path a command names."""
+    of the logs folder, or task-spooler's output file in bosun's folder, is ever read; never a path a command names."""
     p = buildlog.log_file(LOGS, j['id'])
     if p:
         return 'log', p
@@ -1670,7 +1670,7 @@ def change_settings(auth, body):
     nothing is changed. It writes only the resources file."""
     expected = res.token()
     if expected is None:
-        return 403, {'error': 'the settings are read-only: no WBQ_WEB_TOKEN in ~/.config/wbq/web.env'}
+        return 403, {'error': 'the settings are read-only: no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env'}
     given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
     if not res.token_ok(given, expected):
         return 401, {'error': 'the token is not right'}
@@ -1702,13 +1702,13 @@ def commit_url(v):
 
 
 def bosun_version():
-    """wbq's version, as install.sh writes it into the wbq it installs: read once, as an install restarts this server."""
+    """bosun's version, as install.sh writes it into the bosun it installs: read once, as an install restarts this server."""
     if 'v' not in _bosun:
         try:
-            out = subprocess.run([WBQ, '--version'], capture_output=True, text=True, timeout=10).stdout
+            out = subprocess.run([BOSUN, '--version'], capture_output=True, text=True, timeout=10).stdout
         except (OSError, subprocess.SubprocessError):
             out = ''
-        m = re.fullmatch(r'wbq (\S+)\s*', out)
+        m = re.fullmatch(r'bosun (\S+)\s*', out)
         _bosun['v'] = m.group(1) if m else 'unknown'
     return _bosun['v']
 
@@ -1749,26 +1749,26 @@ def about():
     return {'bosun': v, 'bosun_url': commit_url(v), 'wb': wb, 'wb_note': note}
 
 
-# ---- stopping a job: the page runs `wbq stop`, the same code as the command line ----
+# ---- stopping a job: the page runs `bosun stop`, the same code as the command line ----
 
 def stop_job(auth, queue, ident, addr):
-    """Stop a build or a session, running or queued, with wbq stop: (HTTP status, answer). It needs the token, as the
-    settings do. wbq stop writes the stop to the watcher's log, with the address it came from; a planner round is
+    """Stop a build or a session, running or queued, with bosun stop: (HTTP status, answer). It needs the token, as the
+    settings do. bosun stop writes the stop to the watcher's log, with the address it came from; a planner round is
     refused there. A session's clean end can take up to a minute: past STOP_ANSWER seconds, the page is told it is
-    under way, and wbq stop goes on."""
+    under way, and bosun stop goes on."""
     expected = res.token()
     if expected is None:
-        return 403, {'error': 'stopping needs the token: no WBQ_WEB_TOKEN in ~/.config/wbq/web.env'}
+        return 403, {'error': 'stopping needs the token: no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env'}
     given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
     if not res.token_ok(given, expected):
         return 401, {'error': 'the token is not right'}
     job = f'{ID_OF[queue]}{ident}'
     try:
-        p = subprocess.Popen([WBQ, 'stop', job], env={**os.environ, 'WBQ_STOP_FROM': f'the page at {addr}'},
+        p = subprocess.Popen([BOSUN, 'stop', job], env={**os.environ, 'BOSUN_STOP_FROM': f'the page at {addr}'},
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              errors='replace', start_new_session=True)
     except OSError as e:
-        return 500, {'error': f'wbq stop could not run: {e}'}
+        return 500, {'error': f'bosun stop could not run: {e}'}
     try:
         out, _ = p.communicate(timeout=STOP_ANSWER)
     except subprocess.TimeoutExpired:
@@ -1777,22 +1777,22 @@ def stop_job(auth, queue, ident, addr):
     out = out.strip()
     if p.returncode == 0:
         return 200, {'message': out}
-    return (409 if p.returncode == 1 else 400), {'error': out or f'wbq stop ended with {p.returncode}'}
+    return (409 if p.returncode == 1 else 400), {'error': out or f'bosun stop ended with {p.returncode}'}
 
 
-# ---- moving a waiting job: the page's drag runs `wbq move`, the same code as the command line ----
+# ---- moving a waiting job: the page's drag runs `bosun move`, the same code as the command line ----
 
 MOVE_LOCK = threading.Lock()   # one move at a time: two moves of one queue would interleave their swaps
 
 
 def move_job(auth, queue, ident, where, other, addr):
-    """Move a waiting job just before or after another waiting job of its own queue, with wbq move: (HTTP status,
-    answer). It needs the token, as Stop and the settings do. wbq move takes the jobs by name, so a job with no name, or
-    whose name another waiting job has, is refused here; wbq move writes the move to the watcher's log, with the
+    """Move a waiting job just before or after another waiting job of its own queue, with bosun move: (HTTP status,
+    answer). It needs the token, as Stop and the settings do. bosun move takes the jobs by name, so a job with no name, or
+    whose name another waiting job has, is refused here; bosun move writes the move to the watcher's log, with the
     address it came from."""
     expected = res.token()
     if expected is None:
-        return 403, {'error': 'moving needs the token: no WBQ_WEB_TOKEN in ~/.config/wbq/web.env'}
+        return 403, {'error': 'moving needs the token: no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env'}
     given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
     if not res.token_ok(given, expected):
         return 401, {'error': 'the token is not right'}
@@ -1809,35 +1809,35 @@ def move_job(auth, queue, ident, where, other, addr):
         for n in (ident, other):
             label = mine[n]['label']
             if not label:
-                return 409, {'error': f'{i}{n} has no name for wbq move to take it by'}
+                return 409, {'error': f'{i}{n} has no name for bosun move to take it by'}
             if names.count(label) > 1:
-                return 409, {'error': f'{label} names more than one waiting job: move it with wbq move by hand'}
+                return 409, {'error': f'{label} names more than one waiting job: move it with bosun move by hand'}
         a, b = mine[ident]['label'], mine[other]['label']
         try:
-            r = subprocess.run([WBQ, 'move', a, where, b], env={**os.environ, 'WBQ_MOVE_FROM': f'the page at {addr}'},
+            r = subprocess.run([BOSUN, 'move', a, where, b], env={**os.environ, 'BOSUN_MOVE_FROM': f'the page at {addr}'},
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                                errors='replace', timeout=60)
         except (OSError, subprocess.TimeoutExpired) as e:
-            return 500, {'error': f'wbq move could not run: {e}'}
+            return 500, {'error': f'bosun move could not run: {e}'}
     if r.returncode == 0:
         return 200, {'message': f'{a} moved {where} {b}'}
-    return (409 if r.returncode == 1 else 400), {'error': r.stderr.strip() or f'wbq move ended with {r.returncode}'}
+    return (409 if r.returncode == 1 else 400), {'error': r.stderr.strip() or f'bosun move ended with {r.returncode}'}
 
 
-# ---- Agent delegation (#113): the page's Start, Stop and Check now, and the autonomy (#120), run `wbq delegate …`, the same code as the command line ----
+# ---- Agent delegation (#113): the page's Start, Stop and Check now, and the autonomy (#120), run `bosun delegate …`, the same code as the command line ----
 
 DELEGATE_ACTS = ('start', 'stop', 'check', 'autonomy')
 
 
 def delegate_action(auth, action, body, addr):
-    """Run wbq delegate start, stop, check or autonomy: (HTTP status, answer). It needs the token, as Stop does. Start
+    """Run bosun delegate start, stop, check or autonomy: (HTTP status, answer). It needs the token, as Stop does. Start
     takes the issues as a text of digits and spaces only, in JSON ({"issues": "757 758"}); autonomy, one of the levels
     ({"level": "watch"}), the Settings page's dropdown (#120), and its answer carries the autonomy in effect after it;
     nothing else given is passed on. Start waits for its window's claude before it types the brief, and a check asks
-    GitHub: past STOP_ANSWER seconds, the page is told it is under way, and wbq goes on."""
+    GitHub: past STOP_ANSWER seconds, the page is told it is under way, and bosun goes on."""
     expected = res.token()
     if expected is None:
-        return 403, {'error': 'Agent delegation needs the token: no WBQ_WEB_TOKEN in ~/.config/wbq/web.env'}
+        return 403, {'error': 'Agent delegation needs the token: no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env'}
     given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
     if not res.token_ok(given, expected):
         return 401, {'error': 'the token is not right'}
@@ -1863,38 +1863,38 @@ def delegate_action(auth, action, body, addr):
             return 400, {'error': delegate.level_refusal(str(lv))}
         args = [lv]
     try:
-        p = subprocess.Popen([WBQ, 'delegate', action, *args],
-                             env={**os.environ, 'WBQ_DELEGATE_FROM': f'the page at {addr}'},
+        p = subprocess.Popen([BOSUN, 'delegate', action, *args],
+                             env={**os.environ, 'BOSUN_DELEGATE_FROM': f'the page at {addr}'},
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              errors='replace', start_new_session=True)
     except OSError as e:
-        return 500, {'error': f'wbq delegate could not run: {e}'}
+        return 500, {'error': f'bosun delegate could not run: {e}'}
     try:
         out, _ = p.communicate(timeout=STOP_ANSWER)
     except subprocess.TimeoutExpired:
         threading.Thread(target=p.communicate, daemon=True).start()
-        return 202, {'message': f'wbq delegate {action} is under way.'}
+        return 202, {'message': f'bosun delegate {action} is under way.'}
     out = (out or '').strip()
     if p.returncode == 0 and action == 'autonomy':
         return 200, {'message': out, 'autonomy': delegate.autonomy_of(delegate.load(DELEGATE))}
     if p.returncode == 0:
         return 200, {'message': out}
-    return (409 if p.returncode == 1 else 400), {'error': out or f'wbq delegate {action} ended with {p.returncode}'}
+    return (409 if p.returncode == 1 else 400), {'error': out or f'bosun delegate {action} ended with {p.returncode}'}
 
 
-# ---- backends (#126): the page's changes run `wbq backend …`, the same code as the command line ----
+# ---- backends (#126): the page's changes run `bosun backend …`, the same code as the command line ----
 
 BACKEND_ACTS = ('add', 'set', 'drain', 'check', 'remove')
 
 
 def backend_action(auth, action, body):
-    """Run wbq backend add, set, drain, check or remove: (HTTP status, answer). It needs the token, as Stop does. The
+    """Run bosun backend add, set, drain, check or remove: (HTTP status, answer). It needs the token, as Stop does. The
     body is JSON: {"name": <backend>}, with "host" for add ("user@host") and "set" for set ({key: value}, the keys of
-    web/backends.py); each is checked here before wbq is run, and wbq checks it again. A check reaches the backend:
-    past STOP_ANSWER seconds, the page is told it is under way, and wbq goes on."""
+    web/backends.py); each is checked here before bosun is run, and bosun checks it again. A check reaches the backend:
+    past STOP_ANSWER seconds, the page is told it is under way, and bosun goes on."""
     expected = res.token()
     if expected is None:
-        return 403, {'error': 'changing the backends needs the token: no WBQ_WEB_TOKEN in ~/.config/wbq/web.env'}
+        return 403, {'error': 'changing the backends needs the token: no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env'}
     given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
     if not res.token_ok(given, expected):
         return 401, {'error': 'the token is not right'}
@@ -1923,19 +1923,19 @@ def backend_action(auth, action, body):
                 return 400, {'error': why}
             args.append(f'{k}={v}')
     try:
-        p = subprocess.Popen([WBQ, 'backend', action, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        p = subprocess.Popen([BOSUN, 'backend', action, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, errors='replace', start_new_session=True)
     except OSError as e:
-        return 500, {'error': f'wbq backend could not run: {e}'}
+        return 500, {'error': f'bosun backend could not run: {e}'}
     try:
         out, _ = p.communicate(timeout=STOP_ANSWER)
     except subprocess.TimeoutExpired:
         threading.Thread(target=p.communicate, daemon=True).start()
-        return 202, {'message': f'wbq backend {action} {d["name"]} is under way.'}
+        return 202, {'message': f'bosun backend {action} {d["name"]} is under way.'}
     out = (out or '').strip()
     if p.returncode == 0:
         return 200, {'message': out}
-    return (409 if p.returncode == 1 else 400), {'error': out or f'wbq backend {action} ended with {p.returncode}'}
+    return (409 if p.returncode == 1 else 400), {'error': out or f'bosun backend {action} ended with {p.returncode}'}
 
 
 # ---- the server ----
@@ -1963,7 +1963,7 @@ class Hub:
                 try:
                     self.refresh()
                 except Exception as e:   # one bad read must not stop the page
-                    print(f'wbq web: {type(e).__name__}: {e}', file=sys.stderr)
+                    print(f'bosun web: {type(e).__name__}: {e}', file=sys.stderr)
             time.sleep(TICK)
 
     def get(self):
@@ -1996,7 +1996,7 @@ def sampler():
             SAMPLES.take(counts, more)
             outside_now(time.time())   # so that since when one is idle or suspended is seen while no one looks
         except Exception as e:
-            print(f'wbq web: sample: {type(e).__name__}: {e}', file=sys.stderr)
+            print(f'bosun web: sample: {type(e).__name__}: {e}', file=sys.stderr)
         time.sleep(SAMPLE_EVERY)
 
 
@@ -2005,7 +2005,7 @@ def token_scanner():
         try:
             TOKENS.scan()
         except Exception as e:
-            print(f'wbq web: tokens: {type(e).__name__}: {e}', file=sys.stderr)
+            print(f'bosun web: tokens: {type(e).__name__}: {e}', file=sys.stderr)
         time.sleep(60)
 
 
@@ -2017,7 +2017,7 @@ STATIC = {'/': ('index.html', 'text/html; charset=utf-8'), '/index.html': ('inde
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = 'wbq-web'
+    server_version = 'bosun-web'
 
     def log_message(self, *a):
         pass
@@ -2195,7 +2195,7 @@ def main():
     for f in (HUB.loop, sampler, token_scanner):
         threading.Thread(target=f, daemon=True).start()
     srv = Server((BIND, PORT), Handler)
-    print(f'wbq web: http://{BIND}:{PORT}/ (Ctrl-c to stop)', file=sys.stderr)
+    print(f'bosun web: http://{BIND}:{PORT}/ (Ctrl-c to stop)', file=sys.stderr)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

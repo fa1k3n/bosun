@@ -1,8 +1,8 @@
 """Agent delegation's check every n minutes (#115): the interval is a setting, delegate_every_min (2 to 30, 4 by
-default), kept with the other settings in the resources file, which the watcher reads at each pass; `wbq delegate start
+default), kept with the other settings in the resources file, which the watcher reads at each pass; `bosun delegate start
 --every <minutes>` sets it for that start. A check is due one interval after the last; the page is given the interval
 in effect, and "late" (amber) is two intervals since the last check. The Settings page has the field, and its help
-says how many calls one check asks of GitHub. tmux and gh are stand-ins (test_delegate_wbq.py's); nothing real is asked."""
+says how many calls one check asks of GitHub. tmux and gh are stand-ins (test_delegate_bosun.py's); nothing real is asked."""
 import json
 import os
 import shutil
@@ -13,7 +13,7 @@ from unittest import mock
 
 from helpers import NOW
 from test_motion import const, function, read
-import test_delegate_wbq as base
+import test_delegate_bosun as base
 
 import delegate  # noqa: E402  (helpers puts web/ on the path)
 import resources  # noqa: E402
@@ -48,7 +48,7 @@ class Setting(unittest.TestCase):
         self.assertEqual(conf(45)['delegate_every_min'], 4)   # a bad value in the file: the default
 
     def test_the_settings_give_the_count_of_repositories_for_the_help(self):
-        with mock.patch.dict(os.environ, {'WBQ_DELEGATE_REPOS': 'a/b c/d'}):
+        with mock.patch.dict(os.environ, {'BOSUN_DELEGATE_REPOS': 'a/b c/d'}):
             self.assertEqual(server.settings()['delegate_repos'], 2)
         self.assertIn('delegate_every_min', server.settings()['keys'])
 
@@ -76,7 +76,7 @@ class Interval(unittest.TestCase):
 
     def test_the_setting_is_read_from_the_file_at_each_pass(self):
         d = tempfile.mkdtemp()
-        with mock.patch.dict(os.environ, {'WBQ_CONFIG': d}):
+        with mock.patch.dict(os.environ, {'BOSUN_CONFIG': d}):
             st = self.on(last_check=NOW - 120)
             self.assertFalse(delegate.due(st, NOW))
             with open(os.path.join(d, 'resources'), 'w') as f:
@@ -99,21 +99,21 @@ class Interval(unittest.TestCase):
         p = delegate.page({}, False, conf(5))
         self.assertEqual((p['period'], p['every'], p['every_from']), (300, 5, 'setting'))
 
-    def test_wbq_delegate_says_the_interval(self):
+    def test_bosun_delegate_says_the_interval(self):
         self.assertIn('checks every 2 minutes (the setting)', delegate.show({}, NOW, False, conf(2)))
         self.assertIn('checks every 4 minutes (the setting)', delegate.show(self.on(), NOW, True, conf(4)))
         self.assertIn('checks every 3 minutes (set at the start)', delegate.show(self.on(every=3), NOW, True, conf(4)))
 
 
 class Command(unittest.TestCase):
-    """wbq delegate start --every, through the stand-ins of test_delegate_wbq.py."""
+    """bosun delegate start --every, through the stand-ins of test_delegate_bosun.py."""
     setUpClass = base.Delegate.__dict__['setUpClass']
     tearDownClass = base.Delegate.__dict__['tearDownClass']
     setUp = base.Delegate.setUp
-    wbq, acts, state, prs = base.Delegate.wbq, base.Delegate.acts, base.Delegate.state, base.Delegate.prs
+    bosun, acts, state, prs = base.Delegate.bosun, base.Delegate.acts, base.Delegate.state, base.Delegate.prs
 
     def setting(self, n):
-        p = os.path.join(self.env['WBQ_CONFIG'], 'resources')
+        p = os.path.join(self.env['BOSUN_CONFIG'], 'resources')
         with open(p, 'w') as f:
             f.write(f'delegate_every_min={n}\n')
         self.addCleanup(os.remove, p)
@@ -136,39 +136,39 @@ class Command(unittest.TestCase):
             pass
 
     def test_start_every_keeps_it_for_that_start(self):
-        r = self.wbq('delegate', 'start', '--every', '2', '757')
+        r = self.bosun('delegate', 'start', '--every', '2', '757')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.state()['every'], 2)
         self.assertEqual(self.state()['issues'], [757])
-        self.assertIn('checks every 2 minutes (set at the start)', self.wbq('delegate').stdout)
+        self.assertIn('checks every 2 minutes (set at the start)', self.bosun('delegate').stdout)
 
     def test_start_every_outside_the_range_or_not_a_number_is_refused(self):
         for bad in ('45', '0', '1', 'x', ''):
-            r = self.wbq('delegate', 'start', '--every', bad, '757')
+            r = self.bosun('delegate', 'start', '--every', bad, '757')
             self.assertEqual(r.returncode, 2, bad)
             self.assertIn('2 to 30', r.stderr, bad)
             self.assertFalse(os.path.exists(os.path.join(self.root, 'delegate.json')))
             self.assertEqual(self.acts(), [])
-        self.assertEqual(self.wbq('delegate', 'start', '--every').returncode, 2)
+        self.assertEqual(self.bosun('delegate', 'start', '--every').returncode, 2)
 
     def test_a_setting_of_2_makes_the_watcher_check_every_2_minutes(self):
         self.setting(2)
-        self.wbq('delegate', 'start', '757')
-        self.assertIn('checks every 2 minutes (the setting)', self.wbq('delegate').stdout)
+        self.bosun('delegate', 'start', '757')
+        self.assertIn('checks every 2 minutes (the setting)', self.bosun('delegate').stdout)
         self.last_check(60)
-        self.wbq('watch')
+        self.bosun('watch')
         self.assertFalse(self.asked())
         self.last_check(120)
-        self.wbq('watch')
+        self.bosun('watch')
         self.assertTrue(self.asked())
 
     def test_without_the_setting_the_watcher_checks_every_4_minutes(self):
-        self.wbq('delegate', 'start', '757')
+        self.bosun('delegate', 'start', '757')
         self.last_check(120)
-        self.wbq('watch')
+        self.bosun('watch')
         self.assertFalse(self.asked())
         self.last_check(240)
-        self.wbq('watch')
+        self.bosun('watch')
         self.assertTrue(self.asked())
 
 

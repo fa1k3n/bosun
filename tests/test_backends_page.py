@@ -1,6 +1,6 @@
 """Backends on the page (#126): the state's list of backends, each with its slots in use, what it has, its latest check
-and the jobs placed there; each running job's backend; and the page's changes of them, which run wbq backend with the
-token. On the samples, at a fixed now; wbq is a stand-in that writes what it was asked to a file."""
+and the jobs placed there; each running job's backend; and the page's changes of them, which run bosun backend with the
+token. On the samples, at a fixed now; bosun is a stand-in that writes what it was asked to a file."""
 import json
 import os
 import shutil
@@ -84,20 +84,20 @@ class State(unittest.TestCase):
         self.assertEqual(sorted((j['queue'], j['id']) for j in b['jobs']), [('builds', 7), ('sessions', 49), ('sessions', 50)])
 
 
-STAND_IN = '#!/bin/sh\necho "$*" >> "$WBQ_TEST_ASKED"\n[ "$3" = nowhere ] && { echo "wbq backend: no backend nowhere" >&2; exit 2; }\necho "did $2 $3"\n'
+STAND_IN = '#!/bin/sh\necho "$*" >> "$BOSUN_TEST_ASKED"\n[ "$3" = nowhere ] && { echo "bosun backend: no backend nowhere" >&2; exit 2; }\necho "did $2 $3"\n'
 
 
 class Change(unittest.TestCase):
-    """POST /api/backend/<add|set|drain|check|remove> runs wbq backend, only with the token, as Stop does."""
+    """POST /api/backend/<add|set|drain|check|remove> runs bosun backend, only with the token, as Stop does."""
 
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp()
         cls.asked = os.path.join(cls.dir, 'asked')
-        cls.wbq = os.path.join(cls.dir, 'wbq')
-        with open(cls.wbq, 'w') as f:
+        cls.bosun = os.path.join(cls.dir, 'bosun')
+        with open(cls.bosun, 'w') as f:
             f.write(STAND_IN)
-        os.chmod(cls.wbq, 0o755)
+        os.chmod(cls.bosun, 0o755)
         cls.srv = server.Server(('127.0.0.1', 0), server.Handler)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
@@ -108,10 +108,10 @@ class Change(unittest.TestCase):
         shutil.rmtree(cls.dir)
 
     def setUp(self):
-        p = mock.patch.multiple(server, WBQ=self.wbq, STOP_ANSWER=5)
+        p = mock.patch.multiple(server, BOSUN=self.bosun, STOP_ANSWER=5)
         p.start()
         self.addCleanup(p.stop)
-        e = mock.patch.dict(os.environ, {'WBQ_TEST_ASKED': self.asked})
+        e = mock.patch.dict(os.environ, {'BOSUN_TEST_ASKED': self.asked})
         e.start()
         self.addCleanup(e.stop)
         if os.path.exists(self.asked):
@@ -120,7 +120,7 @@ class Change(unittest.TestCase):
     def token(self, t):
         f = os.path.join(CONFIG, 'web.env')
         with open(f, 'w') as h:
-            h.write(f'WBQ_WEB_TOKEN={t}\n')
+            h.write(f'BOSUN_WEB_TOKEN={t}\n')
         self.addCleanup(os.remove, f)
 
     def post(self, path, body, auth='Bearer sekret'):
@@ -147,7 +147,7 @@ class Change(unittest.TestCase):
         self.assertEqual(self.post('/api/backend/drain', {'name': 'laptop'}, 'Bearer wrong')[0], 401)
         self.assertEqual(self.asked_(), [])
 
-    def test_each_word_runs_wbq_backend(self):
+    def test_each_word_runs_bosun_backend(self):
         self.token('sekret')
         self.assertEqual(self.post('/api/backend/add', {'name': 'laptop', 'host': 'me@laptop'}),
                          (200, {'message': 'did add laptop'}))
@@ -167,7 +167,7 @@ class Change(unittest.TestCase):
         self.assertEqual(self.post('/api/backend/add', {'name': 'laptop'})[0], 400)
         self.assertEqual(self.asked_(), [])
         code, a = self.post('/api/backend/drain', {'name': 'nowhere'})
-        self.assertEqual((code, a), (400, {'error': 'wbq backend: no backend nowhere'}))
+        self.assertEqual((code, a), (400, {'error': 'bosun backend: no backend nowhere'}))
 
 
 if __name__ == '__main__':

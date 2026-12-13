@@ -11,8 +11,8 @@ from unittest import mock
 from helpers import CONFIG, NOW, on_samples, sample, server
 
 FILE = 'nuc.host=local\nnuc.sessions=2\nnuc.builds=1\nlaptop.host=me@laptop\n'
-# the stand-in: what it was asked, a line; the pane of $WBQ_TEST_PANE, or no answer (exit 255) where there is none
-SSH = '#!/bin/sh\necho "$*" >> "$WBQ_TEST_ASKED"\n[ -f "$WBQ_TEST_PANE" ] || exit 255\ncat "$WBQ_TEST_PANE"\n'
+# the stand-in: what it was asked, a line; the pane of $BOSUN_TEST_PANE, or no answer (exit 255) where there is none
+SSH = '#!/bin/sh\necho "$*" >> "$BOSUN_TEST_ASKED"\n[ -f "$BOSUN_TEST_PANE" ] || exit 255\ncat "$BOSUN_TEST_PANE"\n'
 
 
 class Remote(unittest.TestCase):
@@ -39,7 +39,7 @@ class Remote(unittest.TestCase):
         for p in (self.asked, self.pane):
             if os.path.exists(p):
                 os.remove(p)
-        e = mock.patch.dict(os.environ, {'WBQ_TEST_ASKED': self.asked, 'WBQ_TEST_PANE': self.pane,
+        e = mock.patch.dict(os.environ, {'BOSUN_TEST_ASKED': self.asked, 'BOSUN_TEST_PANE': self.pane,
                                          'PATH': self.bin + os.pathsep + os.environ['PATH']})
         e.start()
         self.addCleanup(e.stop)

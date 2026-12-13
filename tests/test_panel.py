@@ -105,7 +105,7 @@ class Text(unittest.TestCase):
                                '(width >= 48rem) and (height >= 500px)')
 
     def test_the_choice_is_kept_in_the_browser(self):
-        self.assertIn("const PANEL_KEY = 'wbq-web.panel'", self.js)
+        self.assertIn("const PANEL_KEY = 'bosun-web.panel'", self.js)
         f = function(self.js, 'setPanel')
         self.assertIn("localStorage.setItem(PANEL_KEY", f)
         self.assertIn("toggleAttribute('data-gone'", f)

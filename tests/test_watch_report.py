@@ -1,7 +1,7 @@
 """The watcher ends a session on its report, whatever its label (#76): /var/tmp/<label>-report.md, or for issue-<n>
 /var/tmp/wb-<n>-report.md, written after the session began. A report whose first lines say it waits for the owner is
 said so in the log, and the page shows its job as waiting for you. task-spooler, tmux and gh are stand-ins that write
-what they were asked to a file; the reports are in a folder of the test's own (WBQ_REPORTS); nothing real is asked."""
+what they were asked to a file; the reports are in a folder of the test's own (BOSUN_REPORTS); nothing real is asked."""
 import json
 import os
 import re
@@ -15,21 +15,21 @@ from unittest import mock
 
 from helpers import NO_PROC, REPO, WEB, on_samples, server
 
-WBQ = os.path.join(REPO, 'wbq')
+BOSUN = os.path.join(REPO, 'bosun')
 START = int(datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc).timestamp())   # the sessions' start, as tsp -i says it
 FAKES = {
     'tsp': '''#!/bin/sh
-q=$(basename "$TS_SOCKET" .sock); s=$WBQ_TEST_TSP
+q=$(basename "$TS_SOCKET" .sock); s=$BOSUN_TEST_TSP
 case $1 in
   -l) cat "$s/$q-l.txt" 2>/dev/null || echo 'ID   State      Output               E-Level  Times(r/u/s)   Command [run=0/2]' ;;
   -i) cat "$s/$q-i-$2.txt" 2>/dev/null ;;
   -S) [ $# = 1 ] && echo 2 ;;
-  -k|-r) echo "tsp $q $*" >> "$WBQ_ROOT/acts" ;;
+  -k|-r) echo "tsp $q $*" >> "$BOSUN_ROOT/acts" ;;
   *) ;;
 esac
 ''',
     'tmux': '''#!/bin/sh
-echo "tmux $*" >> "$WBQ_ROOT/acts"
+echo "tmux $*" >> "$BOSUN_ROOT/acts"
 case $1 in capture-pane) echo "a window" ;; esac
 ''',
     'hostname': '#!/bin/sh\necho buildhost\n',
@@ -52,9 +52,9 @@ class Watch(unittest.TestCase):
             os.chmod(os.path.join(bin_, name), 0o755)
         os.makedirs(os.path.join(cls.dir, 'config'))
         cls.env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': cls.dir, 'TZ': 'UTC',
-                   'LC_ALL': 'C', 'WBQ_WEB_DIR': WEB, 'WBQ_REPO': 'example/repo', 'WBQ_BOT': 'the-bot',
-                   'WBQ_CONFIG': os.path.join(cls.dir, 'config'), 'WBQ_PROC': NO_PROC,
-                   'WBQ_CHECKOUT': os.path.join(cls.dir, 'no-checkout')}
+                   'LC_ALL': 'C', 'BOSUN_WEB_DIR': WEB, 'BOSUN_REPO': 'example/repo', 'BOSUN_BOT': 'the-bot',
+                   'BOSUN_CONFIG': os.path.join(cls.dir, 'config'), 'BOSUN_PROC': NO_PROC,
+                   'BOSUN_CHECKOUT': os.path.join(cls.dir, 'no-checkout')}
 
     @classmethod
     def tearDownClass(cls):
@@ -72,8 +72,8 @@ class Watch(unittest.TestCase):
         """Running sessions s60, s61, ... with these labels, begun at START."""
         lines = ['ID   State      Output               E-Level  Times(r/u/s)   Command [run=%d/2]' % len(labels)]
         for i, label in enumerate(labels):
-            lines.append(f'{60 + i}   running    /var/tmp/wbq/ts-out.A{i}                         '
-                         f'[{label}]/home/user/.local/bin/wbq run-session {label} /var/tmp/{label}-brief.md')
+            lines.append(f'{60 + i}   running    /var/tmp/bosun/ts-out.A{i}                         '
+                         f'[{label}]/home/user/.local/bin/bosun run-session {label} /var/tmp/{label}-brief.md')
             with open(os.path.join(self.root, 'tsp', f'sessions-i-{60 + i}.txt'), 'w') as f:
                 f.write(INFO)
         with open(os.path.join(self.root, 'tsp', 'sessions-l.txt'), 'w') as f:
@@ -87,8 +87,8 @@ class Watch(unittest.TestCase):
         os.utime(p, (when, when))
 
     def watch(self):
-        r = subprocess.run([WBQ, 'watch'], env={**self.env, 'WBQ_ROOT': self.root, 'WBQ_REPORTS':
-                           os.path.join(self.root, 'reports'), 'WBQ_TEST_TSP': os.path.join(self.root, 'tsp')},
+        r = subprocess.run([BOSUN, 'watch'], env={**self.env, 'BOSUN_ROOT': self.root, 'BOSUN_REPORTS':
+                           os.path.join(self.root, 'reports'), 'BOSUN_TEST_TSP': os.path.join(self.root, 'tsp')},
                            capture_output=True, text=True, timeout=60)
         return r
 
@@ -156,9 +156,9 @@ class Watch(unittest.TestCase):
         with open(os.path.join(bin_, 'gh'), 'w') as f:
             f.write(gh)
         os.chmod(os.path.join(bin_, 'gh'), 0o755)
-        env = {**self.env, 'PATH': bin_ + ':' + self.env['PATH'], 'WBQ_ROOT': self.root,
-               'WBQ_REPORTS': os.path.join(self.root, 'reports'), 'WBQ_TEST_TSP': os.path.join(self.root, 'tsp')}
-        return subprocess.run([WBQ, 'watch', *(extra or [])], env=env, capture_output=True, text=True, timeout=60)
+        env = {**self.env, 'PATH': bin_ + ':' + self.env['PATH'], 'BOSUN_ROOT': self.root,
+               'BOSUN_REPORTS': os.path.join(self.root, 'reports'), 'BOSUN_TEST_TSP': os.path.join(self.root, 'tsp')}
+        return subprocess.run([BOSUN, 'watch', *(extra or [])], env=env, capture_output=True, text=True, timeout=60)
 
     def test_the_pass_keeps_the_state_of_the_pull_request_a_waiting_report_names(self):
         # bosun-89 ended two hours ago, its report waits and names its pull request; the stand-in gh says it is merged
@@ -166,8 +166,8 @@ class Watch(unittest.TestCase):
         fmt = lambda t: time.strftime('%a %b %d %H:%M:%S %Y', time.gmtime(t))
         with open(os.path.join(self.root, 'tsp', 'sessions-l.txt'), 'w') as f:
             f.write('ID   State      Output               E-Level  Times(r/u/s)   Command [run=0/2]\n'
-                    '70   finished   /var/tmp/wbq/ts-out.ZZ 0        600.00/0.10/0.20 '
-                    '[bosun-89]/home/user/.local/bin/wbq run-session bosun-89 x.md\n')
+                    '70   finished   /var/tmp/bosun/ts-out.ZZ 0        600.00/0.10/0.20 '
+                    '[bosun-89]/home/user/.local/bin/bosun run-session bosun-89 x.md\n')
         with open(os.path.join(self.root, 'tsp', 'sessions-i-70.txt'), 'w') as f:
             f.write(f'Command: x\nSlots required: 1\nEnqueue time: {fmt(end - 700)}\nStart time: {fmt(end - 600)}\n'
                     f'End time: {fmt(end)}\nTime run: 600.000000s\n')
@@ -177,7 +177,7 @@ class Watch(unittest.TestCase):
                     ' bosun-89: finished (report): waits for the owner; closed its window\n')
         self.report('bosun-89-report.md', end, '# bosun-89\n\nWaits for the owner: merge it?\n\n'
                                                'https://github.com/fa1k3n/bosun/pull/96\n')
-        gh = ('#!/bin/sh\ncase "$1 $2" in\n  "pr view") echo "gh $*" >> "$WBQ_ROOT/acts"\n'
+        gh = ('#!/bin/sh\ncase "$1 $2" in\n  "pr view") echo "gh $*" >> "$BOSUN_ROOT/acts"\n'
               '    echo \'{"state":"MERGED","mergedAt":"2026-12-10T10:00:00Z","closedAt":"2026-12-10T10:00:00Z"}\' ;;\n'
               'esac\nexit 0\n')
         kept = os.path.join(self.root, 'watch', 'report-prs.tsv')
@@ -201,8 +201,8 @@ class Watch(unittest.TestCase):
 
     def test_a_session_with_a_label_that_is_not_a_plain_name_is_refused(self):
         for bad in ('a/b', '.x', '', 'a b', 'issue-1;x'):
-            r = subprocess.run([WBQ, 'session', bad, '/var/tmp/brief.md'],
-                               env={**self.env, 'WBQ_ROOT': self.root, 'WBQ_TEST_TSP': os.path.join(self.root, 'tsp')},
+            r = subprocess.run([BOSUN, 'session', bad, '/var/tmp/brief.md'],
+                               env={**self.env, 'BOSUN_ROOT': self.root, 'BOSUN_TEST_TSP': os.path.join(self.root, 'tsp')},
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 2, bad)
             self.assertIn('[A-Za-z0-9._-]', r.stderr)
@@ -253,8 +253,8 @@ class Page(unittest.TestCase):
 
             def fake(queue, *args):
                 if queue == 'sessions' and args == ('-l',):
-                    return tsp(queue, *args) + ('70   finished   /var/tmp/wbq/ts-out.ZZ 0        600.00/0.10/0.20 '
-                                                '[vsc-93]/home/user/.local/bin/wbq run-session vsc-93 x.md\n')
+                    return tsp(queue, *args) + ('70   finished   /var/tmp/bosun/ts-out.ZZ 0        600.00/0.10/0.20 '
+                                                '[vsc-93]/home/user/.local/bin/bosun run-session vsc-93 x.md\n')
                 if queue == 'sessions' and args == ('-i', '70'):
                     return ('Command: x\nSlots required: 1\nEnqueue time: Wed Dec  9 09:00:00 2026\n'
                             'Start time: Wed Dec  9 09:05:00 2026\nEnd time: Wed Dec  9 09:15:00 2026\n'

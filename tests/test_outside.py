@@ -1,6 +1,6 @@
 """The sessions running on the host outside the queues (#66), on a process table of the tests' own: found and not found
 (a queue's job and its children are not outside), the tmux window named, suspended, the counts in the slots, the
-warnings, and the listing of wbq. task-spooler and tmux are stand-ins; nothing real is asked or signalled."""
+warnings, and the listing of bosun. task-spooler and tmux are stand-ins; nothing real is asked or signalled."""
 import json
 import os
 import shutil
@@ -25,7 +25,7 @@ def pts(n):
 
 def fake_proc(procs, btime=BTIME):
     """A /proc of the given processes: (pid, ppid, argv, state, start epoch, rss MiB, pts or None, cpu seconds)."""
-    d = tempfile.mkdtemp(prefix='wbq-test-proc-')
+    d = tempfile.mkdtemp(prefix='bosun-test-proc-')
     with open(os.path.join(d, 'stat'), 'w') as f:
         f.write('cpu  1 2 3 4\nbtime %d\nprocesses 9\n' % btime)
     os.makedirs(os.path.join(d, 'self'))   # not a process: no digits
@@ -59,10 +59,10 @@ HOST = [
     (202, 201, ['wb', 'start', 'coder', '371-tests-held'], 'S', T - 200, 40, 3, 5),
     (203, 202, ['node', '/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js', '--model', 'sonnet'], 'R', T - 190, 700, 3, 90),
     (211, 200, ['-bash'], 'S', T, 4, 4, 0),
-    (212, 211, ['claude', '--model', 'opus', '--settings', '/var/tmp/wbq/claude-settings.json'], 'S', T + 10, 900, 4, 30),
+    (212, 211, ['claude', '--model', 'opus', '--settings', '/var/tmp/bosun/claude-settings.json'], 'S', T + 10, 900, 4, 30),
     # task-spooler's job of build 7 (tsp -p), and a wb start under it: the queue's
     (300, 1, ['tsp'], 'S', BTIME, 2, None, 0),
-    (301, 300, ['/bin/sh', '/home/user/.local/bin/wbq', 'run-build', 'sh', '-c', 'x'], 'S', T, 3, None, 0),
+    (301, 300, ['/bin/sh', '/home/user/.local/bin/bosun', 'run-build', 'sh', '-c', 'x'], 'S', T, 3, None, 0),
     (302, 301, ['wb', 'start', 'tester', 'x'], 'S', T + 1, 20, None, 1),
     # an Ollama runner under ollama serve, and a claude run with no terminal
     (400, 1, ['/usr/local/bin/ollama', 'serve'], 'S', BTIME, 100, None, 50),
@@ -71,9 +71,9 @@ HOST = [
 ]
 PANES = 'work:main /dev/pts/3\nwatchbill:issue-11 /dev/pts/4\nwatchbill:scratch /dev/pts/9\n'
 SESSIONS_L = ('ID   State      Output               E-Level  Times(r/u/s)   Command [run=1/2]\n'
-              '49   running    /var/tmp/wbq/ts-out.AAAAAA                         [issue-11]/x/wbq run-session issue-11 /b\n')
+              '49   running    /var/tmp/bosun/ts-out.AAAAAA                         [issue-11]/x/bosun run-session issue-11 /b\n')
 BUILDS_L = ('ID   State      Output               E-Level  Times(r/u/s)   Command [run=1/2]\n'
-            '7    running    /var/tmp/wbq/ts-out.EEEEEE                         [issue-11/suite]/x/wbq run-build sh -c x\n')
+            '7    running    /var/tmp/bosun/ts-out.EEEEEE                         [issue-11/suite]/x/bosun run-build sh -c x\n')
 
 
 def stand_in_tsp(queue, *args):
@@ -301,11 +301,11 @@ class Page(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which('sh'), 'no sh')
-class Wbq(unittest.TestCase):
-    """wbq lists them, and its watcher counts them in the slots."""
+class Bosun(unittest.TestCase):
+    """bosun lists them, and its watcher counts them in the slots."""
     @classmethod
     def setUpClass(cls):
-        from test_wbq import Base
+        from test_bosun import Base
         Base.setUpClass.__func__(cls)
         cls.start = int(time.time()) - 9000 - 20   # 2h30m and some seconds ago
         cls.proc = fake_proc([
@@ -320,18 +320,18 @@ class Wbq(unittest.TestCase):
         cls.panes = os.path.join(cls.dir, 'panes')
         with open(cls.panes, 'w') as f:
             f.write('demo:work /dev/pts/3\n')
-        cls.env.update(WBQ_PROC=cls.proc, WBQ_TEST_PIDS=cls.pids, WBQ_TEST_PANES=cls.panes)
+        cls.env.update(BOSUN_PROC=cls.proc, BOSUN_TEST_PIDS=cls.pids, BOSUN_TEST_PANES=cls.panes)
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.dir)
         shutil.rmtree(cls.proc)
 
-    def run_wbq(self, *args):
-        return subprocess.run([os.path.join(REPO, 'wbq'), *args], env=self.env, capture_output=True, text=True, timeout=60)
+    def run_bosun(self, *args):
+        return subprocess.run([os.path.join(REPO, 'bosun'), *args], env=self.env, capture_output=True, text=True, timeout=60)
 
     def test_the_listing(self):
-        r = self.run_wbq('running')
+        r = self.run_bosun('running')
         self.assertEqual(r.stderr, '')
         lines = r.stdout.splitlines()
         i = lines.index('outside the queues:')
@@ -344,19 +344,19 @@ class Wbq(unittest.TestCase):
             'no terminal          pid 13'])
 
     def test_a_word_picks_among_them_and_a_filter_of_waiting_jobs_leaves_them_out(self):
-        self.assertEqual([x for x in self.run_wbq('demo-plan').stdout.splitlines() if 'pid' in x][0][-6:], 'pid 12')
-        self.assertNotIn('outside the queues:', self.run_wbq('queued').stdout)
-        self.assertNotIn('outside the queues:', self.run_wbq('builds').stdout)
+        self.assertEqual([x for x in self.run_bosun('demo-plan').stdout.splitlines() if 'pid' in x][0][-6:], 'pid 12')
+        self.assertNotIn('outside the queues:', self.run_bosun('queued').stdout)
+        self.assertNotIn('outside the queues:', self.run_bosun('builds').stdout)
 
     def test_the_watcher_counts_them_in_the_slots(self):
-        with open(os.path.join(self.env['WBQ_CONFIG'], 'resources'), 'w') as f:
+        with open(os.path.join(self.env['BOSUN_CONFIG'], 'resources'), 'w') as f:
             f.write('builds_slots=2\nsessions_slots=2\nplans_slots=1\n')
-        r = self.run_wbq('watch', '-n')
+        r = self.run_bosun('watch', '-n')
         # the running one takes a slot of the two set by hand; the suspended one holds no core
         self.assertEqual(r.stdout.splitlines()[0], 'would: sessions: 1 slots (were 2)')
 
     def test_room(self):
-        with open(os.path.join(self.env['WBQ_CONFIG'], 'resources'), 'w') as f:
+        with open(os.path.join(self.env['BOSUN_CONFIG'], 'resources'), 'w') as f:
             f.write('sessions_slots=2\n')
         room = lambda n: subprocess.run(['python3', os.path.join(WEB, 'resources.py'), 'room', n], env=self.env,
                                         capture_output=True, text=True, timeout=60)

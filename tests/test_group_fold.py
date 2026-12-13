@@ -76,7 +76,7 @@ class Text(unittest.TestCase):
             self.assertRegex(self.html, r'<button type="button" data-fold="%s" aria-controls="%s"' % (g, g))
 
     def test_the_choice_is_kept_in_the_browser_under_its_own_key(self):
-        self.assertIn("const FOLD_KEY = 'wbq-web.groups'", self.js)
+        self.assertIn("const FOLD_KEY = 'bosun-web.groups'", self.js)
         f = function(self.js, 'fold')
         self.assertIn('chooseFold(', f)
         self.assertIn('localStorage.setItem(FOLD_KEY', f)

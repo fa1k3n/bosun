@@ -474,6 +474,14 @@ Settings page chooses which kinds give a notice. Both are kept in the browser (`
 `wbq-web.notice-kinds`). They are not the browser's notifications: those stay ntfy's, for the phone. On a phone the
 header shows the logo without the word Bosun, to make room for the bell.
 
+**Which Bosun, and which wb** (#122). The foot of the left panel and the Settings page show Bosun's version, as
+`install.sh` writes it into the wbq it installs (`wbq --version`, e.g. `v0.1.0-90-g34955e1`), linked to that commit on
+GitHub (`dev`, `unknown` or a tag alone has no link), and beside it the `wb` installed on the server, `rpm -q watchbill`
+(or "not installed", or "unknown" where there is no rpm). The server reads its own version once, at its start; an
+install restarts it. It reads the wb installed at its start and again only when the rpm database has changed (a `dnf`
+install), never on each push. A page open across an install sees the server report another version, and says once, in
+a toast that stays until it is closed, "Bosun was updated: reload"; a click on it reloads the page.
+
 **On the home screen** (#104). Added to an iPhone's home screen, the page shows Bosun's icon, `web/icon-180.png`
 (`web/icon-512.png` for the manifest, `web/manifest.webmanifest`), and opens full screen, without Safari's bars, the
 status bar over the header. The header, the charts and the pane keep clear of the notch and the home indicator. The

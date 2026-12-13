@@ -1410,7 +1410,9 @@ const SETTING_LABEL = (k) => WARN_LABEL[k] || (k === 'delegate_every_min' ? 'Che
 function renderSettings() {
   if (view !== 'settings') return;
   const d = settingsData;
-  const notices = `<div class="mb-4 max-w-2xl">${noticeSettings(noticeKinds)}</div>`;
+  const notices = `<div class="mb-4 max-w-2xl">${noticeSettings(noticeKinds)}</div>` +
+    `<div class="mb-4 max-w-2xl rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">Version</div>
+    <div id="settings-about" class="mt-1 text-slate-400">${aboutHtml(state && state.about)}</div></div>`;
   if (!d) { $('view-settings').innerHTML = notices + `<p class="text-slate-500">${esc(settingsNote || 'Loading…')}</p>`; return; }
   const ro = !d.writable, dis = ro ? 'disabled' : '';
   const field = (k) => `<label class="flex items-center justify-between gap-3 py-1"><span class="text-slate-400">${esc(SETTING_LABEL(k))}</span>
@@ -2263,7 +2265,9 @@ function unseenOf(bell, seen) {
   return bell.filter((n) => n.t > seen).length;
 }
 // A toast stays 5 seconds, a failure (or a summary that holds one) 10.
+// A toast to reload stays until it is closed or clicked (#122).
 function toastMs(n) {
+  if (n.reload) return 0;
   return n.kind === 'failed' || (n.items || []).some((x) => x.kind === 'failed') ? 10000 : 5000;
 }
 // The Settings page's choice of kinds, kept in this browser.
@@ -2294,13 +2298,13 @@ function showToast(n) {
     '<button type="button" data-toast-close aria-label="Close" title="Close" class="-my-1 -mr-1.5 flex h-7 w-7 shrink-0 items-center justify-center rounded opacity-70 hover:bg-black/30 hover:opacity-100 phone:h-11 phone:w-11">×</button>';
   let left = toastMs(n), from = Date.now(), timer = 0;
   const close = () => { clearTimeout(timer); el.remove(); };
-  const run = () => { from = Date.now(); timer = setTimeout(close, left); };
-  el.addEventListener('pointerenter', () => { clearTimeout(timer); left = Math.max(1000, left - (Date.now() - from)); });
+  const run = () => { from = Date.now(); if (left) timer = setTimeout(close, left); };
+  el.addEventListener('pointerenter', () => { clearTimeout(timer); if (left) left = Math.max(1000, left - (Date.now() - from)); });
   el.addEventListener('pointerleave', run);
   el.querySelector('[data-toast-close]').addEventListener('click', (e) => { e.stopPropagation(); close(); });
   el.querySelector('[data-toast-open]').addEventListener('click', (e) => {
     e.stopPropagation(); close();
-    if (n.key) openPane('job/' + n.key); else setBell(true);
+    if (n.reload) location.reload(); else if (n.key) openPane('job/' + n.key); else setBell(true);
   });
   box.append(el);
   while (box.children.length > TOAST_MAX) box.firstElementChild.remove();
@@ -2349,6 +2353,28 @@ document.addEventListener('change', (e) => {
 });
 renderBell();
 
+// ---- which Bosun runs, and the wb it watches (#122): at the foot of the left panel and on the Settings page. Bosun's
+// version links to its commit on GitHub where it names one. An install restarts the server, which then reports its new
+// version: a page open from before, whose scripts are the old ones, says once that it should be reloaded. ----
+function aboutHtml(a) {
+  if (!a) return '';
+  const v = a.bosun_url ? `<a href="${esc(a.bosun_url)}" target="_blank" rel="noopener" title="Its commit on GitHub" class="text-sky-400 hover:underline">${esc(a.bosun)}</a>` : esc(a.bosun);
+  return `<span>Bosun ${v}</span> · <span title="The watchbill package installed on the server (rpm -q watchbill)">wb ${esc(a.wb || a.wb_note || 'unknown')}</span>`;
+}
+// The version the page was loaded with, whether it was told of another, and whether this state tells it now.
+function updateOf(seen, next) {
+  const v = next && next.about && next.about.bosun;
+  if (!v) return { ...seen, toast: false };
+  if (seen.loaded == null) return { loaded: v, told: false, toast: false };
+  const toast = !seen.told && v !== seen.loaded;
+  return { loaded: seen.loaded, told: seen.told || toast, toast };
+}
+let update = {};
+function renderAbout() {
+  const h = aboutHtml(state && state.about);
+  for (const el of [$('about'), $('settings-about')]) if (el && el.innerHTML !== h) el.innerHTML = h;
+}
+
 // ---- live: the stream reconnects by itself, and is opened again if it closes ----
 function connect() {
   const es = new EventSource('/events');
@@ -2357,7 +2383,10 @@ function connect() {
   es.onmessage = (ev) => {
     const next = JSON.parse(ev.data);
     notify(state, next);
+    update = updateOf(update, next);
+    if (update.toast) showToast({ kind: 'update', text: 'Bosun was updated: reload', tone: 'amber', reload: true });
     state = next;
+    renderAbout();
     skew = state.now - Date.now() / 1000;
     $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour12: false });
     renderTables();

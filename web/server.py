@@ -19,7 +19,9 @@ lines, states, start times, memory, CPU time and terminals, and tmux list-panes 
 same table it reads what a running session or planner round waits on (#89): the command of its claude's newest tool
 call, and since when, where that is longer than a few minutes. It does nothing to the session.
 It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py) and -S, and a
-queue whose socket is not there is not asked at all (tsp would start a server for it). A Stop runs `wbq stop`, which does the stopping, and a drop `wbq move`. Agent delegation's Start, Stop and Check now, and the Settings page's autonomy, run `wbq delegate` (#113, #120); its state, /var/tmp/wbq/delegate.json, is read as the watcher keeps it. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
+queue whose socket is not there is not asked at all (tsp would start a server for it). It shows its own version, which
+`wbq --version` gives, read once at its start (an install restarts it), and the watchbill package installed, which
+`rpm -q` gives, read again only when the rpm database has changed (#122). A Stop runs `wbq stop`, which does the stopping, and a drop `wbq move`. Agent delegation's Start, Stop and Check now, and the Settings page's autonomy, run `wbq delegate` (#113, #120); its state, /var/tmp/wbq/delegate.json, is read as the watcher keeps it. It writes its samples, to /var/tmp/wbq/web/samples.jsonl,
 keeping 7 days, and, from its settings page with the token, ~/.config/wbq/resources; the watcher applies the slots
 with tsp -S on its next pass. Python's standard library only.
 """
@@ -77,6 +79,11 @@ KEEPALIVE = 15
 ID_OF = {'builds': 'b', 'sessions': 's', 'plans': 'p'}
 # wbq itself, which the page's Stop runs (wbq web says where it is)
 WBQ = os.environ.get('WBQ_BIN') or shutil.which('wbq') or os.path.expanduser('~/.local/bin/wbq')
+# The rpm command and the folder of its database, whose change (dnf installed or removed a package) has the wb installed
+# read again; a trial may point them elsewhere.
+RPM = os.environ.get('WBQ_RPM') or 'rpm'
+RPMDB = os.environ.get('WBQ_RPMDB') or '/usr/lib/sysimage/rpm'
+BOSUN_COMMIT = 'https://github.com/fa1k3n/bosun/commit/'
 STOP_ANSWER = 8   # seconds the page waits for wbq stop; a session's clean end may take up to a minute more
 JOB_RE = re.compile(r'^(\d+)\s+(queued|running|finished|skipped|allocating)\s+(.*)$')
 LABEL_RE = re.compile(r'\[([^\]]*)\]')
@@ -1348,6 +1355,7 @@ def collect():
         'slots': {q: {'used': counts[q], 'total': sl.get(q),
                       **({'outside': sum(1 for o in outs if o['slot'])} if q == 'sessions' else {})} for q in SOCKS},
         'outside': outs,
+        'about': about(),   # which Bosun runs, and the wb it watches (#122)
         'stop': res.token() is not None,   # the Stop buttons show only where a token is set
         'waits_for_you': for_you_,
         'delegate': delegate.page(delegate.load(DELEGATE), delegate.WINDOW in wins),
@@ -1565,6 +1573,68 @@ def change_settings(auth, body):
         return 400, {'error': err}
     res.write(res.path(), conf)
     return 200, settings()
+
+
+# ---- which Bosun runs, and the wb it watches (#122) ----
+
+VERSION_RE = re.compile(r'(?:^|-g)([0-9a-f]{7,40})(?:-dirty)?$')   # the commit of `git describe --tags --always --dirty`
+_bosun = {}   # Bosun's version, once read
+_wb = {}      # the wb installed, with the signature of the rpm database it was read at
+
+
+def commit_url(v):
+    """The commit on GitHub of a version as install.sh writes it (v0.1.0-90-g34955e1, or 34955e1 with no tag; -dirty
+    where it was built with changes, from that commit); None for dev, unknown, or a tag alone."""
+    m = VERSION_RE.search(v or '')
+    return BOSUN_COMMIT + m.group(1) if m else None
+
+
+def bosun_version():
+    """wbq's version, as install.sh writes it into the wbq it installs: read once, as an install restarts this server."""
+    if 'v' not in _bosun:
+        try:
+            out = subprocess.run([WBQ, '--version'], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ''
+        m = re.fullmatch(r'wbq (\S+)\s*', out)
+        _bosun['v'] = m.group(1) if m else 'unknown'
+    return _bosun['v']
+
+
+def rpmdb_sig():
+    """When the rpm database last changed: the times of its files (the sqlite database and its journal, or the older
+    Packages), so that a query, which touches only the shared memory file, does not count."""
+    sig = []
+    for n in ('rpmdb.sqlite', 'rpmdb.sqlite-wal', 'Packages'):
+        try:
+            sig.append((n, os.stat(os.path.join(RPMDB, n)).st_mtime_ns))
+        except OSError:
+            pass
+    return tuple(sig)
+
+
+def wb_installed():
+    """The watchbill package installed, `rpm -q watchbill`: (its version-release, None), or (None, why not). Read again
+    only when the rpm database has changed, not on each state."""
+    sig = rpmdb_sig()
+    if _wb.get('sig') != sig or 'v' not in _wb:
+        try:
+            p = subprocess.run([RPM, '-q', '--qf', '%{VERSION}-%{RELEASE}', 'watchbill'], capture_output=True,
+                               text=True, timeout=10)
+            v = re.sub(r'\.(fc|el)\d+(_\d+)?$', '', p.stdout.strip())  # the dist tag says nothing of which wb
+            _wb['v'] = (v, None) if p.returncode == 0 and v else (None, 'not installed')
+        except OSError:
+            _wb['v'] = (None, 'unknown: there is no rpm here')
+        except subprocess.SubprocessError:
+            _wb['v'] = (None, 'unknown: rpm did not answer')
+        _wb['sig'] = sig
+    return _wb['v']
+
+
+def about():
+    v = bosun_version()
+    wb, note = wb_installed()
+    return {'bosun': v, 'bosun_url': commit_url(v), 'wb': wb, 'wb_note': note}
 
 
 # ---- stopping a job: the page runs `wbq stop`, the same code as the command line ----

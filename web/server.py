@@ -48,6 +48,7 @@ import buildlog  # noqa: E402  a build's log: where it may be read from, what fa
 import outside  # noqa: E402  the sessions running on the host outside the queues, from /proc (#66)
 import waits as wait_rule  # noqa: E402  a report that waits for the owner, and the pull request it names (#99)
 import delegate  # noqa: E402  Agent delegation: its state, which the watcher keeps (#113)
+import question  # noqa: E402  Claude Code's question dialog in a session's window (#124)
 
 PORT = int(os.environ.get('WBQ_WEB_PORT', '8642'))
 BIND = os.environ.get('WBQ_WEB_BIND', '127.0.0.1')
@@ -245,6 +246,11 @@ def capture(label):
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout.split('\n') if r.returncode == 0 else None
+
+
+def ssh_host():
+    """This host's short name, as the page shows it: where a session's window is reached over ssh."""
+    return os.uname().nodename.split('.')[0]
 
 
 def windows():
@@ -1062,10 +1068,43 @@ def logged_only(sessions, log):
             for x in logged_sessions(log) if x['id'] not in in_tsp]
 
 
+PLAIN_LABEL = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')   # as wbq's plain(): no path is built from another
+
+
+def questions(sessions):
+    """The running sessions whose window shows a question (#124), as the watcher's pass found it and keeps it in
+    <label>-s<id>.question until the dialog is gone: {(label, id): (the question, since when)}."""
+    out = {}
+    for j in sessions:
+        if j.get('state') != 'running' or not PLAIN_LABEL.match(j.get('label') or ''):
+            continue
+        p = f"{W}/{j['label']}-s{j['id']}.question"
+        try:
+            with open(p, encoding='utf-8', errors='replace') as f:
+                text = f.read().strip()
+            t = int(os.path.getmtime(p))   # whole seconds: the log's line that it was notified is never before it
+        except OSError:
+            continue
+        out[(j['label'], j['id'])] = (text[:ONE_LINE] or 'a question', t)
+    return out
+
+
+def question_rows(sessions):
+    """A row of Waits for you for each running session at a question (#124), linked to its issue where it names one."""
+    rows = []
+    for (label, ident), (text, t) in questions(sessions).items():
+        n = issue_of(label)
+        rows.append({'queue': 'sessions', 'id': ident, 'label': label, 'issue': n, 'why': 'question', 'text': text,
+                     'url': f'https://github.com/{REPO}/issues/{n}' if n else None, 'link': f'#{n}' if n else None,
+                     'stopped': t})
+    return rows
+
+
 def waiting(sessions, done, log, issues, now=None):
     """The rows of Waits for you, from the sessions' queue, the finished rows (done: of any queue, the sessions' with
     their outcome), the watcher's log and its issues file. Sets "waits" on each finished session that waits, and
-    "waits_aged" on one that has left after 7 days (#99), which History says."""
+    "waits_aged" on one that has left after 7 days (#99), which History says. A running session at a question in its
+    window (#124) is a row too, from when the watcher saw it, until the dialog is gone."""
     now = time.time() if now is None else now
     for d in done:
         if d['queue'] == 'sessions':
@@ -1084,7 +1123,10 @@ def waiting(sessions, done, log, issues, now=None):
         m = re.match(r'^\S+: started as s(\d+)', ln['text'])
         if m:
             starts.append({'id': int(m.group(1)), 'label': ln['name'], 'issue': issue_of(ln['name']), 'start': ln['t']})
-    return for_you(done, starts, issues, KPI_COMMENTS.get(), pr_of, pr_of_report, now, number_gone)
+    out = for_you(done, starts, issues, KPI_COMMENTS.get(), pr_of, pr_of_report, now, number_gone) + \
+        question_rows(sessions)
+    out.sort(key=lambda w: (w['stopped'] or 0, w['id']), reverse=True)
+    return out
 
 
 def for_you_now():
@@ -1268,12 +1310,15 @@ def collect():
     running, queued, done = [], [], []
     build_kinds, plan_median = job_medians(queues)
     on = waits_now(now) if any(j['state'] == 'running' for q in ('sessions', 'plans') for j in queues[q]) else {}
+    asks = questions(queues['sessions'])
     for q in ('sessions', 'plans', 'builds'):
         for j in queues[q]:
             if j['state'] == 'running':
                 stalled = os.path.exists(f"{W}/{j['label']}-s{j['id']}.stalled")
                 r = {**base(j), 'state': 'stalled' if stalled else 'running', 'start': j.get('start'),
                      'window': j['label'] in wins if q != 'builds' else None}
+                if q == 'sessions' and (j['label'], j['id']) in asks:
+                    r['question'] = asks[(j['label'], j['id'])][0]   # it waits for the owner (#124)
                 if q != 'builds' and f"watchbill:{j['label']}" in on:
                     r['wait'] = on[f"watchbill:{j['label']}"]   # the command it waits on, for long (#89)
                 if q == 'sessions' and j['label'] in etas:
@@ -1351,7 +1396,7 @@ def collect():
         if d in whours:
             whours[d] += (w['to'] - w['from']) / 3600
     return {
-        'host': os.uname().nodename.split('.')[0], 'repo': REPO, 'cpus': os.cpu_count(),
+        'host': ssh_host(), 'repo': REPO, 'cpus': os.cpu_count(),
         'slots': {q: {'used': counts[q], 'total': sl.get(q),
                       **({'outside': sum(1 for o in outs if o['slot'])} if q == 'sessions' else {})} for q in SOCKS},
         'outside': outs,
@@ -1504,7 +1549,12 @@ def job_log(queue, ident, start=0):
          'first': 0, 'total': 0, 'lines': [], 'failure': [], 'sections': []}
     if queue != 'builds':
         got = capture(j['label']) if j['state'] == 'running' else None
-        if got is not None:
+        ask = question.find(got) if got is not None else None
+        if ask is not None:   # a question waits (#124): the dialog as the window shows it, and how to answer it
+            got = got[ask['top']:ask['foot'] + 1]
+            d.update(source='window', lines=got, total=len(got), question={
+                'text': ask['text'], 'attach': f"ssh -t {ssh_host()} tmux attach -t watchbill:{j['label']}"})
+        elif got is not None:
             got = [x for x in got if buildlog.plain(x).strip()][-WINDOW_LINES:]
             d.update(source='window', lines=got, total=len(got))
         return d

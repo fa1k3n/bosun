@@ -4,7 +4,9 @@
 The watcher runs `notify.py pass` (or `notify.py pass -n`) at the end of its own pass. A row coming into Waits for you
 (#83), the same rows the page shows (server.for_you_now), sends one notification, through an ntfy server: a POST to
 <server>/<topic> with the text "<label> waits for you", and the page's address as its Click, so that a tap opens it.
-No words of the decision or the report are sent. Each row is notified once: the watcher's log has the line
+No words of the decision or the report are sent. A row of a session at a question in its window (#124) is sent
+as the title "Question: <label>" and the question in one line, and a tap opens its pane (the page's address with
+#job/sessions/<id>). Each row is notified once: the watcher's log has the line
 "<label>: s<id> waits for you; notified the owner's phone", written after the row stopped, and the next pass reads it.
 A later, new stop of the same label is a new session, so a new row. A send that fails is said once in the log and is
 tried again on the next pass; it never stops the watcher's pass.
@@ -72,12 +74,20 @@ def told(row, log):
     return said(row, log, SENT)
 
 
-def send(conf, text):
-    """POST the text to the topic; None where it was taken, else why not, in words with no address in them."""
+def pane_link(page, row):
+    """The page's link to a row's pane: its address with #job/<queue>/<id>."""
+    return f"{page.split('#', 1)[0]}#job/{row['queue']}/{row['id']}"
+
+
+def send(conf, text, title=None, click=None):
+    """POST the text to the topic, with its title where given, and a tap opening click, else the page; None where it
+    was taken, else why not, in words with no address in them."""
     req = urllib.request.Request(f"{conf['server']}/{urllib.parse.quote(conf['topic'], safe='')}",
                                  data=text.encode(), method='POST')
-    if conf.get('page'):
-        req.add_header('Click', conf['page'])
+    if title:
+        req.add_header('Title', title)
+    if click or conf.get('page'):
+        req.add_header('Click', click or conf['page'])
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             r.read()
@@ -100,7 +110,11 @@ def run(dry):
         if dry:
             print(f'{name} {SENT}')
             continue
-        why = send(conf, f"{row['label']} waits for you")
+        if row.get('why') == 'question':   # a question in its window (#124): the question itself, a tap opens its pane
+            why = send(conf, row['text'], title=f"Question: {row['label']}",
+                       click=pane_link(conf['page'], row) if conf.get('page') else None)
+        else:
+            why = send(conf, f"{row['label']} waits for you")
         if why is None:
             print(f'{name} {SENT}')
         elif not said(row, log, FAILED):

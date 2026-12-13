@@ -166,6 +166,13 @@ no CPU time for an hour (the last two from what the dashboard has seen since it 
   `[planned] <plan> round <n>: <k> questions open`, or `ready to accept (wb accept <plan>)`, or, for a round that did
   not complete, `ended <how> (wb status <plan>)`.
 - **A stuck session**, its window unchanged for `WBQ_STALL` minutes (30), shows as `stalled`. It is never stopped.
+- **A session at a question** (#124), its window showing Claude Code's question dialog, is not stalled: it waits for
+  the owner. The pass reads each window once (`tmux capture-pane`), for its hash and for the dialog, which
+  `web/question.py` finds: the foot `enter to select · esc to cancel` (case ignored, with anything between) among the
+  window's last 3 lines with words, a `❯` on a numbered option above it, and the question the paragraph above option 1,
+  its wrapped lines joined. The words quoted higher up in the window are no dialog. The log says
+  `<label>: s<id> asks the owner: <the question>`, and the question is kept in `<label>-s<id>.question` until the
+  dialog is gone (`<label>: s<id> has had its question answered`). It stands in Waits for you meanwhile.
 - **A merged piece** (merged after the watcher first ran) has its leftovers under `/var/tmp` listed once in
   the log, for a person to remove: `wb-<n>`, `wb-<n>-…`, `wb-<n><letter>`, `wb-<n><letter>-…`. A checkout
   with work on no remote is listed as kept. wbq deletes nothing.
@@ -182,7 +189,9 @@ no CPU time for an hour (the last two from what the dashboard has seen since it 
   [ntfy](https://ntfy.sh): the row's label and "waits for you" (`issue-651 waits for you`), never words of the
   decision or the report. A tap opens the page. Each row is notified once: the log says `<label>: s<id> waits for you;
   notified the owner's phone`, and the next pass reads it. A later stop of the same label is a new session, so a new
-  row, and notifies again. A send that fails is logged once and tried again on the next pass; it never stops the pass.
+  row, and notifies again. A question in a session's window (#124) sends the title `Question: <label>` and the
+  question in one line, and a tap opens its pane (`WBQ_NOTIFY_PAGE` with `#job/sessions/<id>`); a new question in the
+  same session notifies again. A send that fails is logged once and tried again on the next pass; it never stops the pass.
   It is off unless set, in `~/.config/wbq/notify.env` (`web/notify.py`):
 
   ```
@@ -376,7 +385,11 @@ rows, a group that holds a match is shown open.
 Above them, **Waits for you** (#83), shown only while it holds something: every finished session that stopped for the
 owner, until its piece moves on. A session is in where a line of its report's first 5 begins with `waits for the owner` (#76, #99),
 where it ended on a review that requests changes, or where its issue's last `[session]` comment, said after it began,
-starts `[session] waits for the owner` (or the watcher's log says it ended on one). It leaves by itself where a newer
+starts `[session] waits for the owner` (or the watcher's log says it ended on one). A running session is in, at once,
+while its window shows a question (#124), with the question, from when the watcher saw it until the dialog is gone;
+its row in Running says `waits for you`, and its pane shows the dialog as the window shows it and the command that
+reaches the window to answer it, `ssh -t <host> tmux attach -t watchbill:<label>` (the host's short name, as the page
+shows it). A finished session leaves by itself where a newer
 session of its label or issue started or waits in the queue (#85), its issue's pull request was merged after it began, or its issue was closed.
 A session whose label names no issue (`bosun-89`, `vsc-101`) leaves where the pull request its report names is merged
 or closed (its first link to a pull request, else its first `<owner>/<repo>#<n>`, else its first `PR #<n>` in

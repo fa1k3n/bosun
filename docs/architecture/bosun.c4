@@ -212,7 +212,7 @@ model {
     installer = container 'The installer' {
       #difference
       technology 'POSIX shell, install.sh, run from a clone; on the build server'
-      description 'Installs the command, its completion, the brief, the units and the page into the user home, writes the version into the command, restarts the server, and once moves an install of the old name wbq'
+      description 'Installs the command, its completion, the brief, the units and the page into the user home, writes the version into the command, restarts the server, and once moves an install of the old name of Bosun'
       metadata {
         paths ['install.sh']
         difference 'Not an RPM installed with dnf, and no releases (#137 lines 10 and 11)'
@@ -389,7 +389,7 @@ model {
   bosun.installer -> systemd 'installs the units; replaces the old ones' {
     technology 'systemctl --user'
   }
-  bosun.installer -> taskSpooler 'asks the old queues of wbq before it moves them' {
+  bosun.installer -> taskSpooler 'asks the queues of the old name before it moves them' {
     technology 'tsp -l'
   }
 

@@ -64,7 +64,7 @@ browser. Every container is marked `#difference`: each has at least one thing to
 | The First Mate | A Claude session that acts for a person while they are away, within its autonomy. | Claude Code in the tmux window `delegate`; its rules in `web/delegate.py` |
 | The server | `bosun web`: the page, its API, the state as Server-Sent Events, the samples, and an act run as `bosun`. | Python 3, the standard library's `http.server`; the user service `bosun-web` |
 | The page | The dashboard: Activity, the charts, a job's pane, Resources, Settings, Backends. | Plain JavaScript, HTML, Tailwind CSS compiled once and committed |
-| The installer | `install.sh`: puts Bosun in the user's home and moves an install of the old name `wbq`. | POSIX shell |
+| The installer | `install.sh`: puts Bosun in the user's home and moves an install of Bosun's old name. | POSIX shell |
 
 The server's modules, in `web/`, keep the rules. The server imports them; the command and the watcher run them as
 programs. The view `serverComponents` shows them.

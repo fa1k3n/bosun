@@ -675,9 +675,13 @@ function badge(w, small) {
 // The resources of the left column: memory, cores and Claude a line each, then each queue's slots as boxes in two
 // columns; a click opens the resource, or the job of a box.
 function resourcesCard() {
-  const rows = (state.resources || []).map((r) => {
+  // with more than one backend (#126) the sessions and builds keep their line, and their boxes are each backend's, under
+  const many = backendRows(state.backends), per = (r) => many && (r.name === 'sessions' || r.name === 'builds');
+  const list = state.resources || [], last = many ? list.reduce((a, r, i) => r.kind === 'slots' && per(r) ? i : a, -1) : -1;
+  const rows = list.map((r, i) => {
     const head = `<div data-resource="${esc(r.name)}" title="${esc(r.kind === 'claude' ? claudeTitle(r) : r.title)}" class="flex cursor-pointer items-baseline justify-between gap-2 rounded px-1 text-[11px] hover:bg-slate-800${resOpen(r.name) ? ' bg-slate-800 ring-1 ring-slate-600' : ''}">
       <span class="text-slate-400"><span style="color:${resColour(r.name)}">●</span> ${esc(r.kind === 'slots' ? r.name : r.title)}${badge(r.warning, true)}</span><span class="tabular-nums text-slate-300">${resLine(r)}</span></div>`;
+    if (r.kind === 'slots' && per(r)) return head + (i === last ? state.backends.map(backendPanel).join('') : '');
     return r.kind === 'slots' ? `<div>${head}<div class="mt-0.5 grid grid-cols-2 gap-1.5">${slotBoxes(r)}</div></div>` : head;
   });
   return `<div ${cardAttrs('resources')}>
@@ -686,8 +690,9 @@ function resourcesCard() {
 }
 // A queue's slots, one box per slot (tsp -S), two to a row: a running job holds one, with its icons, id and label, and the box fills
 // from the left as the job goes on, against its median; past its median it is full and orange. An empty box is free.
+// r.jobs: the jobs that hold its slots, where they are not all the queue's running jobs (a backend's, #126).
 function slotBoxes(r) {
-  const q = r.name, jobs = state.running.filter((j) => j.queue === q), outs = r.outside || [];
+  const q = r.name, jobs = r.jobs || state.running.filter((j) => j.queue === q), outs = r.outside || [];
   const n = jobs.length + (outs.length ? freeSlots(r.capacity, r.room, jobs.length) : Math.max(0, (r.capacity ?? 0) - jobs.length));
   const boxes = Array.from({ length: n }, (_, i) => {
     const j = jobs[i];
@@ -931,7 +936,8 @@ const since = (t) => `<span data-since="${t}" class="tabular-nums"></span>`;
 // The cells of a row in each group. A build under a session is in its session's group, and may be in another state
 // than the group's: it says its own (a finished build in Running, a running one in History).
 function runningCells(x) {
-  const j = x.j, head = [kindTag(j.queue), activity(x), icons(j)];
+  const j = x.j, on = onBackend(j, state && state.backends);   // a job on a backend over ssh names it (#126)
+  const head = [kindTag(j.queue), activity(x) + (on ? ` <span title="It runs on the backend ${esc(on)}" class="ml-1 whitespace-nowrap rounded border border-slate-700 px-1 text-[10px] text-slate-400">on ${esc(on)}</span>` : ''), icons(j)];
   if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', outcomePill(j)]);
   if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
   return head.concat([since(j.start), barCell(j), etaCell(j),
@@ -1027,8 +1033,9 @@ function drawTables() {
   // a group that holds a match of a word, an outcome or a time is shown open while the filter is set (#105)
   groupMatch = narrowing() ? { running: run.hits > 0, queued: que.hits + hel.length > 0, history: his.hits > 0 } : {};
   showFolds();
-  const sl = s.slots;
-  morph($('slots'), Object.keys(QUEUE).map((k) => `<span><span style="color:${QUEUE[k]}">●</span> ${k} <span class="tabular-nums">${sl[k].used}/${sl[k].total ?? '?'}</span>${sl[k].outside ? ` <span title="Sessions running on the host outside the queues" class="text-slate-500">+${sl[k].outside} outside</span>` : ''}</span>`).join(''));
+  // the slots in use: each queue's; with more than one backend (#126), the sessions and builds over all of them
+  const hs = headerSlots(s);
+  morph($('slots'), (hs.backends ? `<span data-key="backends">${hs.backends} backends</span>` : '') + hs.rows.map((r) => `<span data-key="slots-${r.queue}"><span style="color:${QUEUE[r.queue]}">●</span> ${r.queue} <span class="tabular-nums">${r.used}/${r.total ?? '?'}</span>${r.outside ? ` <span title="Sessions running on the host outside the queues" class="text-slate-500">+${r.outside} outside</span>` : ''}</span>`).join(''));
   $('host').textContent = `${s.host} · ${s.repo}`;
 }
 // The rows of Queued in the order a drop made, until the queue shows it (or 30 seconds have passed).
@@ -1328,6 +1335,7 @@ function renderResources() {
 // ---- the settings: shown to all; changed only with the token, asked once and kept in this browser ----
 const TOKEN_KEY = 'wbq-web.token';
 let settingsData = null, settingsNote = '';
+let settingsSection = 'general';   // the section of Settings shown: general, or backends (#126)
 const storedToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } };
 function forgetToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* nothing kept */ } renderSettings(); }
 async function loadSettings() {
@@ -1410,11 +1418,17 @@ const WARN_LABEL = { warn_load_pct: 'the 5-minute load, % of the cores', warn_av
 const SETTING_LABEL = (k) => WARN_LABEL[k] || (k === 'delegate_every_min' ? 'Check every (minutes)' : '') || k.replace(/_gb$/, ' (GiB)').replace(/_5h$/, ', 5 hours').replace(/_7d$/, ', 7 days').replace(/_/g, ' ');
 function renderSettings() {
   if (view !== 'settings') return;
+  // its sections in a list on the left, as the mock-up of the backends (#126); on a phone, a row over the section
+  const item = (on) => `block rounded px-3 py-1.5 max-md:py-2 ${on ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'}`;
+  const nav = `<nav aria-label="Sections of the settings" class="w-44 shrink-0 space-y-0.5 max-md:flex max-md:w-auto max-md:gap-1 max-md:space-y-0">
+    <a href="#settings" data-section="general" class="${item(settingsSection === 'general')}">General</a><a href="#settings/backends" data-section="backends" class="${item(settingsSection === 'backends')}">Backends</a></nav>`;
+  const page = (body) => { $('view-settings').innerHTML = `<div class="flex gap-6 max-md:flex-col max-md:gap-3">${nav}<div class="min-w-0 flex-1">${body}</div></div>`; };
+  if (settingsSection === 'backends') { page('<div id="settings-backends"></div>'); renderBackends(); return; }
   const d = settingsData;
   const notices = `<div class="mb-4 max-w-2xl">${noticeSettings(noticeKinds)}</div>` +
     `<div class="mb-4 max-w-2xl rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">Version</div>
     <div id="settings-about" class="mt-1 text-slate-400">${aboutHtml(state && state.about)}</div></div>`;
-  if (!d) { $('view-settings').innerHTML = notices + `<p class="text-slate-500">${esc(settingsNote || 'Loading…')}</p>`; return; }
+  if (!d) { page(notices + `<p class="text-slate-500">${esc(settingsNote || 'Loading…')}</p>`); return; }
   const ro = !d.writable, dis = ro ? 'disabled' : '';
   const field = (k) => `<label class="flex items-center justify-between gap-3 py-1"><span class="text-slate-400">${esc(SETTING_LABEL(k))}</span>
     <span class="flex items-center gap-2">${k.endsWith('_slots') ? `<span class="text-[11px] text-slate-500">fits ${d.fits[k.replace('_slots', '')]}</span>` : ''}
@@ -1423,7 +1437,7 @@ function renderSettings() {
   const tokenRow = ro ? `<p class="rounded border border-slate-800 bg-slate-900 px-3 py-2 text-slate-400">Read-only: there is no <code class="text-xs">WBQ_WEB_TOKEN</code> in <code class="text-xs">~/.config/wbq/web.env</code>. Set one there to change the settings from this page.</p>`
     : storedToken() ? `<p class="text-[11px] text-slate-500">The token is kept in this browser. <button type="button" id="token-forget" class="text-sky-400 hover:underline">Forget it</button></p>`
       : `<label class="flex items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="WBQ_WEB_TOKEN of web.env" class="w-64 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
-  $('view-settings').innerHTML = notices + `<div class="max-w-2xl space-y-4">
+  page(notices + `<div class="max-w-2xl space-y-4">
     <div class="flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Settings of the resources</h2>
       <a href="#resources" data-view="resources" class="text-xs text-sky-400 hover:underline">Resources</a></div>
     <p class="text-[11px] text-slate-500">In <code>${esc(d.path)}</code>. This host: ${fmtNum(d.host.memory_gb)} GiB, ${d.host.cores} cores. The watcher sets the slots with tsp -S on its next pass (every 2 minutes); a running job is never stopped.</p>
@@ -1431,7 +1445,7 @@ function renderSettings() {
       <div class="mb-1 text-[11px] text-slate-500">${esc(typeof note === 'function' ? note(d) : note)}</div>${keys.map(field).join('')}${title === 'Agent delegation' ? autonomyField(autonomyNow(d), ro) : ''}</div>`).join('')}
     ${tokenRow}
     ${ro ? '' : '<button type="button" id="settings-save" class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Save</button>'}
-    <p id="settings-note" class="text-[11px] text-slate-400">${esc(settingsNote)}</p></div>`;
+    <p id="settings-note" class="text-[11px] text-slate-400">${esc(settingsNote)}</p></div>`);
 }
 async function saveSettings() {
   const t = $('token') ? $('token').value.trim() : storedToken();
@@ -1451,6 +1465,221 @@ async function saveSettings() {
   } catch (e) { settingsNote = 'Not saved: the server did not answer.'; }
   renderSettings();
 }
+
+// ---- the backends (#126): Settings → Backends, a card per backend and the chosen one's settings. Each change runs
+// `wbq backend …` on the server with the token (POST /api/backend/<act>), as the settings do; the page shows its result
+// on its next update, as the state has it. ----
+// The header's count of slots: with one backend, each queue's as before; with more, the sessions and builds of all of
+// them summed, and the plans queue's, which stays on this machine.
+function headerSlots(s) {
+  const bs = s.backends || [], sl = s.slots || {};
+  const row = (q, used, total) => ({ queue: q, used, total, outside: (sl[q] && sl[q].outside) || 0 });
+  const of = (q) => sl[q] || {};
+  if (bs.length <= 1) return { backends: 0, rows: Object.keys(QUEUE).map((q) => row(q, of(q).used, of(q).total)) };
+  const sum = (q, k) => bs.reduce((a, b) => a + b[q][k], 0);
+  return { backends: bs.length, rows: [row('sessions', sum('sessions', 'used'), sum('sessions', 'slots')),
+    row('builds', sum('builds', 'used'), sum('builds', 'slots')), row('plans', of('plans').used, of('plans').total)] };
+}
+// A backend's state on its card: online with its load, asleep with the time of its check (ghosted), drained, wb
+// differs or unchecked. clock gives a time as the page shows it.
+function backendState(b, clock) {
+  const c = b.check || {};
+  const text = b.state === 'online' ? 'online' + (c.load != null && c.cores ? ` · load ${c.load} / ${c.cores}` : '')
+    : b.state === 'asleep' ? 'asleep' + (c.t ? ' · checked ' + clock(c.t) : '') : b.state;
+  return { text, tone: b.state, ghost: b.state === 'asleep' };
+}
+const BACKEND_TONE = { online: '#34d399', asleep: '#64748b', drained: '#f59e0b', 'wb differs': '#fb7185', unchecked: '#94a3b8' };
+// Its wb, as its latest check found it, and whether it matches the pin of the repository (wb check there).
+function wbLine(b) {
+  const c = b.check;
+  if (!c) return { version: '', text: 'not checked yet', ok: false };
+  if (!c.reachable) return { version: '', text: 'not reached at its last check', ok: false };
+  const version = String(c.wb || '').replace(/^wb\s+/, '');
+  return c.matches ? { version, text: 'matches the pin ✓', ok: true } : { version, text: 'differs from the pin', ok: false };
+}
+// The owner's words of Has, with one added or one removed, as the file keeps them: between commas.
+function hasAfter(added, add, remove) {
+  const w = (add || '').trim(), out = added.filter((x) => x !== remove);
+  if (w && !out.includes(w)) out.push(w);
+  return out.join(',');
+}
+// The backend a running job's row names: one over ssh; a job here names none.
+function onBackend(j, bs) {
+  const b = (bs || []).find((x) => x.name === j.backend);
+  return b && !b.local ? b.name : '';
+}
+// A backend's slots of a kind, its running jobs first, then null for each free one; a job over its slots (they were
+// set lower while it ran) keeps its box.
+function slotsOf(b, kind, running) {
+  const jobs = (running || []).filter((j) => j.queue === kind && j.backend === b.name);
+  return Array.from({ length: Math.max(b[kind].slots, jobs.length) }, (_, i) => jobs[i] || null);
+}
+// The left panel shows each backend's slots where there is more than one; with one, the queues' as before.
+function backendRows(bs) {
+  return (bs || []).length > 1;
+}
+// A backend's row of the left panel: its name and state, and its sessions' and builds' boxes.
+function backendPanel(b) {
+  const st = backendState(b, at), kinds = ['sessions', 'builds'].filter((k) => b[k].slots > 0 || b[k].used > 0);
+  const boxes = kinds.map((k) => slotBoxes({ name: k, capacity: b[k].slots, jobs: slotsOf(b, k, state.running).filter(Boolean) })).join('');
+  return `<div data-key="backend-${esc(b.name)}"${st.ghost ? ' class="opacity-50"' : ''}>
+    <div title="${esc(b.name + ': ' + st.text)}" class="flex items-baseline justify-between gap-2 px-1 text-[11px]"><a href="#settings/backends" data-backend-open="${esc(b.name)}" class="text-slate-400 hover:text-slate-200 hover:underline"><span style="color:${BACKEND_TONE[st.tone] || '#94a3b8'}">●</span> ${esc(b.name)}</a><span class="tabular-nums text-slate-300">${kinds.map((k) => `${k} ${b[k].used}/${b[k].slots}`).join(' · ') || 'runs nothing'}</span></div>
+    <div class="mt-0.5 grid grid-cols-2 gap-1.5">${boxes || '<span class="col-span-2 text-[11px] text-slate-600">no slot</span>'}</div></div>`;
+}
+const BACKEND_MAX = 8;   // the sliders' top, or the slots set where they are more (wbq backend allows 16)
+let backendSel = null;   // the backend whose settings show; the first where none is chosen
+let backendNote = '', removing = null, adding = false, addingWord = false, sliding = false, backendGen = 0;
+const reachEdit = {};    // a backend whose Reached by was turned to SSH, before its host is given
+const wordChip = (w, more = '') => `<span class="rounded border border-slate-700 px-1.5 py-0.5 text-[11px] text-slate-300">${esc(w)}${more}</span>`;
+function backendCard(b, chosen) {
+  const st = backendState(b, at), wb = wbLine(b);
+  const boxes = (k) => `<div class="mt-1 flex gap-1">${slotsOf(b, k, state.running).map((j) =>
+    `<span title="${esc(j ? `${ID[k]}${j.id} ${j.label}` : 'free')}" class="inline-block h-1.5 w-4 rounded-sm" style="background:${j ? QUEUE[k] : '#334155'}"></span>`).join('')}</div>`;
+  const tag = (t, cls) => `<span class="rounded-full border px-2 py-px text-[10px] ${cls}">${t}</span>`;
+  return `<div role="button" tabindex="0" data-backend="${esc(b.name)}" data-key="backend-${esc(b.name)}" aria-pressed="${chosen}" class="cursor-pointer rounded-lg border bg-slate-900 p-3 ${chosen ? 'border-sky-400 ring-1 ring-sky-400' : 'border-slate-800 hover:border-slate-600'}${st.ghost ? ' opacity-50' : ''}">
+    <div class="flex flex-wrap items-center justify-between gap-2"><span class="flex items-center gap-2"><span class="font-semibold text-slate-100">${esc(b.name)}</span>${b.local ? tag('Bosun runs here', 'border-sky-700 text-sky-300') : ''}${b.available === 'reachable' ? tag('when reachable', 'border-slate-700 text-slate-400') : ''}</span>
+      <span class="text-[11px]" style="color:${BACKEND_TONE[st.tone] || '#94a3b8'}">● ${esc(st.text)}</span></div>
+    <div class="mt-1 truncate font-mono text-[11px] text-slate-500">${esc(b.reached_by)}${wb.version ? ' · wb ' + esc(wb.version) : ''}</div>
+    <div class="mt-2 flex gap-6 text-[11px] text-slate-400"><div>sessions <span class="font-semibold text-slate-100">${b.sessions.used}/${b.sessions.slots}</span>${boxes('sessions')}</div>
+      <div>${b.builds.slots ? `builds <span class="font-semibold text-slate-100">${b.builds.used}/${b.builds.slots}</span> · ${b.build_memory_gb} GiB each${boxes('builds')}` : '<span>builds off</span>'}</div></div>
+    ${b.has.found.length + b.has.added.length ? `<div class="mt-2 flex flex-wrap gap-1">${b.has.found.concat(b.has.added).map((w) => wordChip(w)).join('')}</div>` : ''}</div>`;
+}
+// The chosen backend's settings, a row each, as the mock-up of 2026-12-13; read-only where no token is set.
+function backendSettings(b) {
+  const ro = state && state.stop ? '' : 'disabled', g = backendGen, n = esc(b.name);
+  const row = (key, label, control) => `<div data-key="row-${key}" class="flex items-center gap-4 border-b border-slate-800 py-2.5 max-md:flex-col max-md:items-start max-md:gap-1.5"><span class="w-36 shrink-0 text-slate-400">${label}</span><div class="min-w-0 flex-1">${control}</div></div>`;
+  const field = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none disabled:opacity-60';
+  const toggle = (k, label) => { const on = b[k].slots > 0; return `<label data-key="runs-${k}-${on}-${g}" class="mr-5 inline-flex cursor-pointer items-center gap-2"><input type="checkbox" data-backend-runs="${k}" ${on ? 'checked' : ''} ${ro} class="peer sr-only"><span class="relative h-5 w-9 rounded-full bg-slate-700 transition-colors peer-checked:bg-sky-500 peer-disabled:opacity-60 after:absolute after:top-0.5 after:left-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4"></span><span class="text-slate-200">${label}</span></label>`; };
+  const slider = (k, more) => { const v = b[k].slots; return `<div data-key="slots-${k}-${v}-${g}" class="flex items-center gap-3"><input type="range" min="0" max="${Math.max(BACKEND_MAX, v)}" step="1" value="${v}" data-backend-slots="${k}" aria-label="${k === 'sessions' ? 'Session' : 'Build'} slots" ${ro} class="w-56 accent-sky-500 disabled:opacity-60 max-md:w-40"><span data-slots-count class="w-5 font-semibold tabular-nums text-slate-100">${v}</span><span class="text-[11px] text-slate-500">${more}</span></div>`; };
+  const ssh = !b.local || reachEdit[b.name];
+  const radio = (v, label) => `<label class="mr-5 inline-flex cursor-pointer items-center gap-2"><input type="radio" name="available-${n}" value="${v}" data-backend-available ${b.available === v ? 'checked' : ''} ${ro} class="accent-sky-500"><span class="text-slate-200">${label}</span></label>`;
+  const wb = wbLine(b);
+  const act = (a, label, cls = 'border-slate-700 text-slate-200 hover:bg-slate-800') => `<button type="button" data-backend-act="${a}" ${ro} class="rounded border px-3 py-1.5 ${cls} disabled:opacity-60">${label}</button>`;
+  const buttons = removing === b.name
+    ? `<span class="text-slate-300">Remove ${n}? Its sessions and builds are sent elsewhere; it is refused while a job runs there.</span>
+      <button type="button" data-backend-remove-go ${ro} class="rounded border border-rose-700 px-3 py-1.5 text-rose-300 hover:bg-rose-950">Remove</button>
+      <button type="button" data-backend-remove-no class="rounded border border-slate-700 px-3 py-1.5 text-slate-200 hover:bg-slate-800">Keep it</button>`
+    : act('check', 'Check now') + (b.drain ? act('undrain', 'Undrain') : act('drain', 'Drain')) + act('remove', 'Remove', 'border-rose-800 text-rose-300 hover:bg-rose-950');
+  return `<h2 data-key="chosen-${n}" class="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">${n}</h2>
+    ${row('name', 'Name', `<input value="${n}" readonly aria-label="Name" title="A backend is not renamed: remove it and add it again" class="w-64 ${field} text-slate-400">`)}
+    ${row('reach', 'Reached by', `<div data-key="reach-${esc(b.host || 'local')}-${ssh}-${g}" class="flex flex-wrap items-center gap-2"><select data-backend-reach ${ro} class="${field}"><option value="local"${ssh ? '' : ' selected'}>this machine</option><option value="ssh"${ssh ? ' selected' : ''}>SSH to a host</option></select>${ssh ? `<input data-backend-host value="${esc(b.host || '')}" placeholder="user@host" autocomplete="off" ${ro} class="w-56 font-mono ${field}">` : ''}</div>
+      <p class="mt-1 text-[11px] text-slate-500">This machine, where Bosun runs, or a host Bosun reaches over SSH (user@host), with a key and no password.</p>`)}
+    ${row('runs', 'Runs', toggle('sessions', 'Sessions') + toggle('builds', 'Builds'))}
+    ${row('sessions', 'Session slots', slider('sessions', `of up to ${Math.max(BACKEND_MAX, b.sessions.slots)}`))}
+    ${row('builds', 'Build slots', slider('builds', `memory ${b.build_memory_gb} GiB each`))}
+    ${row('available', 'Available', `<div data-key="available-${b.available}-${g}">${radio('always', 'Always')}${radio('reachable', 'When reachable')}</div>
+      <p class="mt-1 text-[11px] text-slate-500">When reachable: asleep or away, it is skipped with no error.</p>`)}
+    ${row('has', 'Has', `<div class="flex flex-wrap items-center gap-1">${b.has.found.map((w) => wordChip(w)).join('')}${b.has.added.map((w) => wordChip(w, ro ? '' : ` <button type="button" data-backend-has-remove="${esc(w)}" aria-label="Remove ${esc(w)}" title="Remove ${esc(w)}" class="ml-0.5 text-slate-500 hover:text-rose-300">×</button>`)).join('')}${ro ? ''
+      : addingWord ? `<input id="backend-has-word" data-backend-has-word placeholder="a word" autocomplete="off" class="w-32 text-[11px] ${field}">` : '<button type="button" data-backend-has-add class="rounded border border-dashed border-slate-700 px-1.5 py-0.5 text-[11px] text-slate-500 hover:text-slate-300">+ add</button>'}</div>
+      <p class="mt-1 text-[11px] text-slate-500">What a job may need. Found by Bosun's check of the backend; you may add your own words.</p>`)}
+    ${row('checkouts', 'Checkouts', `<input data-backend-checkouts value="${esc(b.checkouts || '')}" placeholder="${esc(b.local ? 'WBQ_CHECKOUT: ' + b.checkout : '/var/tmp')}" autocomplete="off" ${ro} class="w-64 font-mono ${field}">
+      <p class="mt-1 text-[11px] text-slate-500">Its checkout of the repository is <code>${esc(b.checkout)}</code>.</p>`)}
+    ${row('wb', 'wb', `<span class="font-mono text-slate-200">${esc(wb.version)}</span>${wb.version ? ' · ' : ''}<span class="${wb.ok ? 'text-emerald-400' : 'text-rose-300'}">${esc(wb.text)}</span>`)}
+    <div data-key="buttons-${removing === b.name}" class="mt-4 flex flex-wrap items-center gap-2">${buttons}</div>
+    <p data-key="drain-note" class="mt-4 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-[11px] text-slate-400"><b class="text-slate-200">Drain</b> lets what runs finish and sends no new job here. The queue never moves a running session; a job pinned to a backend waits for it.</p>`;
+}
+function renderBackends() {
+  const el = $('settings-backends');
+  if (!el || !state || sliding) return;   // a slider held: patched when it is let go
+  const bs = state.backends || [], sel = bs.find((b) => b.name === backendSel) || bs[0];
+  const field = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none';
+  const here = (bs.find((b) => b.local) || {}).name;
+  const token = !state.stop ? `<p data-key="read-only" class="mb-3 rounded border border-slate-800 bg-slate-900 px-3 py-2 text-[11px] text-slate-400">Read-only: there is no <code>WBQ_WEB_TOKEN</code> in <code>~/.config/wbq/web.env</code>. Set one there to change the backends from this page.</p>`
+    : storedToken() ? '' : `<label data-key="token" class="mb-3 flex flex-wrap items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="WBQ_WEB_TOKEN of web.env" class="w-64 ${field}"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
+  const add = !state.stop ? '' : adding
+    ? `<div data-key="adding" class="space-y-2 rounded-lg border border-dashed border-slate-700 p-3"><div class="flex flex-wrap gap-2"><input id="backend-add-name" placeholder="name, as laptop" autocomplete="off" class="w-36 ${field}"><input id="backend-add-host" placeholder="user@host" autocomplete="off" class="w-48 font-mono ${field}"></div>
+      <div class="flex gap-2"><button type="button" data-backend-add-go class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Add</button><button type="button" data-backend-add-no class="rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800">Cancel</button></div>
+      <p class="text-[11px] text-slate-500">It starts with 1 session slot and no builds, available when reachable, and is checked at once.</p></div>`
+    : '<button type="button" data-key="add" data-backend-add class="w-full rounded-lg border border-dashed border-slate-700 py-2.5 text-slate-400 hover:border-slate-500 hover:text-slate-200">+ Add a backend</button>';
+  morph(el, `<div data-key="backends-grid" class="grid grid-cols-[minmax(0,28rem)_minmax(0,1fr)] gap-6 max-md:grid-cols-1">
+    <section data-key="cards" class="space-y-3 md:border-r md:border-slate-800 md:pr-6">
+      <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Backends</h2>
+      <p class="text-[11px] text-slate-400">Where sessions and builds run. Bosun runs on ${here ? `<b class="text-slate-200">${esc(here)}</b>` : 'this machine'} and reaches the others by SSH. A job goes to the first backend with a free slot of its kind that has what it needs.</p>
+      ${bs.map((b) => backendCard(b, b === sel)).join('')}${add}</section>
+    <section data-key="chosen">${token}${sel ? backendSettings(sel) : ''}
+      <p id="backend-note" data-key="note" class="mt-3 text-[11px] text-slate-300">${esc(backendNote)}</p></section></div>`);
+}
+// Run wbq backend <act> on the server with the token; done() where it was done. A refusal is said under the settings,
+// and the controls go back to what the state holds.
+async function backendAct(act, body, done) {
+  const t = $('token') ? $('token').value.trim() : storedToken();
+  if (!t) { backendNote = 'The token is needed to change the backends.'; backendGen++; renderBackends(); return; }
+  backendNote = act === 'check' ? `Checking ${body.name}…` : 'Saving…';
+  renderBackends();
+  try {
+    const r = await fetch('/api/backend/' + act, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify(body) });
+    const a = await r.json();
+    if (r.ok) {
+      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
+      backendNote = a.message || 'Done.';
+      if (done) done();
+    } else {
+      backendNote = 'Not done: ' + (a.error || r.status);
+      backendGen++;
+      if (r.status === 401) forgetToken();
+    }
+  } catch (e) { backendNote = 'Not done: the server did not answer.'; backendGen++; }
+  renderBackends();
+}
+const chosenBackend = () => { const bs = (state && state.backends) || []; return bs.find((b) => b.name === backendSel) || bs[0]; };
+const setBackend = (b, set) => backendAct('set', { name: b.name, set });
+document.addEventListener('click', (e) => {
+  const open = e.target.closest('[data-backend-open]');
+  if (open) { backendSel = open.dataset.backendOpen; removing = null; return; }   // its link goes on to Settings → Backends
+  if (!e.target.closest('#settings-backends')) return;
+  const b = chosenBackend();
+  const card = e.target.closest('[data-backend]');
+  if (card) { backendSel = card.dataset.backend; removing = null; addingWord = false; backendNote = ''; renderBackends(); return; }
+  if (e.target.closest('[data-backend-add]')) { adding = true; renderBackends(); if ($('backend-add-name')) $('backend-add-name').focus(); return; }
+  if (e.target.closest('[data-backend-add-no]')) { adding = false; renderBackends(); return; }
+  if (e.target.closest('[data-backend-add-go]')) {
+    const name = $('backend-add-name').value.trim(), host = $('backend-add-host').value.trim();
+    backendAct('add', { name, host }, () => { adding = false; backendSel = name; });
+    return;
+  }
+  if (!b) return;
+  const a = e.target.closest('[data-backend-act]');
+  if (a) {
+    const w = a.dataset.backendAct;
+    if (w === 'remove') { removing = b.name; renderBackends(); }
+    else if (w === 'undrain') setBackend(b, { drain: 0 });
+    else backendAct(w, { name: b.name });
+    return;
+  }
+  if (e.target.closest('[data-backend-remove-no]')) { removing = null; renderBackends(); return; }
+  if (e.target.closest('[data-backend-remove-go]')) { removing = null; backendAct('remove', { name: b.name }, () => { backendSel = null; }); return; }
+  if (e.target.closest('[data-backend-has-add]')) { addingWord = true; renderBackends(); if ($('backend-has-word')) $('backend-has-word').focus(); return; }
+  const rm = e.target.closest('[data-backend-has-remove]');
+  if (rm) setBackend(b, { has: hasAfter(b.has.added, null, rm.dataset.backendHasRemove) });
+});
+document.addEventListener('keydown', (e) => {
+  const card = (e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('#settings-backends [data-backend]');
+  if (card) { e.preventDefault(); card.click(); }
+});
+document.addEventListener('input', (e) => {
+  const s = e.target.closest && e.target.closest('[data-backend-slots]');
+  if (s) { const c = s.parentElement.querySelector('[data-slots-count]'); if (c) c.textContent = s.value; }
+});
+document.addEventListener('pointerdown', (e) => { if (e.target.closest && e.target.closest('[data-backend-slots]')) sliding = true; });
+window.addEventListener('pointerup', () => { if (sliding) { sliding = false; renderBackends(); } });
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (!el.closest || !el.closest('#settings-backends')) return;
+  const b = chosenBackend();
+  if (!b) return;
+  if (el.matches('[data-backend-runs]')) setBackend(b, { [el.dataset.backendRuns]: el.checked ? 1 : 0 });
+  else if (el.matches('[data-backend-slots]')) { sliding = false; setBackend(b, { [el.dataset.backendSlots]: +el.value }); }
+  else if (el.matches('[data-backend-available]')) setBackend(b, { available: el.value });
+  else if (el.matches('[data-backend-reach]')) {
+    if (el.value === 'local') { delete reachEdit[b.name]; setBackend(b, { host: 'local' }); }
+    else { reachEdit[b.name] = true; renderBackends(); }
+  } else if (el.matches('[data-backend-host]')) { if (el.value.trim()) setBackend(b, { host: el.value.trim() }); }
+  else if (el.matches('[data-backend-checkouts]')) { if (el.value.trim()) setBackend(b, { checkouts: el.value.trim() }); }
+  else if (el.matches('[data-backend-has-word]')) {
+    addingWord = false;
+    if (el.value.trim()) setBackend(b, { has: hasAfter(b.has.added, el.value, null) }); else renderBackends();
+  }
+});
 
 // ---- Agent delegation (#113): its state in the header; its pane with Check now, Stop and Start. The watcher does the
 // checking (web/delegate.py); the buttons run the fixed `wbq delegate …` on the server, with the token, as Stop does. ----
@@ -1590,7 +1819,8 @@ function renderDetail(d) {
     ['Issue', d.issue ? `<a href="${esc(d.issue_url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${d.issue}</a>` : ''],
     ['Pull request', d.pr ? `${prLink(d.pr)} <span class="text-xs text-slate-500">${esc(d.pr.branch)}</span>` : ''],
     ['Session', d.session ? `<a href="#job/${esc(d.session.key)}" class="text-sky-400 hover:underline">${esc(d.session.label)}</a> <span class="text-xs text-slate-500">${esc((ID[d.session.key.split('/')[0]] || '') + d.session.key.split('/')[1])}</span>` : ''],
-    ['Window', d.window ? `<code class="text-xs">${esc(d.window)}</code> ${d.window_open ? pill('open', 'bg-emerald-950 text-emerald-300') : pill('closed', 'bg-slate-800 text-slate-400')}` : ''],
+    ['Window', d.window ? `<code class="text-xs">${esc(d.window)}</code>${d.backend ? ` on ${esc(d.backend)}` : ''} ${d.window_open ? pill('open', 'bg-emerald-950 text-emerald-300') : pill('closed', 'bg-slate-800 text-slate-400')}` : ''],
+    ['Terminal', d.attach ? `<code class="select-all break-all text-xs">${esc(d.attach)}</code>` : ''],   // on a backend over ssh (#126)
     ['Blocked by', d.blockers ? d.blockers.map((b) => '#' + b).join(', ') : ''],
     ['Queued', at(d.enqueued)], ['Started', at(d.start)], ['Ended', at(d.end)],
     ['Length', len != null ? dur(len) : ''],
@@ -1972,12 +2202,12 @@ function showPane(open) {
   paneOut = a;
   a.onfinish = () => { p.hidden = true; p.style.pointerEvents = ''; paneOut = null; };
 }
-// The address's hash: the page in the middle and the pane, as "#<view>;<pane>": #resources, #settings,
+// The address's hash: the page in the middle and the pane, as "#<view>;<pane>": #resources, #settings (#settings/backends),
 // #job/<queue>/<id>, #resource/<name>, or both, as #resources;resource/memory.
 const VIEWS = ['resources', 'settings'];
 const paneKey = () => detailKey ? 'job/' + detailKey : resourceKey ? 'resource/' + resourceKey : kpiKey ? 'kpi/' + kpiKey : delegateOpen ? 'delegate' : null;
 function setHash(v, pane) {
-  const h = [VIEWS.includes(v) ? v : '', pane || ''].filter(Boolean).join(';');
+  const h = [VIEWS.includes(v) ? v + (v === 'settings' && settingsSection !== 'general' ? '/' + settingsSection : '') : '', pane || ''].filter(Boolean).join(';');
   history.replaceState(null, '', location.pathname + location.search + (h ? '#' + h : ''));
   fromHash();
 }
@@ -1985,8 +2215,9 @@ const openPane = (pane) => setHash(view, pane);
 const closePane = () => setHash(view, null);
 function fromHash() {
   const parts = location.hash.replace(/^#/, '').split(';');
-  const was = view;
-  view = VIEWS.includes(parts[0]) ? parts[0] : 'main';
+  const was = view, wasSection = settingsSection, [v0, sub] = parts[0].split('/');
+  view = VIEWS.includes(v0) ? v0 : 'main';
+  settingsSection = view === 'settings' && sub === 'backends' ? 'backends' : 'general';   // #settings/backends (#126)
   const pane = parts.find((p) => /^(job|resource|kpi)\//.test(p) || p === 'delegate') || '';
   const m = pane.match(/^job\/((?:builds|sessions|plans|held)\/\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
   detailKey = m ? m[1] : null;
@@ -2000,6 +2231,7 @@ function fromHash() {
   document.querySelectorAll('[data-view]').forEach((a) => a.classList.toggle('text-slate-100', a.dataset.view === view));
   if (state) { renderTables(); renderCharts(); renderResources(); }
   if (view === 'settings' && (was !== 'settings' || !settingsData)) loadSettings();
+  else if (view === 'settings' && settingsSection !== wasSection) renderSettings();
   if (!detailKey) stopLog();
   if (detailKey) { if (!logView || logView.key !== detailKey) $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; loadDetail(); }
   else if (resourceKey) renderResourcePane();
@@ -2393,6 +2625,7 @@ function connect() {
     $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour12: false });
     renderTables();
     if (range !== 24) loadRange(); else { renderCharts(); renderResources(); }
+    if (view === 'settings') renderBackends();
     if (detailKey) loadDetail();
     else if (resourceKey) renderResourcePane();
     else if (kpiKey) renderKpiPane();

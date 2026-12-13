@@ -4,7 +4,9 @@
 #   sessions: Claude sessions, each in a tmux window of the session "watchbill"
 #   plans:    planner rounds of wb (wb start planner), each in a window plan-<issue>
 # Each queue's slots are what fits the host, from what each kind of job needs (~/.config/wbq/resources), or a count
-# set there by hand; the watcher sets them on each pass.
+# set there by hand; the watcher sets them on each pass. Sessions and builds are placed on backends (#126): this
+# machine, or machines over ssh, each with its own slots (~/.config/wbq/backends); the sessions' and builds' slots are
+# the sum over the backends that may take work. The plans queue stays on this machine.
 #
 # wbq [show] [builds|sessions|plans] [running|queued|done] [<word>]
 #                                     one line a job: queue, id, state, label, time, and for a session its ETA:
@@ -18,7 +20,8 @@
 # wbq out [-f] <b|s|p><id>            the last lines of a job's output (b3 = build 3, s7 = session 7, p2 = plan 2):
 #                                     a build's log, /var/tmp/wbq/logs/b<id>.log; -f follows it, as tail -f
 #                                     (for a session or a plan, -f watches its window read-only)
-# wbq attach [-r] <name>              go into a session's tmux window (Ctrl-b d to leave it); -r only watches
+# wbq attach [-r] <name>              go into a session's tmux window (Ctrl-b d to leave it); -r only watches; a session
+#                                     on a backend over ssh is attached there (ssh -t <host> tmux attach ...)
 # wbq stop <b|s|p><id>                stop a build or a session, running or queued, as the page's Stop button does:
 #                                     a running build at once (tsp -k; its log is kept and says it was stopped); a
 #                                     running session cleanly, /exit sent to its window, and hard (tsp -k, its window
@@ -30,18 +33,37 @@
 # wbq move <name> [before|after <name>]
 #                                     a waiting job to the front of its queue, or just before or after another;
 #                                     the jobs between keep their order; each move is a line in the watcher's log
-# wbq build <label> <command...>      queue a heavy build; prints its id. A build queued from inside a
+# wbq build [--on <backend>] [--needs <word>,...] <label> <command...>
+#                                     queue a heavy build; prints its id. --on pins it to a backend, --needs names
+#                                     what the backend must have; on a backend over ssh it runs there, in
+#                                     <checkouts>/watchbill, under that backend's cap. A build queued from inside a
 #                                     session is labelled <session>/<label>, so `wbq <session>` shows both.
 #                                     A build's declared memory (builds_memory_gb) is its cap: it runs in a
 #                                     systemd-run --user scope with MemoryMax, and no swap, unless its command
 #                                     has a cap of its own (MemoryMax= or --memory). Each build keeps its own log,
 #                                     $WBQ_ROOT/logs/b<id>.log: its output as it runs, and a file its command wrote
 #                                     with > copied in at its end; the log goes when the queue forgets the job
-# wbq buildwait <label> <command...>  queue a heavy build and wait for it (for briefs); its exit status. It says the
+# wbq buildwait [--on ...] [--needs ...] <label> <command...>
+#                                     queue a heavy build and wait for it (for briefs); its exit status. It says the
 #                                     build's id on standard error, to read its log with wbq out b<id>
-# wbq session <name> <brief>          queue a session: a window <name>, claude reading <brief>. The name is
+# wbq session <name> <brief> [--on <backend>] [--needs <word>,...]
+#                                     queue a session: a window <name>, claude reading <brief>. The name is
 #                                     [A-Za-z0-9._-]+, not starting with a dot; the watcher ends the session when
-#                                     /var/tmp/<name>-report.md is written (for issue-<n>, /var/tmp/wb-<n>-report.md)
+#                                     /var/tmp/<name>-report.md is written (for issue-<n>, /var/tmp/wb-<n>-report.md).
+#                                     It goes to the backend it is pinned to (--on; an unknown one is refused), else
+#                                     the first with a free session slot and every word of --needs; it waits while none
+#                                     can take it. On a backend over ssh, its window and its report are there
+# wbq backend                         the backends, one a line: name, reached by, state (online, asleep, drained,
+#                                     wb differs, unchecked), sessions and builds in use of their slots, what it has
+# wbq backend add <name> <user@host>  add a backend over ssh (sessions 1, builds 0, available when reachable,
+#                                     checkouts /var/tmp), and check it
+# wbq backend set <name> <key=value>...
+#                                     change a backend: sessions, builds, build_memory_gb, available (always or
+#                                     reachable), has (the owner's words, between commas), checkouts, host, drain
+# wbq backend drain|check|remove <name>
+#                                     drain: what runs there finishes, nothing new is sent (set drain=0 undoes it);
+#                                     check: reach it now and say what holds (the watcher checks each every 10 minutes);
+#                                     remove: refused while a job runs there
 # wbq enqueue <issue>                 queue a session that takes the issue from where it stands to ready,
 #                                     from the brief ~/.config/wbq/enqueue.md; -n shows the brief, queues nothing.
 #                                     The bot is assigned to the issue and comments [enqueued], then [started]
@@ -126,6 +148,44 @@ sock_of() { case $1 in builds) echo "$B" ;; sessions) echo "$S" ;; plans) echo "
 word_of() { case $1 in "$B") echo builds ;; "$S") echo sessions ;; "$P") echo plans ;; esac; }
 id_of() { case $1 in "$B") echo b ;; "$S") echo s ;; "$P") echo p ;; esac; }
 init
+
+# Backends (#126): the machines sessions and builds are sent to, this one or one over ssh. web/backends.py is the one
+# reader of their file and keeps the rules; wbq asks it. A word given to a shell over ssh is quoted, where it needs it.
+shq() { for a in "$@"; do
+  case $a in ''|*[!A-Za-z0-9_./:@%+=,-]*) printf "'%s' " "$(printf '%s' "$a" | sed "s/'/'\\\\''/g")" ;; *) printf '%s ' "$a" ;; esac
+done | sed 's/ $//'; }
+bssh() { ssh -o BatchMode=yes -o ConnectTimeout=5 "$@"; }   # never asks for a password; gives up after 5 seconds
+rsh() { rh_=$1; shift; bssh "$rh_" "$*"; }             # a line of shell, run on host $1
+on_host() { rh_=$1; shift; if [ -z "$rh_" ]; then "$@"; else bssh "$rh_" "$(shq "$@")"; fi; }   # a command, here or there
+# The running sessions and builds, s<id> and b<id>, for backends.py to count each backend's slots in use.
+running_ids() { jobs "$S" | awk '$2 == "running" { printf "s%s ", $1 }'; jobs "$B" | awk '$2 == "running" { printf "b%s ", $1 }'; }
+bk() { WBQ_RUNNING=$(running_ids) python3 "$WEB/backends.py" "$@"; }
+# The backend a job was placed on over ssh ($1 s<id> or b<id>): its name in $job_on, its host in $job_host; both empty
+# where it runs here.
+where() { job_on=""; job_host=""; w_=$(python3 "$WEB/backends.py" where "$1")
+  [ -n "$w_" ] || return 0; job_on=${w_%% *}; job_host=${w_#* }; }
+# What backends.py place says ($1): the backend's name, its host (- for this machine), its checkout and a build's cap.
+split_place() { pl_name=${1%% *}; r_=${1#* }; pl_host=${r_%% *}; r_=${r_#* }; pl_co=${r_%% *}; pl_mem=${r_#* }; }
+# The id of the job of queue $1 that this process is: task-spooler gives a job no word of it, so it is the running job
+# whose pid is this one's.
+own_id() { for i in $(jobs "$1" | awk '$2 == "running" { print $1 }'); do
+  [ "$(TS_SOCKET=$1 timeout 10 tsp -p "$i" 2>/dev/null)" = "$$" ] && { echo "$i"; return 0; }
+done; return 1; }
+# --on <backend> and --needs <word>,... of wbq session and wbq build, from the front of the words, into $opt_on and
+# $opt_needs, and in $nopts how many words they took; an unknown backend or a bad word is refused at once, exit 2.
+placement_opts() { # $1 the command's name, then its words
+  cmd=$1; shift; opt_on=""; opt_needs=""; nopts=0
+  while :; do case ${1:-} in
+    --on) [ $# -ge 2 ] || { echo "wbq $cmd: --on needs a backend" >&2; return 2; }
+          python3 "$WEB/backends.py" known "$2" || { echo "wbq $cmd: no backend $2 (wbq backend lists them)" >&2; return 2; }
+          opt_on=$2; shift 2; nopts=$((nopts + 2)) ;;
+    --needs) if [ $# -lt 2 ] || ! python3 "$WEB/backends.py" needs "$2"; then
+               echo "wbq $cmd: --needs takes words of letters, digits, dots, dashes and spaces, between commas" >&2; return 2
+             fi
+          opt_needs=$2; shift 2; nopts=$((nopts + 2)) ;;
+    *) return 0 ;;
+  esac; done
+}
 
 # A finished build's end (#78): its exit status, plainly ("exit 101": tests that fail are its session's), or the fault of
 # the machine that ended it: stopped (wbq stop, in the watcher's log), killed by a signal (task-spooler's -1 with "killed
@@ -271,10 +331,12 @@ cap_of() {
   systemd-run --user --scope -q true 2>/dev/null || return 1
   python3 "$WEB/resources.py" get builds_memory_gb
 }
-build() { # $1 label, then the command
+build() { # [--on <backend>] [--needs <words>] $1 label, then the command
+  placement_opts build "$@" || return; shift "$nopts"
+  [ $# -ge 2 ] || { echo "wbq build [--on <backend>] [--needs <word>,...] <label> <command...>" >&2; return 2; }
   l=$1; shift
   if m=$(cap_of "$@"); then set -- systemd-run --user --scope -q -p "MemoryMax=${m}G" -p MemorySwapMax=0 -- "$@"; fi
-  q "$B" -L "${WBQ_SESSION:+$WBQ_SESSION/}$l" "$0" run-build "$@"
+  q "$B" -L "${WBQ_SESSION:+$WBQ_SESSION/}$l" "$0" run-build ${opt_on:+--on "$opt_on"} ${opt_needs:+--needs "$opt_needs"} "$@"
 }
 # The file a build's command sends its output to with >, where it names one: the last, an absolute path.
 redirect_of() { printf '%s\n' "$*" | sed -n 's/.*> *\(\/[^ ;&|)]*\).*/\1/p' | tail -n 1; }
@@ -283,11 +345,29 @@ redirect_of() { printf '%s\n' "$*" | sed -n 's/.*> *\(\/[^ ;&|)]*\).*/\1/p' | ta
 # this one's. Where the command wrote a file of its own with >, the file is copied into the log at its end, when this
 # run wrote it. The build ends as its command did.
 run_build() {
+  on=-; needs=-
+  while :; do case ${1:-} in --on) on=$2; shift 2 ;; --needs) needs=$2; shift 2 ;; *) break ;; esac; done
   L=$ROOT/logs; mkdir -p "$L"
-  id=""; running=$(jobs "$B") && for i in $(printf '%s\n' "$running" | awk '$2 == "running" { print $1 }'); do
-    [ "$(TS_SOCKET=$B timeout 10 tsp -p "$i" 2>/dev/null)" = "$$" ] && { id=$i; break; }
-  done
+  id=$(own_id "$B") || id=""
   [ -n "$id" ] || { echo "wbq run-build: this build is not in the builds queue; its log is not kept" >&2; exec "$@"; }
+  # Its backend (#126): where none can take it now, it waits, and says so once in the watcher's log. On a backend over
+  # ssh it runs there, in its checkout, under that backend's cap, in a scope wbq-b<id> that wbq stop stops; its output
+  # is kept here as a build's here is.
+  dry=0; said=""
+  until pl=$(bk place "b$id" "$on" "$needs"); do
+    [ -n "$said" ] || { find_job "$B" "$id"; log "${job_label:-b$id}: b$id waits for a backend: $pl"; said=1; }
+    sleep "${WBQ_POLL:-30}"
+  done
+  split_place "$pl"
+  if [ "$pl_host" != - ]; then
+    if [ "${1:-}" = systemd-run ] && [ "${2:-}" = --user ] && [ "${3:-}" = --scope ] && [ "${4:-}" = -q ] &&
+       [ "${5:-}" = -p ] && [ "${7:-}" = -p ] && [ "${8:-}" = MemorySwapMax=0 ] && [ "${9:-}" = -- ]; then
+      case ${6:-} in MemoryMax=*) shift 9 ;; esac   # the cap wbq build gave it here: the backend's is given there
+    fi
+    cap="-p MemoryMax=${pl_mem}G -p MemorySwapMax=0 "
+    case " $* " in *MemoryMax=*|*" --memory="*|*" --memory "*) cap="" ;; esac
+    set -- bssh "$pl_host" "cd $(shq "$pl_co") && systemd-run --user --scope -q --unit=wbq-b$id ${cap}-- $(shq "$@")"
+  fi
   log=$L/b$id.log; mark=$L/.b$id.start; st=$L/.b$id.exit
   : > "$mark"; : > "$log"
   { "$@" 2>&1; echo $? > "$st"; } | tee "$log"
@@ -341,7 +421,10 @@ stop() {
       echo "wbq stop: the bot could not comment on #$n" >&2
     return 0
   fi
+  where "$j"   # a job placed on a backend over ssh (#126) is stopped there
   if [ "$sock" = "$B" ]; then
+    [ -z "$job_host" ] || rsh "$job_host" "systemctl --user stop wbq-b$id.scope" ||
+      echo "wbq stop: $j on $job_on ($job_host) could not be stopped there; it is stopped here" >&2
     q "$B" -k "$id" || return 1
     f=$ROOT/logs/b$id.log
     [ -f "$f" ] && printf 'wbq: stopped %s at %s (wbq stop)\n' "$who" "$(date -Is)" >> "$f"
@@ -358,21 +441,21 @@ stop() {
     echo "stopped $j: it has no window; tsp -k"; return 0
   fi
   log "$name: $j stopped $who: /exit sent to its window"
-  tmux send-keys -t "$win" Escape 2>/dev/null; sleep 1
-  tmux send-keys -t "$win" -l /exit 2>/dev/null; tmux send-keys -t "$win" Enter 2>/dev/null
+  on_host "$job_host" tmux send-keys -t "$win" Escape 2>/dev/null; sleep 1
+  on_host "$job_host" tmux send-keys -t "$win" -l /exit 2>/dev/null; on_host "$job_host" tmux send-keys -t "$win" Enter 2>/dev/null
   echo "sent /exit to $j $name; it is stopped hard if it has not ended within $limit seconds"
   t=0
   while :; do
-    c=$(tmux display-message -p -t "$win" '#{pane_current_command}' 2>/dev/null) || {
+    c=$(on_host "$job_host" tmux display-message -p -t "$win" '#{pane_current_command}' 2>/dev/null) || {
       log "$name: $j ended after /exit"; echo "$j $name ended"; return 0; }
     case $c in bash|sh|dash|zsh|fish)
-      tmux kill-window -t "$win" 2>/dev/null
+      on_host "$job_host" tmux kill-window -t "$win" 2>/dev/null
       log "$name: $j ended after /exit; closed its window"; echo "$j $name ended; closed its window"; return 0 ;;
     esac
     [ "$t" -ge "$limit" ] && break
     sleep 2; t=$((t + 2))
   done
-  q "$S" -k "$id"; tmux kill-window -t "$win" 2>/dev/null
+  q "$S" -k "$id"; on_host "$job_host" tmux kill-window -t "$win" 2>/dev/null
   log "$name: $j had not ended $limit seconds after /exit; stopped hard (tsp -k, its window killed)"
   echo "$j $name had not ended within $limit seconds; stopped hard"
 }
@@ -522,9 +605,17 @@ report_of() { plain "$1" && [ "$1" != home ] || return 1
 finished() { # $1 a session's label, $2 its start (epoch): its report is written after it began, or, for issue-<n>, its
   # last step is on GitHub. A report one of whose first 5 lines begins with "waits for the owner" sets $waits:
   # web/waits.py has the rule, which the page reads too (#99); "nothing waits for the owner" does not.
+  # A session placed on a backend over ssh ($3, #126) writes its report there: it is read there, over ssh.
   name=$1; st=$2; waits=""
   r=$(report_of "$name") || return 1
-  if [ -f "$r" ] && [ "$(stat -c %Y "$r")" -gt "$st" ]; then
+  if [ -n "${3:-}" ]; then
+    o=$(rsh "$3" "stat -c %Y $(shq "$r") && head -n 5 $(shq "$r")" 2>/dev/null)
+    t=$(printf '%s\n' "$o" | head -n 1)
+    if [ -n "$t" ] && [ "$t" -gt "$st" ] 2>/dev/null; then
+      why="report"; printf '%s\n' "$o" | tail -n +2 | python3 "$WEB/waits.py" head && waits=": waits for the owner"
+      return 0
+    fi
+  elif [ -f "$r" ] && [ "$(stat -c %Y "$r")" -gt "$st" ]; then
     why="report"; head -n 5 "$r" | python3 "$WEB/waits.py" head && waits=": waits for the owner"
     return 0
   fi
@@ -545,7 +636,12 @@ finished() { # $1 a session's label, $2 its start (epoch): its report is written
 watch() {
   # Each queue's slots are what fits the host, or a count set by hand in ~/.config/wbq/resources (web/resources.py has
   # the rule); a change is made with tsp -S. A running job is never stopped: past a lowered count, it ends as it would.
-  python3 "$WEB/resources.py" slots | while read -r qu n; do
+  # The backends (#126): each one whose latest check is over 10 minutes old is checked (web/backends.py has the rule);
+  # each change worth saying is a line of the log. The slots of the sessions and builds queues are then the sum over the
+  # backends that may take work now; with no file of backends, what fits this host, as before.
+  if [ "$dry" = 1 ]; then python3 "$WEB/backends.py" pass -n; else python3 "$WEB/backends.py" pass; fi |
+    while IFS= read -r line; do log "$line"; done
+  python3 "$WEB/backends.py" slots | while read -r qu n; do
     sock=$(sock_of "$qu"); cur=$(q "$sock" -S)
     [ -n "$sock" ] && [ -n "$n" ] && [ "$cur" != "$n" ] || continue
     log "$qu: $n slots (were $cur)"
@@ -662,19 +758,20 @@ watch() {
     name=$(label_of "$state" "$rest"); n=${name#issue-}
     [ -z "$name" ] || plain "$name" || continue   # a label that is no plain name: no path is built from it
     st=$(epoch "$(info "$S" "$id" | sed -n 's/^Start time: //p')")
+    where "s$id"   # a session placed on a backend over ssh (#126): its window and its report are there
     if [ "$n" != "$name" ] && [ ! -e "$W/started-$id" ]; then
       log "$name: started as s$id; said [started] on #$n"
-      [ "$dry" = 1 ] || { bot issue comment "$n" -R "$R" --body "[started] issue-$n has a slot on $(hostname -s), session s$id. Watch it with \`wbq attach issue-$n\`." > /dev/null && : > "$W/started-$id"; }
+      [ "$dry" = 1 ] || { bot issue comment "$n" -R "$R" --body "[started] issue-$n has a slot on ${job_on:-$(hostname -s)}, session s$id. Watch it with \`wbq attach issue-$n\`." > /dev/null && : > "$W/started-$id"; }
     fi
-    if [ -n "$name" ] && finished "$name" "$st"; then
+    if [ -n "$name" ] && finished "$name" "$st" "$job_host"; then
       log "$name: finished ($why)$waits; closed its window"
-      [ "$dry" = 1 ] || { tmux kill-window -t "watchbill:$name" 2>/dev/null; rm -f "$W/$name-s$id.hash" "$W/$name-s$id.stalled" "$W/$name-s$id.question"; }
+      [ "$dry" = 1 ] || { on_host "$job_host" tmux kill-window -t "watchbill:$name" 2>/dev/null; rm -f "$W/$name-s$id.hash" "$W/$name-s$id.stalled" "$W/$name-s$id.question"; }
       continue
     fi
     # The window is read once: its hash for a stall, and Claude Code's question dialog (#124), which web/question.py
     # finds. A question waits for the owner: it is kept in $W/<label>-s<id>.question, which Waits for you and the
     # notification read, until the dialog is gone; a window at a question is never marked stalled.
-    pane=$(tmux capture-pane -p -t "watchbill:$name" 2>/dev/null)
+    pane=$(on_host "$job_host" tmux capture-pane -p -t "watchbill:$name" 2>/dev/null)
     h=$(printf '%s\n' "$pane" | sha256sum | cut -c1-16)
     ask=""; qf="$W/$name-s$id.question"
     if [ -n "$name" ] && printf '%s\n' "$pane" | grep -qi 'enter to select.*esc to cancel'; then
@@ -757,29 +854,63 @@ watch() {
 
 case "${1:-show}" in
   build) shift; build "$@" ;;
-  buildwait) shift; id=$(build "$@") || exit 1; echo "wbq: build b$id; its log: wbq out b$id" >&2; q "$B" -w "$id" ;;
+  buildwait) shift; id=$(build "$@") || exit; echo "wbq: build b$id; its log: wbq out b$id" >&2; q "$B" -w "$id" ;;
   run-build) shift; run_build "$@" ;;
-  session) n=${2:-}; brief=${3:-}
+  session) shift; n=""; brief=""; o_on=""; o_needs=""
+    # the label and the brief, with --on and --needs before, between or after them
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --on|--needs) [ $# -ge 2 ] || { echo "wbq session: $1 needs a value" >&2; exit 2; }
+                      placement_opts session "$1" "$2" || exit 2
+                      o_on=${opt_on:-$o_on}; o_needs=${opt_needs:-$o_needs}; shift 2 ;;
+        *) if [ -z "$n" ]; then n=$1; elif [ -z "$brief" ]; then brief=$1; fi; shift ;;
+      esac
+    done
     plain "$n" || { echo "wbq session: a session's name is [A-Za-z0-9._-]+, not starting with a dot; its report is /var/tmp/<name>-report.md" >&2; exit 2; }
-    q "$S" -L "$n" "$0" run-session "$n" "$brief" ;;
+    q "$S" -L "$n" "$0" run-session ${o_on:+--on "$o_on"} ${o_needs:+--needs "$o_needs"} "$n" "$brief" ;;
   run-session) # the job of a session, run by tsp: its window is held by id, never by name
-    n=$2; brief=$3
+    shift; on=-; needs=-
+    while :; do case ${1:-} in --on) on=$2; shift 2 ;; --needs) needs=$2; shift 2 ;; *) break ;; esac; done
+    n=$1; brief=$2
+    # Its backend (#126): the one it is pinned to, else the first with a free slot and what it needs. Sessions outside
+    # the queues (#66) may leave this machine no room: the queue keeps at least one slot, so the job waits here, before
+    # its window, until a backend can take it; it says so once in the log, and looks again every 30 seconds.
+    dry=0; said=""; me=$(own_id "$S") || me=""
+    until pl=$(bk place "s$me" "$on" "$needs"); do
+      [ -n "$said" ] || { log "$n: ${me:+s$me }waits for a backend: $pl"; said=1; }
+      sleep "${WBQ_POLL:-30}"
+    done
+    split_place "$pl"
+    if [ "$pl_host" != - ]; then
+      # On a backend over ssh: the brief copied to the same path there, a window of the tmux session watchbill there
+      # (made where it is not), claude in its checkout, and the window watched over ssh until it is gone. A failed ssh is
+      # not the window gone: the laptop may sleep; it is said once in the log, and the job goes on waiting.
+      there="cat > $(shq "$brief")"   # the same path, written on the backend, not here
+      rsh "$pl_host" "$there" < "$brief" || { log "$n: the brief could not be copied to $pl_name ($pl_host)"; exit 1; }
+      w=$(rsh "$pl_host" "tmux has-session -t watchbill 2>/dev/null || tmux new-session -d -s watchbill; if tmux list-windows -t watchbill -F '#{window_name}' | grep -qx $(shq "$n"); then echo 'a window $n is already open there' >&2; exit 1; fi; tmux new-window -d -P -F '#{window_id}' -e WBQ_SESSION=$(shq "$n") -t watchbill: -n $(shq "$n") -c $(shq "$pl_co")") || exit 1
+      rsh "$pl_host" "tmux send-keys -t $w 'claude --model opus' Enter"; sleep "${WBQ_CLAUDE_WAIT:-15}"
+      rsh "$pl_host" "tmux send-keys -t $w -l $(shq "Read $brief and run it.") && tmux send-keys -t $w Enter"
+      lost=""
+      while :; do
+        l=$(rsh "$pl_host" "tmux list-windows -a -F '#{window_id}'" 2>/dev/null); rc=$?
+        if [ $rc = 255 ]; then   # ssh did not reach it
+          [ -n "$lost" ] || { log "$n: $pl_name ($pl_host) does not answer; the session is held as running there"; lost=1; }
+        else   # an answer without the window (or without a tmux server there): the window is gone
+          lost=""; printf '%s\n' "$l" | grep -qx "$w" || break
+        fi
+        sleep "${WBQ_POLL:-30}"
+      done
+      exit 0
+    fi
     if tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$n"; then
       echo "wbq: a window $n is already open; close it first" >&2; exit 1
     fi
-    # Sessions outside the queues (#66) may leave the host no room: the queue keeps at least one slot, so the job waits
-    # here, before its window, until the fit rule has room for it (web/resources.py room); it says so once in the log.
-    dry=0; said=""
-    until why=$(python3 "$WEB/resources.py" room "$(jobs "$S" | awk '$2 == "running"' | wc -l)"); do
-      [ -n "$said" ] || { log "$n: waits for room: $why"; said=1; }
-      sleep 30
-    done
     w=$(tmux new-window -d -P -F '#{window_id}' -e "WBQ_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
     # Its status line keeps the plan's usage for the dashboard (wbq statusline), from settings of its own.
     printf '{"statusLine":{"type":"command","command":"%s statusline"}}\n' "$0" > "$ROOT/claude-settings.json"
-    tmux send-keys -t "$w" "claude --model opus --settings $ROOT/claude-settings.json" Enter; sleep 15
+    tmux send-keys -t "$w" "claude --model opus --settings $ROOT/claude-settings.json" Enter; sleep "${WBQ_CLAUDE_WAIT:-15}"
     tmux send-keys -t "$w" -l "Read $brief and run it."; tmux send-keys -t "$w" Enter
-    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep 30; done ;;
+    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep "${WBQ_POLL:-30}"; done ;;
   run-plan) # the job of a planner round, run by tsp: its window is held by id, never by name
     n=$2; p=$3
     if tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$n"; then
@@ -812,14 +943,23 @@ case "${1:-show}" in
              if [ $follow = 1 ]; then exec tail -n 30 -F "$f"; else tail -n 30 "$f"; fi ;;
          s*|p*) [ "${j%"$id"}" = s ] && sock=$S || sock=$P
              find_job "$sock" "$id" && [ -n "$job_label" ] || { echo "wbq out: no job $j" >&2; exit 1; }
-             n=$job_label
-             if [ $follow = 1 ]; then exec tmux attach -r -t "watchbill:$n"
-             else tmux capture-pane -p -t "watchbill:$n" | grep -v '^[[:space:]]*$' | tail -n 30; fi ;;
+             n=$job_label; job_host=""; [ "$sock" = "$S" ] && where "$j"
+             if [ $follow = 1 ] && [ -n "$job_host" ]; then exec ssh -t "$job_host" tmux attach -r -t "watchbill:$n"
+             elif [ $follow = 1 ]; then exec tmux attach -r -t "watchbill:$n"
+             else on_host "$job_host" tmux capture-pane -p -t "watchbill:$n" | grep -v '^[[:space:]]*$' | tail -n 30; fi ;;
          *) echo "wbq out: b<id>, s<id> or p<id>" >&2; exit 2 ;;
        esac ;;
   attach) shift; ro=""; [ "${1:-}" = -r ] && { ro=-r; shift; }
-          exec tmux attach $ro -t "watchbill:${1:?wbq attach [-r] <name>}" ;;
+          n=${1:?wbq attach [-r] <name>}
+          # a session placed on a backend over ssh (#126) is attached there
+          i=$(jobs "$S" 2>/dev/null | awk -v n="[$n]" '$2 == "running" && index($0, n) { print $1; exit }')
+          [ -n "$i" ] && where "s$i" && [ -n "$job_host" ] && exec ssh -t "$job_host" tmux attach $ro -t "watchbill:$n"
+          exec tmux attach $ro -t "watchbill:$n" ;;
   stop) shift; stop "$@" ;;
+  backend) shift
+           case ${1:-list} in list|add|set|drain|check|remove) bk "$@" ;;
+             *) echo "wbq backend [add <name> <user@host>|set <name> <key=value>...|drain <name>|check <name>|remove <name>]" >&2; exit 2 ;;
+           esac ;;
   clear) q "$B" -C; q "$S" -C; q "$P" -C; prune_logs ;;
   move) shift; usage='wbq move <name> [before|after <name>]'
         case $# in 1) move "$1" "" before ;;

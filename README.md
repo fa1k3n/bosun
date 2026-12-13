@@ -439,7 +439,8 @@ There is no login: whoever the firewall lets in sees the issues' titles, the tok
 The page changes no job but by its Stop and its drag of a waiting job. Its settings of the resources change `~/.config/wbq/resources` and nothing
 else, and only with the token `WBQ_WEB_TOKEN` of `~/.config/wbq/web.env` (asked once, kept in the browser, compared in
 constant time); without a token set, the settings are shown and cannot be changed. A Stop needs the same token, and
-without one set there is no Stop button; so does a move, and without one set no row has a grip. The page speaks plain HTTP: on the LAN, the token
+without one set there is no Stop button; so does a move, and without one set no row has a grip; so does a change of the
+backends, which are shown read-only without one. The page speaks plain HTTP: on the LAN, the token
 crosses it in the clear.
 
 On the left, small charts with their current values: the **resources** (memory and cores held by the needs the jobs
@@ -660,8 +661,30 @@ and the thresholds of the warnings. A session's median is its label's, as the ET
 build's is that of the builds of its kind that ended well (its label's last part, numbers as `#`); a planner round's,
 that of the rounds that ended. A box with no median does not fill.
 
+**Backends** (#126). The settings have a list of sections on the left: General (all of the above) and Backends
+(`#settings/backends`); on a phone the list is a row above, and Backends puts its cards over the settings. Backends has
+a card for each backend, in the file's order: its name, "Bosun runs here" on this machine's, "when reachable" where it
+is available only then, how it is reached and its `wb`, its state with a dot (online with its load over its cores;
+asleep with the time of its check, the card ghosted; drained; wb differs; unchecked), its sessions and builds in use
+over their slots as small boxes (builds "off" where it runs none, with a build's memory where it runs them), and what it
+has. A click on a card chooses it, outlined, and its settings show beside the cards: its name (a backend is not
+renamed), reached by (this machine, or SSH to `user@host`), runs (a toggle for sessions and one for builds: off is 0
+slots), its session slots and build slots as sliders with the count, available (always, or when reachable), has (what
+its check found, and the owner's words, with + add and a × on each), its checkouts' folder, and its `wb` against the pin.
+Check now, Drain (Undrain where it is drained) and Remove (asked first; refused by `wbq` while a job runs there, and the
+refusal is shown) are under them; "+ Add a backend" asks a name and `user@host`. Each change runs `wbq backend` on the
+server (`POST /api/backend/<act>`, with the token, as the settings), and the page shows what holds on its next update.
+With more than one backend, the header counts the slots over them all (`3 backends · sessions 2/5 · builds 1/3`, then
+the plans queue's), and the left panel's resources give the sessions and builds their line each, then a row for each
+backend with its name, its state's dot and its session and build boxes; a click on a backend's name opens its settings.
+With one, the header and the panel are as before. A running job on a backend over SSH says so in its row (`on laptop`),
+and its pane names the backend beside its window, with the line that reaches it from a terminal, `ssh -t <host> tmux
+attach -t watchbill:<label>`. Its window's lines are read there (`ssh -o BatchMode=yes -o ConnectTimeout=5 <host> tmux
+capture-pane …`) only while its pane is open, kept 10 seconds; a backend that does not answer gives no lines, and its
+row no "no window". A question in it, as the watcher found it there, is answered with the same line.
+
 It reads what `wbq` reads, and changes no job: task-spooler is asked only with `-l`, `-i` and `-S`, and tmux only for
-a window's lines (`capture-pane`). The ETA follows the
+a window's lines (`capture-pane`, over ssh for a session on a backend over SSH). The ETA follows the
 same rule, from `web/eta.py`; the resources', from `web/resources.py`. It writes its samples of load, memory, swap (with `pswpin` and `pswpout`), slots and
 Claude's usage, every 30 seconds, to `/var/tmp/wbq/web/samples.jsonl`, keeping 7 days, and the settings' file.
 

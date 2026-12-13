@@ -250,6 +250,49 @@ def capture(label):
     return r.stdout.split('\n') if r.returncode == 0 else None
 
 
+# A session on a backend over ssh (#126): its pane is read there, and kept a few seconds, as the page asks again at
+# each update while the pane is open; an answer of none (the backend asleep or away) is kept as long.
+REMOTE_PANE_KEEP = 10   # seconds
+_remote_panes = {}
+
+
+def capture_on(host, label):
+    """The lines of a session's window on a backend over ssh, as capture() gives this machine's; None where the backend
+    does not answer or the window is not there."""
+    key, t = (host, label), time.time()
+    got = _remote_panes.get(key)
+    if got and t - got[0] < REMOTE_PANE_KEEP:
+        return got[1]
+    try:
+        r = subprocess.run([*backends.SSH, host, 'tmux', 'capture-pane', '-p', '-e', '-t',
+                            backends.quote(f'watchbill:{label}')], capture_output=True, text=True, errors='replace',
+                           timeout=10, stdin=subprocess.DEVNULL)
+        lines = r.stdout.split('\n') if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        lines = None
+    if len(_remote_panes) > 200:
+        _remote_panes.clear()
+    _remote_panes[key] = (t, lines)
+    return lines
+
+
+def remote_of(queue, ident):
+    """The backend over ssh a session or build was placed on: (name, user@host), or None where it runs here."""
+    if queue not in ('sessions', 'builds'):
+        return None
+    entries, there = backends.load()
+    if not there:
+        return None
+    name = backends.placed(BACKENDS_ROOT).get(f"{'s' if queue == 'sessions' else 'b'}{ident}")
+    raw = dict(entries).get(name)
+    return None if raw is None or backends.is_local(raw) else (name, raw['host'])
+
+
+def attach_line(host, label):
+    """The command that reaches a session's window from a terminal: ssh to where it runs, and tmux attach there."""
+    return f'ssh -t {host} tmux attach -t watchbill:{label}'
+
+
 def ssh_host():
     """This host's short name, as the page shows it: where a session's window is reached over ssh."""
     return os.uname().nodename.split('.')[0]
@@ -1394,8 +1437,11 @@ def collect():
     # The backends (#126), and the backend each running job is on: this machine's slots, where the file does not set
     # them, are what fits now.
     backends_, on = backends.page(running, conf, fits_now, BACKENDS_ROOT, this=ssh_host())
+    remote = {b['name'] for b in backends_ if not b['local']}
     for r in running:
         r['backend'] = on.get((r['queue'], r['id']))
+        if r['backend'] in remote and r['queue'] == 'sessions':
+            r['window'] = None   # its window is in the backend's tmux, not this machine's: not asked here
     wdone, wopen = waits(log)
     wdays = [day_of(now - 86400 * i) for i in range(29, -1, -1)]
     whours = {d: 0.0 for d in wdays}
@@ -1470,7 +1516,13 @@ def detail(queue, ident):
                 job['session'] = {'key': k, 'label': head}
         if queue != 'builds':
             job['window'] = j['label']
-            job['window_open'] = j['label'] in windows()
+            remote = remote_of(queue, ident) if j['state'] == 'running' else None
+            if remote:   # its window is on a backend over ssh (#126): reached there
+                job['backend'] = remote[0]
+                job['attach'] = attach_line(remote[1], j['label'])
+                job['window_open'] = capture_on(remote[1], j['label']) is not None
+            else:
+                job['window_open'] = j['label'] in windows()
             if j['state'] == 'running':
                 w = waits_now(time.time()).get(f"watchbill:{j['label']}")
                 if w:
@@ -1557,12 +1609,13 @@ def job_log(queue, ident, start=0):
     d = {'queue': queue, 'id': ident, 'state': j['state'], 'exit': j.get('exit'), 'source': None, 'kind': None,
          'first': 0, 'total': 0, 'lines': [], 'failure': [], 'sections': []}
     if queue != 'builds':
-        got = capture(j['label']) if j['state'] == 'running' else None
+        remote = remote_of(queue, ident) if j['state'] == 'running' else None   # on a backend over ssh (#126)
+        got = None if j['state'] != 'running' else capture_on(remote[1], j['label']) if remote else capture(j['label'])
         ask = question.find(got) if got is not None else None
         if ask is not None:   # a question waits (#124): the dialog as the window shows it, and how to answer it
             got = got[ask['top']:ask['foot'] + 1]
             d.update(source='window', lines=got, total=len(got), question={
-                'text': ask['text'], 'attach': f"ssh -t {ssh_host()} tmux attach -t watchbill:{j['label']}"})
+                'text': ask['text'], 'attach': attach_line(remote[1] if remote else ssh_host(), j['label'])})
         elif got is not None:
             got = [x for x in got if buildlog.plain(x).strip()][-WINDOW_LINES:]
             d.update(source='window', lines=got, total=len(got))

@@ -63,11 +63,18 @@ def iso(t):
     return delegate.iso(t)
 
 
+def mate_trackers(folder, repos):
+    """A trackers file (#132) whose trackers the First Mate watches, these repositories in order."""
+    with open(os.path.join(folder, 'trackers'), 'w') as f:
+        f.write(''.join(f"{r.split('/')[-1]}.tracker={r}\n" for r in repos))
+
+
 class Rule(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.path = os.path.join(self.dir, 'delegate.json')
-        self.env = mock.patch.dict(os.environ, {'BOSUN_DELEGATE_REPOS': ' '.join(REPOS), 'BOSUN_BOT': 'the-bot',
+        mate_trackers(self.dir, REPOS)
+        self.env = mock.patch.dict(os.environ, {'BOSUN_CONFIG': self.dir, 'BOSUN_BOT': 'the-bot',
                                                 'BOSUN_OWNER': 'the-owner'})
         self.env.start()
 

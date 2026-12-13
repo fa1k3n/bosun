@@ -48,8 +48,12 @@ class Setting(unittest.TestCase):
         self.assertEqual(conf(45)['delegate_every_min'], 4)   # a bad value in the file: the default
 
     def test_the_settings_give_the_count_of_repositories_for_the_help(self):
-        with mock.patch.dict(os.environ, {'BOSUN_DELEGATE_REPOS': 'a/b c/d'}):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, 'trackers'), 'w') as f:   # the Mate's repositories are the trackers' (#132)
+            f.write('b.tracker=a/b\nd.tracker=c/d\n')
+        with mock.patch.dict(os.environ, {'BOSUN_CONFIG': d}):
             self.assertEqual(server.settings()['delegate_repos'], 2)
+        shutil.rmtree(d)
         self.assertIn('delegate_every_min', server.settings()['keys'])
 
 

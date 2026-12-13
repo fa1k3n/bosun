@@ -50,6 +50,8 @@ Watchbill's process: the briefs say how a piece is run, and in time `wb start` d
 bosun                        what runs and waits, one line a job; bosun help for the rest
 bosun -f                     the same, kept up to date
 bosun enqueue 681            a session that takes issue 681 from where it stands to ready
+bosun enqueue bosun#12       the same for issue 12 of the tracker bosun (or fa1k3n/bosun#12): a session bosun-12
+bosun tracker                the trackers: where work is queued from, what is queued, its brief (add, set, remove)
 bosun attach issue-681       go into its window (Ctrl-b d to leave)
 bosun out b12                the last lines of build 12's log
 bosun out -f b12             follow a build's log
@@ -291,19 +293,130 @@ and each row of `running` has `backend`, the name of the backend it runs on (a p
 `POST /api/backend/<add|set|drain|check|remove>`, with the token as Stop has it, runs `bosun backend` with a JSON body:
 `{"name": …}`, with `"host": "user@host"` for add and `"set": {key: value, …}` for set. Anything else is refused.
 
+## Trackers
+
+A tracker is where work is queued from (#132): an issue assigned to the bot, a review requested from it. Its work is
+built in one repository or more. With GitHub the two coincide; a Jira or a GitLab board may feed several repositories,
+as `wb`'s adapters read a tracker (`--from github 7`). GitHub is the only kind now; others come later.
+
+**The file** is `~/.config/bosun/trackers` (beside `backends`), `key=value` lines keyed by the tracker's name
+(`[a-z0-9-]+`), in the order they are read:
+
+```
+watchbill.kind=github                  the only kind now
+watchbill.tracker=fa1k3n/watchbill     the repository whose issues are read
+watchbill.label=issue                  its sessions are issue-<n> (the tracker's name where not set)
+watchbill.brief=/home/me/.config/bosun/enqueue.md
+                                       the brief a queued issue's session gets ({n} its number, {repo} its owner/name;
+                                       <config>/briefs/<name>.md where not set; a file not from / is in the config folder)
+bosun.tracker=fa1k3n/bosun
+bosun.builds_in=fa1k3n/bosun           the repositories its work is built in, between commas (the tracker's own)
+bosun.bot=fa1k3n-bot                   the account issues are assigned to and reviews requested from (BOSUN_BOT)
+bosun.account=fa1k3n-bot               the GitHub account connected for it on the page (its bot where not set)
+bosun.issues=on                        queue the issues assigned to the bot (on)
+bosun.reviews=on                       queue the reviews requested from the bot on the pull requests of builds_in (on)
+bosun.mate=on                          the First Mate watches the pull requests of builds_in (on)
+bosun.needs=podman                     where its sessions may run, words of the backends' has (#126)
+```
+
+A tracker's sessions are named `<label>-<n>`. The label `issue` keeps the rules `issue-<n>` had: its report is
+`wb-<n>-report.md`, its branch `issue-<n>-…`, and its pull request finishes its session; another label's report is
+`<label>-<n>-report.md`, and its session ends on its report. A label is a tracker's alone, and `plan`, `wb`, `home` and
+`delegate` are taken. `bosun enqueue <n>` is the tracker labelled `issue`'s, so nothing typed before changes; the issues
+`bosun`'s ETA reads, the pull requests the watcher keeps, and the issues of planner rounds are that tracker's too.
+
+With no file there is one tracker, as Bosun was before: `watchbill`, its tracker `fa1k3n/watchbill`, labelled `issue`,
+its brief `~/.config/bosun/enqueue.md`. `install.sh` writes the file once, from the settings Bosun had before (see
+Install). The file is read strictly: a tracker with a line that is no known key or no good value is left out whole,
+rather than watched with a switch it did not mean, and so is one with no tracker, or whose label or tracker is an
+earlier one's; `bosun tracker` lists what is left out and why, and the watcher says it once in its log.
+`web/trackers.py` is the one reader of the file; `bosun`, the watcher, the First Mate and the page ask it.
+
+```
+bosun tracker                          one a line: name, kind, tracker, builds in, what is queued, mate, brief
+bosun tracker add <owner/name> [<name>]
+                                       a GitHub tracker, its name the repository's, lowercased; refused where the name,
+                                       the label or the repository is another tracker's (exit 1). The first write of
+                                       the file keeps the tracker there by default first. It says where its brief is to
+                                       be written: until it is, nothing is queued from it
+bosun tracker set <name> key=value…    kind, tracker, builds_in, bot, account, issues, reviews, mate, brief, needs,
+                                       label; an unknown key, value or tracker is refused (exit 2); a label is not
+                                       changed while a session of it is queued or running (exit 1)
+bosun tracker remove <name>            refused while a session of it is queued or running (exit 1)
+```
+
+**For the page.** Each job the state gives the page (`/api/state`: `running`, `queued`, `held` and `history`), and a
+job's detail, has `tracker`, the `owner/name` of the tracker it is of (from its label: `issue-<n>`, `plan-<n>` and their
+builds the tracker labelled `issue`'s), or null; a job's detail links its issue in its own tracker (`issue_url`), and
+the state's `repo` is the tracker labelled `issue`'s.
+
+**Settings → Trackers** (`#settings/trackers`), beside Backends and in the same form: a card for each tracker, in
+the file's order, with its name, its kind (GitHub's mark), its repository and where its work is built, the account
+connected for it (or "not connected"), what it queues and whether the First Mate watches it; what is left out of the
+file is listed under them, with why. A click on a card chooses it, and its settings show beside the cards: its kind and
+repository (set with `bosun tracker set`), the issues and the reviews it queues and the First Mate as switches, its bot,
+its account with its scopes (as `gh auth status` gives them) and Disconnect, the repositories its work is built in, its
+needs and its label; Remove is asked first. Each change runs `bosun tracker` on the server (`POST
+/api/tracker/<add|set|remove>`, with the token), checked there first; the page sets only these keys, and never a
+tracker's brief file or its repository. `GET /api/trackers` gives the trackers and what is left out.
+
+**Its brief** shows under its settings, in an editor (`GET /api/tracker/brief?name=<name>`): `{n}` is the issue's
+number and `{repo}` the tracker's repository. A brief not there yet shows so, with an empty editor, and saving creates
+it. Saving needs the token (`POST /api/tracker/brief`). It writes only the file the tracker's `brief` names, and only
+inside the config folder (a link that leads out of it is refused; a brief elsewhere is neither read nor written from the
+page). The new text is written beside the file and moved over it, and the text before is kept beside it, dated
+(`enqueue.md.20261213201500`), as `install.sh` keeps `enqueue.md`'s.
+
+**Connect with GitHub** is the Add of a tracker, a button with GitHub's mark (later kinds, GitLab and Jira, are a line
+"more later", with no button). It is GitHub's device flow, as `gh auth login --web` does it, so no callback is needed and
+it works over Meshnet and from the phone. The server starts `gh auth login --hostname github.com --git-protocol <the
+host's, as gh has it> --web --skip-ssh-key` in the background, with no browser to open (`GH_BROWSER` and `BROWSER` do
+nothing) and no terminal, and takes only the one-time code and the link from what gh prints; the rest is dropped,
+never logged or shown. The page shows the code (copy it) and the link, https://github.com/login/device: sign in there
+as the bot's account (or the account the tracker is for), enter the code and approve. The page asks how it stands every
+2 seconds until gh ends: done, failed (with a short reason) or timed out (the code lasts 15 minutes); Cancel ends gh.
+One flow runs at a time; a second Connect is refused. `gh auth login` makes the new account gh's active one, which the
+live sessions use: the server reads the active account before, and after a login switches back to it (`gh auth
+switch`). Then the page lists the repositories the account sees, to pick the tracker's and those its work is built
+in; Add the tracker runs `bosun tracker add <owner/name>` and sets its `builds_in` and its `account`. A tracker whose
+account is not connected has its own Connect with GitHub, which sets its account. Disconnect, asked first, runs `gh
+auth logout --hostname github.com --user <account>`; the tracker stays, not connected. Where that was gh's active
+account and others remain, gh makes another active, and the page says which. Each of these needs the token
+(`/api/github/connect`, `cancel`, `repos`, `disconnect`); the accounts and their scopes are read without it
+(`/api/github/accounts`, kept a minute).
+
+**What Bosun never does with a token.** The token stays in gh's own store on the server, where `gh auth login` writes
+it. Bosun runs gh and never holds, shows, logs or sends a token: every call of gh goes through one function
+(`web/github.py`'s `run`), which refuses `--show-token` and a bare `gh auth token`. The repositories an account sees
+are listed by `sh -c 'GH_TOKEN=$(gh auth token --hostname github.com --user "$1") exec gh api --paginate
+"user/repos?per_page=100" --jq ".[].full_name"'`, as the watcher's `bot()` does: the token lives only in that child
+shell, and only the repositories' names come back. gh is given no token of the server's own environment.
+
+**Where each job came from.** A job's row shows the issue it is of in its own tracker (`fa1k3n/bosun#12`, after its
+name), on the phone too; its pane links it as `fa1k3n/bosun#12`, and so does its row of Waits for you.
+
+**One session an issue.** `bosun session <name>` refuses a name that is queued or running, naming its job
+(`bosun session: bosun-12 is already queued as s47`, exit 1), and the watcher never queues an issue whose session is
+queued or running, by the watcher or by hand: on 2026-12-13, #798 was queued twice, by hand and by its assignment.
+
 ## The watcher
 
-`bosun watch`, run by `bosun-watch.timer` every 2 minutes, reads GitHub and the queue:
+`bosun watch`, run by `bosun-watch.timer` every 2 minutes, reads GitHub and the queue. Of each tracker (see Trackers),
+with its own bot, brief, label and needs; each line of the log about a job queued names its repository
+(`fa1k3n/bosun#12: assigned to fa1k3n-bot; queued bosun-12`). A tracker whose brief is not there queues nothing, and
+the log says so once:
 
-- **An issue assigned to the bot** (`BOSUN_BOT`, fa1k3n-bot) is queued with `bosun enqueue <n>`, once for each
-  assignment; the assignment stays. An issue blocked by an open issue waits, and is queued when the blocker closes.
-- **A review requested from the bot** on an open pull request whose branch is
-  `issue-<n>-…` queues `bosun enqueue <n>`, once, and clears the request.
-- **A ready pull request that no longer merges with `main`** (GitHub says `CONFLICTING`) queues
-  `bosun enqueue <n>` for its issue, once for each head, so the session brings `main` in and has the merge looked at.
-  A draft that no longer merges, whose `issue-<n>` session is running, has one line typed into that session's window,
-  once for each head, to merge `origin/main` in (never rebase), and the log says `PR #<pr>: no longer merges with main;
-  told issue-<n>`. A draft with no running session waits for its next one.
+- **An issue assigned to the bot**, of a tracker with `issues=on`, is queued with `bosun enqueue <name>#<n>` as
+  `<label>-<n>`, once for each assignment; the assignment stays. An issue blocked by an open issue waits, and is queued
+  when the blocker closes.
+- **A review requested from the bot**, of a tracker with `reviews=on`, on an open pull request of a repository its work
+  is built in, whose branch is `issue-<n>-…`, queues `<label>-<n>`, once, and clears the request.
+- **A ready pull request that no longer merges with `main`** (GitHub says `CONFLICTING`), of a repository the work of a
+  tracker with `issues=on` is built in, queues `<label>-<n>` for its issue, once for each head, so the session brings
+  `main` in and has the merge looked at. A draft that no longer merges, whose `<label>-<n>` session is running, has one
+  line typed into that session's window, once for each head, to merge `origin/main` in (never rebase), and the log says
+  `<owner/name> PR #<pr>: no longer merges with main; told <label>-<n>`. A draft with no running session waits for its
+  next one.
 - **A finished session** has its window closed, which frees its slot. A session of any label is finished when its
   report is written after it started: `/var/tmp/<label>-report.md` (`vsc-93` writes `/var/tmp/vsc-93-report.md`), and
   for `issue-<n>` `/var/tmp/wb-<n>-report.md`. A report from before the session started is an earlier run's, and
@@ -317,7 +430,8 @@ and each row of `running` has `backend`, the name of the backend it runs on (a p
   and the watcher builds no path from one. Only the sessions queue's own windows are closed, never `home`.
 - **A queued issue that is closed, or no longer assigned to the bot,** leaves the queue before it starts, and
   the bot comments `[dequeued]` with why. A running one is left running, with one line in the log: unassign the
-  bot before you take an issue over by hand.
+  bot before you take an issue over by hand. For a tracker labelled other than `issue`, only a session the watcher saw
+  assigned, or `bosun enqueue` queued, is looked at: a session a person named `bosun-89` by hand is never taken out.
 - **A planner round that has ended**, its `[end]` on the plan's ref (`refs/watchbill/plans/<plan>`, fetched from
   origin) after the round began, has its window closed, and the bot comments once on the issue
   `[planned] <plan> round <n>: <k> questions open`, or `ready to accept (wb accept <plan>)`, or, for a round that did
@@ -360,9 +474,11 @@ and each row of `running` has `backend`, the name of the backend it runs on (a p
   Keep the file to yourself (`chmod 600`), as `web.env`. The topic is never written to the log or printed. In the
   ntfy app, subscribe to the same topic on the same server. The file is read on each pass: no restart is needed.
 
-On the issue, the bot says where the piece is: **`[enqueued]`** when it is queued (with the host and the session's id;
-its place in the queue is `bosun`'s to show, as it changes), and **`[started]`** when it has a slot (with `bosun attach issue-<n>` to watch it).
-`bosun enqueue <n>` by hand assigns the bot and says `[enqueued]` too, so every issue in the queue carries the bot.
+On the issue, in its own tracker, its tracker's bot says where the piece is: **`[enqueued]`** when it is queued (with
+the host and the session's id; its place in the queue is `bosun`'s to show, as it changes), and **`[started]`** when it
+has a slot (with `bosun attach <label>-<n>` to watch it). `bosun enqueue <n>` (or `<name>#<n>`, `<owner/name>#<n>`) by hand
+assigns the bot and says `[enqueued]` too, so every issue in the queue carries the bot. `bosun stop` of a queued one
+unassigns that bot and says `[dequeued]` there.
 
 Each act is a line in `/var/tmp/bosun/watch/watch.log`.
 
@@ -389,15 +505,17 @@ bosun delegate                 the state, "Mate: on" or "Mate: off": since when,
 
 - **Start** opens the window as `run-session` opens one, outside the queues' slots, with `claude --model opus`, and
   types the brief. The brief is written first, by the skill, and names the issues; start is refused without it, where a
-  window `delegate` is open already, and for issues other than numbers. The numbers are those of `BOSUN_REPO`'s issues.
+  window `delegate` is open already, and for issues other than numbers. The numbers are those of the first repository it
+  reads.
 - **While it is on**, the watcher's pass checks every n minutes: the setting `delegate_every_min` (2 to 30, 4 by
   default; on the Settings page, "Check every", under Agent delegation; #115), or `--every` of the start, which holds
   over it for as long as that delegation is on. The watcher reads the setting at each pass, so a change takes effect
   at its next. The check runs at the watcher's passes, every 2 minutes (bosun-watch.timer): a pass checks where the last
   check is about one interval old (30 seconds early is on time); an interval under 2 minutes is refused, as it could
-  not be kept. One check asks GitHub 2 calls a repository (6 for the 3), 1 for each issue awaited, 1 search, and 1 for each
-  item the bot commented on (more where one has over 100 comments); GitHub allows 5,000 an hour. A check reads, of fa1k3n/watchbill, fa1k3n/bosun and fa1k3n/watchbill-vscode
-  (`BOSUN_DELEGATE_REPOS`): the open pull requests (draft, mergeable, the checks, an approval of the bot), the awaited
+  not be kept. One check asks GitHub 2 calls a repository (6 for the 3), 1 for each issue awaited, 1 search a bot, and 1 for each
+  item the bot commented on (more where one has over 100 comments); GitHub allows 5,000 an hour. A check reads, of the repositories the work of each tracker with `mate=on` is built in, in the
+  trackers' order, each once (see Trackers): the open pull requests (draft, mergeable, the checks, an approval of its
+  tracker's bot), the awaited
   issues (open or closed), the issues opened since the start, and, for each comment of the bot whose first line starts
   `[decide]`, the comments after it by `fa1k3n` alone (`BOSUN_OWNER`); an answer by any other account is not read.
 - **On a change** from the check before, it types one line a change into the Mate's window, `[bosun] <what changed>`, and
@@ -551,9 +669,9 @@ shows it). A finished session leaves by itself where a newer
 session of its label or issue started or waits in the queue (#85), its issue's pull request was merged after it began, or its issue was closed.
 A session whose label names no issue (`bosun-89`, `vsc-101`) leaves where the pull request its report names is merged
 or closed (its first link to a pull request, else its first `<owner>/<repo>#<n>`, else its first `PR #<n>` in
-`BOSUN_REPO`), and 7 days after it ended in any case; History then marks it "left after 7 days" (#99). A label that
+the repository of the tracker labelled `issue`), and 7 days after it ended in any case; History then marks it "left after 7 days" (#99). A label that
 ends with a number its report names as `#<n>` (`look-727`, `fix2-727` and "decision asked on #727") leaves too where
-that pull request of `BOSUN_REPO` was merged or closed after the session began, or that issue is closed, as the watcher's
+that pull request of the tracker labelled `issue` was merged or closed after the session began, or that issue is closed, as the watcher's
 `prs.tsv` and `issues` say (#109). The watcher's pass
 asks GitHub the state of those pull requests, for those rows alone, and keeps it in `report-prs.tsv`. So
 nothing is clicked away, and nothing is kept, as it is worked out each time from the watcher's log, the reports, and
@@ -710,8 +828,8 @@ and the thresholds of the warnings. A session's median is its label's, as the ET
 build's is that of the builds of its kind that ended well (its label's last part, numbers as `#`); a planner round's,
 that of the rounds that ended. A box with no median does not fill.
 
-**Backends** (#126). The settings have a list of sections on the left: General (all of the above) and Backends
-(`#settings/backends`); on a phone the list is a row above, and Backends puts its cards over the settings. Backends has
+**Backends** (#126). The settings have a list of sections on the left: General (all of the above), Backends
+(`#settings/backends`) and Trackers (`#settings/trackers`, see Trackers above); on a phone the list is a row above, and Backends puts its cards over the settings. Backends has
 a card for each backend, in the file's order: its name, "Bosun runs here" on this machine's, "when reachable" where it
 is available only then, how it is reached and its `wb`, its state with a dot (online with its load over its cores;
 asleep with the time of its check, the card ghosted; drained; wb differs; unchecked), its sessions and builds in use
@@ -765,6 +883,15 @@ a line: its config to `~/.config/bosun` (its settings renamed `BOSUN_…`), its 
 service replaced by the bosun ones (enabled or started where the old ones were), and its command, completion and page
 removed. While a job runs or waits in an old queue, or the First Mate is on, it changes nothing and says to run it again
 later. A second run finds nothing old.
+
+Before trackers (#132), the watcher's repository was the setting `BOSUN_REPO` and the First Mate's were
+`BOSUN_DELEGATE_REPOS`. Where there is no `~/.config/bosun/trackers`, `install.sh` writes it once from their values in
+the env files of `~/.config/bosun` (else their defaults, `fa1k3n/watchbill`, and `fa1k3n/watchbill fa1k3n/bosun
+fa1k3n/watchbill-vscode`): a tracker for `BOSUN_REPO`, labelled `issue`, its brief `enqueue.md`, that queues as before
+(the First Mate watches it where it was among its repositories), and one for each other repository of the First Mate's,
+with `issues=off` and `reviews=off`, so nothing new is queued until the owner turns it on (`bosun tracker set bosun
+issues=on`, with its brief written). The two lines then leave the env files, each kept first as it was in a dated
+copy, and it says in a line what it wrote. A second run changes nothing.
 
 ## Tests
 

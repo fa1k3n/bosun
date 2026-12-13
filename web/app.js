@@ -806,7 +806,20 @@ function tr(key, cells, sub, n) {
   return `<tr data-job="${esc(key)}"${sub ? ` data-parent="${esc(sub)}"` : ''} class="anim-in cursor-pointer hover:bg-slate-800/60${sel}${n ? ' max-md:h-11' : ''}${n && sub ? ' phone:hidden' : ''}">${cells.map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`;
 }
 const ID = { builds: 'b', sessions: 's', plans: 'p', outside: 'pid ' };
-const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>`;
+// A job's name and id, and the issue it is of in its own tracker (#132), as fa1k3n/bosun#12: the page says where each
+// job came from.
+const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>${issueRef(j) ? ` <span class="whitespace-nowrap text-[11px] text-slate-500">${esc(issueRef(j))}</span>` : ''}`;
+// The issue a job is of, owner/name#n: its tracker (the server's, from its label) and the number of its label,
+// <label>-<n> or a build of it; '' where it is of none.
+function issueRef(j) {
+  const m = /^[a-z0-9][a-z0-9-]*?-(\d+)(?:\/|$)/.exec((j && j.label) || '');
+  return j && j.tracker && m ? `${j.tracker}#${m[1]}` : '';
+}
+// The text of a link to an issue: owner/name#n where it is an issue's on GitHub, else the text it had.
+function refOfUrl(url, text) {
+  const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(url || '');
+  return m ? `${m[1]}#${m[2]}` : text;
+}
 const pill = (text, cls) => `<span class="rounded px-1.5 py-0.5 text-[11px] ${cls}">${esc(text)}</span>`;
 // A build's end (#78): its exit status as plain grey text, never red or green, nor "failed" or "done"; red only for a
 // fault of the machine (server.py's fault), in its words: "killed (OOM)", "stopped", "timed out", "could not run".
@@ -980,7 +993,7 @@ function waitsRows(list) {
     ' max-md:whitespace-nowrap max-md:py-0', ' hidden md:table-cell'];
   return list.map((w) => `<tr data-key="waits/${esc(w.queue)}/${w.id}" data-open-job="${esc(w.queue)}/${w.id}" class="anim-in cursor-pointer hover:bg-slate-800/60 max-md:h-11">` +
     [name(w), `<span class="text-slate-200" title="${esc('From ' + (WHY[w.why] || w.why))}">${esc(w.text)}</span>`,
-      w.url ? `<a href="${esc(w.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">${esc(w.link)}</a>` : '',
+      w.url ? `<a href="${esc(w.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">${esc(refOfUrl(w.url, w.link))}</a>` : '',
       `<span class="whitespace-nowrap">${esc(at(w.stopped))} · <span data-since="${w.stopped}" class="tabular-nums"></span></span>`]
       .map((c, i) => `<td class="px-2 py-1.5 align-middle${narrow[i]}">${c}</td>`).join('') + '</tr>').join('');
 }
@@ -1337,7 +1350,7 @@ function renderResources() {
 // ---- the settings: shown to all; changed only with the token, asked once and kept in this browser ----
 const TOKEN_KEY = 'bosun-web.token';
 let settingsData = null, settingsNote = '';
-let settingsSection = 'general';   // the section of Settings shown: general, or backends (#126)
+let settingsSection = 'general';   // the section of Settings shown: general, backends (#126) or trackers (#132)
 const storedToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } };
 function forgetToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* nothing kept */ } renderSettings(); }
 async function loadSettings() {
@@ -1423,9 +1436,10 @@ function renderSettings() {
   // its sections in a list on the left, as the mock-up of the backends (#126); on a phone, a row over the section
   const item = (on) => `block rounded px-3 py-1.5 max-md:py-2 ${on ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'}`;
   const nav = `<nav aria-label="Sections of the settings" class="w-44 shrink-0 space-y-0.5 max-md:flex max-md:w-auto max-md:gap-1 max-md:space-y-0">
-    <a href="#settings" data-section="general" class="${item(settingsSection === 'general')}">General</a><a href="#settings/backends" data-section="backends" class="${item(settingsSection === 'backends')}">Backends</a></nav>`;
+    <a href="#settings" data-section="general" class="${item(settingsSection === 'general')}">General</a><a href="#settings/backends" data-section="backends" class="${item(settingsSection === 'backends')}">Backends</a><a href="#settings/trackers" data-section="trackers" class="${item(settingsSection === 'trackers')}">Trackers</a></nav>`;
   const page = (body) => { $('view-settings').innerHTML = `<div class="flex gap-6 max-md:flex-col max-md:gap-3">${nav}<div class="min-w-0 flex-1">${body}</div></div>`; };
   if (settingsSection === 'backends') { page('<div id="settings-backends"></div>'); renderBackends(); return; }
+  if (settingsSection === 'trackers') { page('<div id="settings-trackers"></div>'); renderTrackers(); loadTrackers(); return; }
   const d = settingsData;
   const notices = `<div class="mb-4 max-w-2xl">${noticeSettings(noticeKinds)}</div>` +
     `<div class="mb-4 max-w-2xl rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">Version</div>
@@ -1683,6 +1697,335 @@ document.addEventListener('change', (e) => {
   }
 });
 
+// ---- the trackers (#132): Settings → Trackers, a card per tracker and the chosen one's settings, as Backends. Each
+// change runs `bosun tracker …` on the server with the token (POST /api/tracker/<act>); its brief is read and saved
+// there (/api/tracker/brief). Connect with GitHub is the Add: gh's device flow on the server (web/github.py), the code
+// and its link shown here, then the repositories the account sees, to pick the tracker's and where its work is built.
+// Bosun runs gh, and gh keeps the token in its own store: the page never sees one. ----
+// GitHub's mark (primer/octicons' mark-github-24), unmodified, in its white form: the page has one theme, dark.
+const GITHUB_MARK = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" class="h-4 w-4 shrink-0" aria-hidden="true"><path fill="#ffffff" d="M10.226 17.284c-2.965-.36-5.054-2.493-5.054-5.256 0-1.123.404-2.336 1.078-3.144-.292-.741-.247-2.314.09-2.965.898-.112 2.111.36 2.83 1.01.853-.269 1.752-.404 2.853-.404 1.1 0 1.999.135 2.807.382.696-.629 1.932-1.1 2.83-.988.315.606.36 2.179.067 2.942.72.854 1.101 2 1.101 3.167 0 2.763-2.089 4.852-5.098 5.234.763.494 1.28 1.572 1.28 2.807v2.336c0 .674.561 1.056 1.235.786 4.066-1.55 7.255-5.615 7.255-10.646C23.5 6.188 18.334 1 11.978 1 5.62 1 .5 6.188.5 12.545c0 4.986 3.167 9.12 7.435 10.669.606.225 1.19-.18 1.19-.786V20.63a2.9 2.9 0 0 1-1.078.224c-1.483 0-2.359-.808-2.987-2.313-.247-.607-.517-.966-1.034-1.033-.27-.023-.359-.135-.359-.27 0-.27.45-.471.898-.471.652 0 1.213.404 1.797 1.235.45.651.921.943 1.483.943.561 0 .92-.202 1.437-.719.382-.381.674-.718.944-.943"/></svg>';
+let trackersData = null, trackersNote = '', trackerSel = null, trackerRemoving = null, trackerGen = 0;
+let ghData = null;         // the accounts gh holds, their scopes and the active one (/api/github/accounts)
+let briefOf = null, briefDraft = null, briefNote = '', briefGen = 0;   // the chosen tracker's brief, and its text as edited
+let connecting = null;     // Connect with GitHub: { s (the flow's status), for (a tracker, or null for a new one), repos, tracker, builtIn, filter, name, note }
+let connectTimer = 0, disconnecting = null;
+// The account of a tracker, as gh holds it: connected (null where gh's accounts are not known), gh's active one, its
+// scopes.
+function accountOf(t, gh) {
+  const a = gh && (gh.accounts || []).find((x) => x.login === t.account);
+  return { login: t.account, connected: gh ? !!a : null, active: !!(a && a.active), scopes: a ? a.scopes : [] };
+}
+// What the panel of Connect with GitHub says of the flow's status: its words, whether gh still runs, whether the
+// code shows, whether it is done, and its tone.
+function connectText(s) {
+  const st = (s && s.state) || 'idle';
+  const out = (text, more) => ({ text, busy: false, code: false, done: false, tone: '', ...more });
+  if (st === 'starting') return out('Starting gh…', { busy: true });
+  if (st === 'waiting') return out('Open the link, sign in, enter the code and approve.', { busy: true, code: true });
+  if (st === 'finishing') return out('Approved: reading the account…', { busy: true });
+  if (st === 'done') return out(`Connected ${s.account}. gh's active account, which the live sessions use, is ${s.active || 'none'}.` + (s.error ? ' ' + s.error + '.' : ''), { done: true, tone: s.error ? 'bad' : 'good' });
+  if (st === 'failed' || st === 'timed out') return out(`Not connected: ${s.error || st}.`, { tone: 'bad' });
+  if (st === 'cancelled') return out('Cancelled: gh was ended.');
+  return out('');
+}
+// The repositories its work is built in, one picked or unpicked.
+function builtInAfter(list, repo, on) {
+  if (!on) return list.filter((r) => r !== repo);
+  return list.includes(repo) ? list.slice() : list.concat([repo]);
+}
+// The add of a tracker from the repositories picked: where its work is built (the tracker's own where none is
+// picked), and the account connected.
+function addBody(account, tracker, builtIn) {
+  return { repo: tracker, set: { builds_in: (builtIn.length ? builtIn : [tracker]).join(','), account } };
+}
+async function loadTrackers() {
+  try {
+    const [t, g] = await Promise.all([fetch('/api/trackers').then((r) => r.json()), fetch('/api/github/accounts').then((r) => r.json())]);
+    trackersData = t; ghData = g;
+  } catch (e) { trackersNote = 'The trackers could not be read.'; }
+  renderTrackers();
+  const sel = chosenTracker();
+  if (sel && (!briefOf || briefOf.name !== sel.name)) loadBrief(sel.name);
+}
+async function loadBrief(name) {
+  try { const r = await fetch('/api/tracker/brief?name=' + encodeURIComponent(name)); briefOf = r.ok ? await r.json() : null; } catch (e) { briefOf = null; }
+  briefGen++;
+  renderTrackers();
+}
+const chosenTracker = () => { const ts = (trackersData && trackersData.trackers) || []; return ts.find((t) => t.name === trackerSel) || ts[0]; };
+const trackerToken = () => ($('token') ? $('token').value.trim() : storedToken());
+// A switch of the chosen tracker's settings, as Backends' toggles.
+function trackerToggle(t, k, label, ro) {
+  return `<label data-key="t-${k}-${t[k]}-${trackerGen}" class="mr-5 inline-flex cursor-pointer items-center gap-2"><input type="checkbox" data-tracker-set="${k}" ${t[k] ? 'checked' : ''} ${ro} class="peer sr-only"><span class="relative h-5 w-9 rounded-full bg-slate-700 transition-colors peer-checked:bg-sky-500 peer-disabled:opacity-60 after:absolute after:top-0.5 after:left-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4"></span><span class="text-slate-200">${label}</span></label>`;
+}
+function trackerCard(t, chosen) {
+  const a = accountOf(t, ghData);
+  const acc = a.connected === false ? `<span class="text-rose-300">${esc(a.login)} · not connected</span>`
+    : `<span class="text-slate-300">${esc(a.login)}</span>${a.connected ? ' <span class="text-emerald-400">connected</span>' : ''}`;
+  const queues = ['issues', 'reviews'].filter((k) => t[k]).join(' and ') || 'nothing';
+  return `<div role="button" tabindex="0" data-tracker="${esc(t.name)}" data-key="tracker-${esc(t.name)}" aria-pressed="${chosen}" class="cursor-pointer rounded-lg border bg-slate-900 p-3 ${chosen ? 'border-sky-400 ring-1 ring-sky-400' : 'border-slate-800 hover:border-slate-600'}">
+    <div class="flex flex-wrap items-center justify-between gap-2"><span class="font-semibold text-slate-100">${esc(t.name)}</span><span class="flex items-center gap-1.5 text-[11px] text-slate-300">${GITHUB_MARK}GitHub</span></div>
+    <div class="mt-1 truncate font-mono text-[11px] text-slate-400">${esc(t.tracker)}${t.builds_in.join(',') !== t.tracker ? ' → ' + esc(t.builds_in.join(', ')) : ''}</div>
+    <div class="mt-1 text-[11px] text-slate-500">${acc} · queues ${queues} · the First Mate ${t.mate ? 'watches it' : 'does not watch it'}</div></div>`;
+}
+// The chosen tracker's settings, a row each, a key of web/trackers.py each; read-only where no token is set.
+function trackerSettings(t) {
+  const ro = trackersData.writable ? '' : 'disabled', g = trackerGen, n = esc(t.name);
+  const row = (key, label, control) => `<div data-key="trow-${key}" class="flex items-center gap-4 border-b border-slate-800 py-2.5 max-md:flex-col max-md:items-start max-md:gap-1.5"><span class="w-36 shrink-0 text-slate-400">${label}</span><div class="min-w-0 flex-1">${control}</div></div>`;
+  const field = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none disabled:opacity-60';
+  const text = (k, v, ph, w = 'w-64') => `<input data-tracker-set="${k}" data-key="t-${k}-${esc(v)}-${g}" value="${esc(v)}" placeholder="${esc(ph)}" autocomplete="off" ${ro} class="${w} font-mono ${field}">`;
+  const a = accountOf(t, ghData);
+  const act = (attr, label, cls = 'border-slate-700 text-slate-200 hover:bg-slate-800') => `<button type="button" ${attr} ${ro} class="rounded border px-3 py-1.5 ${cls} disabled:opacity-60">${label}</button>`;
+  const account = disconnecting === a.login
+    ? `<span class="text-slate-300">Disconnect ${esc(a.login)}? gh forgets its token on this machine. The tracker stays, not connected${a.active ? `; ${esc(a.login)} is gh's active account, and gh makes another active where one remains` : ''}.</span>
+      <span class="mt-1 flex gap-2">${act('data-gh-disconnect-go', 'Disconnect', 'border-rose-700 text-rose-300 hover:bg-rose-950')}${act('data-gh-disconnect-no', 'Keep it')}</span>`
+    : `<span class="font-mono text-slate-200">${esc(a.login)}</span> ${a.connected ? `<span class="text-emerald-400">connected</span>${a.active ? ' · gh\'s active account' : ''}
+      <span class="block text-[11px] text-slate-500">scopes: ${esc(a.scopes.join(', ') || 'none')}</span>` : a.connected === false ? '<span class="text-rose-300">not connected</span>' : ''}
+      <span class="mt-1 flex flex-wrap gap-2">${a.connected ? act(`data-gh-disconnect="${esc(a.login)}"`, 'Disconnect') : ''}${a.connected === false && !connecting ? act(`data-connect-for="${n}"`, `${GITHUB_MARK}<span class="ml-1.5">Connect with GitHub</span>`, 'inline-flex items-center border-slate-600 bg-slate-950 text-slate-100 hover:bg-slate-800') : ''}</span>`;
+  const active = ghData ? `<p class="mt-1 text-[11px] text-slate-500">gh's active account, which the live sessions use: <b class="text-slate-300">${esc(ghData.active || 'none')}</b>.</p>` : '';
+  const buttons = trackerRemoving === t.name
+    ? `<span class="text-slate-300">Remove ${n}? Nothing is queued from it after; it is refused while a session of it is queued or running. Its brief stays.</span>
+      ${act('data-tracker-remove-go', 'Remove', 'border-rose-700 text-rose-300 hover:bg-rose-950')}${act('data-tracker-remove-no', 'Keep it')}`
+    : act('data-tracker-remove', 'Remove', 'border-rose-800 text-rose-300 hover:bg-rose-950');
+  return `<h2 data-key="tchosen-${n}" class="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">${n}</h2>
+    ${row('name', 'Name', `<input value="${n}" readonly aria-label="Name" title="A tracker is not renamed: remove it and add it again" class="w-64 ${field} text-slate-400">`)}
+    ${row('kind', 'Kind', `<span class="inline-flex items-center gap-1.5 text-slate-200">${GITHUB_MARK}GitHub</span> <span class="font-mono text-slate-300">${esc(t.tracker)}</span>`)}
+    ${row('queues', 'Queues', trackerToggle(t, 'issues', `Issues assigned to ${esc(t.bot)}`, ro) + trackerToggle(t, 'reviews', `Reviews requested from ${esc(t.bot)}`, ro))}
+    ${row('mate', 'First Mate', trackerToggle(t, 'mate', 'Watches the pull requests of where its work is built', ro))}
+    ${row('bot', 'Bot', text('bot', t.bot, 'the bot\'s account', 'w-48') + '<p class="mt-1 text-[11px] text-slate-500">The account issues are assigned to and reviews requested from.</p>')}
+    ${row('account', 'Account', `<div data-key="account-${esc(a.login)}-${a.connected}-${disconnecting === a.login}">${account}</div>${active}`)}
+    ${row('builds_in', 'Built in', text('builds_in', t.builds_in.join(','), 'owner/name,…') + '<p class="mt-1 text-[11px] text-slate-500">The repositories its work is built in, between commas.</p>')}
+    ${row('needs', 'Needs', text('needs', t.needs, 'podman,…', 'w-48') + '<p class="mt-1 text-[11px] text-slate-500">Where its sessions may run: words of the backends\' Has.</p>')}
+    ${row('label', 'Label', text('label', t.label, t.name, 'w-48') + `<p class="mt-1 text-[11px] text-slate-500">Its sessions are ${esc(t.label)}-&lt;n&gt;.</p>`)}
+    <div data-key="tbuttons-${trackerRemoving === t.name}" class="mt-4 flex flex-wrap items-center gap-2">${buttons}</div>`;
+}
+// The chosen tracker's brief, in an editor: the text a queued issue's session gets.
+function briefEditor(t) {
+  const b = briefOf && briefOf.name === t.name ? briefOf : null, n = esc(t.name);
+  const head = '<h3 class="mb-1 mt-6 text-xs font-semibold uppercase tracking-wider text-slate-500">Brief</h3>';
+  if (!b) return `<div data-key="brief-wait-${n}">${head}<p class="text-[11px] text-slate-500">Reading its brief…</p></div>`;
+  if (!b.here) return `<div data-key="brief-far-${n}">${head}<p class="text-[11px] text-slate-400">Its brief, <code>${esc(b.path)}</code>, is not in the config folder: it is changed there, not here.</p></div>`;
+  const ro = trackersData.writable ? '' : 'readonly';
+  const v = briefDraft && briefDraft.name === t.name ? briefDraft.text : b.text;
+  return `<div data-key="brief-${n}">${head}
+    <p class="mb-2 text-[11px] text-slate-500">The text a queued issue's session gets: <code>{n}</code> is the issue's number and <code>{repo}</code> the tracker's repository, ${esc(t.tracker)}. In <code>${esc(b.path)}</code>${b.there ? '' : ': not there yet, and nothing is queued from this tracker until it is. Saving creates it'}.</p>
+    <textarea data-brief data-key="brief-text-${n}-${briefGen}" rows="12" spellcheck="false" aria-label="The brief of ${n}" ${ro} class="w-full rounded border border-slate-700 bg-slate-950 p-2 font-mono text-xs text-slate-200 focus:border-slate-500 focus:outline-none">${esc(v)}</textarea>
+    <div class="mt-2 flex flex-wrap items-center gap-3">${ro ? '' : '<button type="button" data-brief-save class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Save the brief</button>'}<span class="text-[11px] text-slate-400">${esc(briefNote)}</span></div>
+    <p class="mt-1 text-[11px] text-slate-500">The text before is kept beside it, dated.</p></div>`;
+}
+// Connect with GitHub: the code and its link while gh waits; then the repositories the account sees, to pick.
+function connectPanel(c) {
+  const s = c.s, x = connectText(s), field = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none';
+  const tone = x.tone === 'bad' ? 'text-rose-300' : x.tone === 'good' ? 'text-emerald-300' : 'text-slate-300';
+  const who = c.for ? (chosenTracker() || {}).account : (trackersData && trackersData.bot) || 'the bot';
+  let body = `<p class="${tone}">${esc(x.text)}</p>`;
+  if (x.code) {
+    body += `<div class="mt-2 flex flex-wrap items-center gap-3"><code class="select-all font-mono text-2xl tracking-[0.3em] text-slate-100">${esc(s.code)}</code><button type="button" data-connect-copy class="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-800">Copy</button></div>
+      <p class="mt-2"><a href="${esc(s.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">${esc(s.url)}</a></p>
+      <p class="mt-2 text-[11px] text-slate-400">Sign in there as <b class="text-slate-200">${esc(who)}</b> (or the account the tracker is for), enter the code and approve. The code lasts 15 minutes. gh's active account stays as it is.</p>`;
+  }
+  if (x.done && !c.for) {
+    if (!c.repos) body += `<p class="mt-2 text-[11px] text-slate-500">${esc(c.note || 'Reading the repositories it sees…')}</p>`;
+    else {
+      const q = (c.filter || '').toLowerCase(), shown = c.repos.filter((r) => r.toLowerCase().includes(q));
+      body += `<p class="mt-3 text-[11px] text-slate-400">The repositories ${esc(s.account)} sees: pick the tracker (where issues are read) and where its work is built (the tracker's own where none is picked).</p>
+        <input data-repo-filter value="${esc(c.filter || '')}" placeholder="filter" autocomplete="off" class="mt-2 w-56 ${field}">
+        <div data-key="repos-${esc(s.account)}" class="mt-2 max-h-64 overflow-y-auto rounded border border-slate-800">${shown.map((r) => `<div data-key="repo-${esc(r)}" class="flex items-center gap-3 border-b border-slate-800 px-2 py-1 last:border-b-0">
+          <label class="inline-flex items-center gap-1.5"><input type="radio" name="connect-tracker" data-repo-pick="${esc(r)}" ${c.tracker === r ? 'checked' : ''} class="accent-sky-500"><span class="text-[11px] text-slate-500">tracker</span></label>
+          <label class="inline-flex items-center gap-1.5"><input type="checkbox" data-repo-built="${esc(r)}" ${c.builtIn.includes(r) ? 'checked' : ''} class="accent-sky-500"><span class="text-[11px] text-slate-500">built in</span></label>
+          <span class="min-w-0 truncate font-mono text-slate-200">${esc(r)}</span></div>`).join('') || '<p class="px-2 py-1 text-[11px] text-slate-500">None.</p>'}</div>
+        <div class="mt-2 flex flex-wrap items-center gap-2"><input data-connect-name value="${esc(c.name || '')}" placeholder="name (the repository's)" autocomplete="off" class="w-48 ${field}">
+          <button type="button" data-connect-add ${c.tracker ? '' : 'disabled'} class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600 disabled:opacity-50">Add the tracker</button></div>`;
+    }
+  }
+  if (c.note && (c.repos || c.for)) body += `<p class="mt-2 text-[11px] text-slate-300">${esc(c.note)}</p>`;
+  const end = x.busy ? '<button type="button" data-connect-cancel class="rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800">Cancel</button>'
+    : '<button type="button" data-connect-close class="rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800">Close</button>';
+  return `<div data-key="connecting" class="space-y-1 rounded-lg border border-slate-700 bg-slate-900 p-3">
+    <div class="flex items-center gap-2 font-semibold text-slate-100">${GITHUB_MARK}Connect with GitHub${c.for ? ` <span class="font-normal text-slate-400">for ${esc(c.for)}</span>` : ''}</div>${body}<div class="mt-2">${end}</div></div>`;
+}
+function renderTrackers() {
+  const el = $('settings-trackers');
+  if (!el) return;
+  const d = trackersData;
+  if (!d) { morph(el, `<p data-key="loading" class="text-slate-500">${esc(trackersNote || 'Loading…')}</p>`); return; }
+  const ts = d.trackers || [], sel = chosenTracker();
+  const field = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none';
+  const token = !d.writable ? `<p data-key="read-only" class="mb-3 rounded border border-slate-800 bg-slate-900 px-3 py-2 text-[11px] text-slate-400">Read-only: there is no <code>BOSUN_WEB_TOKEN</code> in <code>~/.config/bosun/web.env</code>. Set one there to change the trackers from this page.</p>`
+    : storedToken() ? '' : `<label data-key="token" class="mb-3 flex flex-wrap items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-64 ${field}"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
+  const add = !d.writable ? '' : connecting && !connecting.for ? connectPanel(connecting)
+    : `<button type="button" data-key="connect" data-connect ${connecting ? 'disabled' : ''} class="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-600 bg-slate-950 py-2.5 font-semibold text-slate-100 hover:border-slate-400 disabled:opacity-50">${GITHUB_MARK}Connect with GitHub</button>`;
+  const left = (d.left_out || []).length ? `<div data-key="left-out" class="rounded-lg border border-amber-900/60 p-3 text-[11px] text-amber-300"><div class="mb-1 font-semibold">Left out of ${esc(d.path)}</div>${d.left_out.map((x) => `<div>${esc(x)}</div>`).join('')}</div>` : '';
+  morph(el, `<div data-key="trackers-grid" class="grid grid-cols-[minmax(0,28rem)_minmax(0,1fr)] gap-6 max-md:grid-cols-1">
+    <section data-key="cards" class="space-y-3 md:border-r md:border-slate-800 md:pr-6">
+      <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Trackers</h2>
+      <p class="text-[11px] text-slate-400">Where work is queued from: an issue assigned to the bot, a review requested from it. Its work is built in one repository or more. In <code>${esc(d.path)}</code>.</p>
+      ${ts.map((t) => trackerCard(t, t === sel)).join('') || '<p data-key="none" class="text-[11px] text-slate-500">No tracker: nothing is queued.</p>'}${left}${add}
+      <p data-key="later" class="text-[11px] text-slate-600">GitLab, Jira: more later.</p></section>
+    <section data-key="chosen">${token}${connecting && connecting.for ? connectPanel(connecting) : ''}${sel ? trackerSettings(sel) + briefEditor(sel) : ''}
+      <p id="tracker-note" data-key="note" class="mt-3 text-[11px] text-slate-300">${esc(trackersNote)}</p></section></div>`);
+}
+// Run bosun tracker <act> on the server with the token; done() where it was done. A refusal is said under the
+// settings, and the controls go back to what the file holds.
+async function trackerAct(act, body, done) {
+  const t = trackerToken();
+  if (!t) { trackersNote = 'The token is needed to change the trackers.'; trackerGen++; renderTrackers(); return; }
+  trackersNote = 'Saving…';
+  renderTrackers();
+  try {
+    const r = await fetch('/api/tracker/' + act, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify(body) });
+    const a = await r.json();
+    if (r.ok) {
+      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
+      trackersNote = a.message || 'Done.';
+      if (done) done();
+    } else {
+      trackersNote = 'Not done: ' + (a.error || r.status);
+      if (r.status === 401) forgetToken();
+    }
+  } catch (e) { trackersNote = 'Not done: the server did not answer.'; }
+  trackerGen++;
+  await loadTrackers();
+}
+// A call of Connect with GitHub's, with the token: { ok, status, a }, or null where there is no token or no answer.
+async function ghAsk(method, path, body) {
+  const t = trackerToken();
+  if (!t) { trackersNote = 'The token is needed to connect.'; renderTrackers(); return null; }
+  try {
+    const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: method === 'POST' ? JSON.stringify(body || {}) : undefined });
+    const a = await r.json();
+    if (r.ok) { try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ } }
+    if (r.status === 401) forgetToken();
+    return { ok: r.ok, status: r.status, a };
+  } catch (e) { return null; }
+}
+async function startConnect(forName) {
+  if (!trackerToken()) { trackersNote = 'The token is needed to connect.'; renderTrackers(); return; }
+  connecting = { s: { state: 'starting' }, for: forName || null, repos: null, tracker: '', builtIn: [], filter: '', name: '', note: '' };
+  trackersNote = '';
+  renderTrackers();
+  const x = await ghAsk('POST', '/api/github/connect', {});
+  connecting.s = x && x.ok ? x.a : { state: 'failed', error: (x && x.a.error) || 'the server did not answer' };
+  renderTrackers();
+  pollConnect();
+}
+function pollConnect() {
+  clearTimeout(connectTimer);
+  if (!connecting) return;
+  if (!connectText(connecting.s).busy) { afterConnect(); return; }
+  connectTimer = setTimeout(async () => {
+    if (!connecting) return;
+    const x = await ghAsk('GET', '/api/github/connect');
+    if (x && x.ok && connecting) connecting.s = x.a;
+    renderTrackers();
+    pollConnect();
+  }, 2000);
+}
+async function afterConnect() {
+  const c = connecting;
+  if (!c || c.s.state !== 'done') return;
+  try { ghData = await (await fetch('/api/github/accounts')).json(); } catch (e) { /* as it was */ }
+  if (c.for) {
+    const t = ((trackersData && trackersData.trackers) || []).find((x) => x.name === c.for);
+    if (t && t.account !== c.s.account) await trackerAct('set', { name: c.for, set: { account: c.s.account } });
+    c.note = `${c.for}'s account is ${c.s.account}.`;
+    renderTrackers();
+    return;
+  }
+  const x = await ghAsk('POST', '/api/github/repos', { account: c.s.account });
+  if (x && x.ok) c.repos = x.a.repos; else c.note = 'The repositories could not be read: ' + ((x && x.a.error) || 'the server did not answer');
+  renderTrackers();
+}
+document.addEventListener('click', async (e) => {
+  if (!e.target.closest('#settings-trackers')) return;
+  const card = e.target.closest('[data-tracker]');
+  if (card) { trackerSel = card.dataset.tracker; trackerRemoving = null; disconnecting = null; trackersNote = ''; briefNote = ''; briefDraft = null; renderTrackers(); loadBrief(trackerSel); return; }
+  if (e.target.closest('[data-connect]')) { startConnect(null); return; }
+  const cf = e.target.closest('[data-connect-for]');
+  if (cf) { startConnect(cf.dataset.connectFor); return; }
+  if (e.target.closest('[data-connect-cancel]')) { await ghAsk('POST', '/api/github/cancel', {}); return; }
+  if (e.target.closest('[data-connect-close]')) { connecting = null; clearTimeout(connectTimer); renderTrackers(); return; }
+  if (e.target.closest('[data-connect-copy]') && connecting && connecting.s.code) {
+    try { await navigator.clipboard.writeText(connecting.s.code); } catch (err) { /* the code is selectable */ }
+    return;
+  }
+  if (e.target.closest('[data-connect-add]') && connecting && connecting.tracker) {
+    const c = connecting, body = addBody(c.s.account, c.tracker, c.builtIn);
+    if (c.name) body.name = c.name;
+    trackerAct('add', body, () => { trackerSel = c.name || c.tracker.split('/')[1].toLowerCase().replace(/[^a-z0-9-]/g, '-'); briefOf = null; connecting = null; });
+    return;
+  }
+  const t = chosenTracker();
+  if (!t) return;
+  if (e.target.closest('[data-tracker-remove]')) { trackerRemoving = t.name; renderTrackers(); return; }
+  if (e.target.closest('[data-tracker-remove-no]')) { trackerRemoving = null; renderTrackers(); return; }
+  if (e.target.closest('[data-tracker-remove-go]')) { trackerRemoving = null; trackerAct('remove', { name: t.name }, () => { trackerSel = null; briefOf = null; }); return; }
+  const dc = e.target.closest('[data-gh-disconnect]');
+  if (dc) { disconnecting = dc.dataset.ghDisconnect; renderTrackers(); return; }
+  if (e.target.closest('[data-gh-disconnect-no]')) { disconnecting = null; renderTrackers(); return; }
+  if (e.target.closest('[data-gh-disconnect-go]')) {
+    const login = disconnecting;
+    disconnecting = null;
+    trackersNote = `Disconnecting ${login}…`;
+    renderTrackers();
+    const x = await ghAsk('POST', '/api/github/disconnect', { account: login });
+    if (x && x.ok) { ghData = { accounts: x.a.accounts, active: x.a.active }; trackersNote = `${login} is disconnected. gh's active account is ${x.a.active || 'none'}.`; }
+    else trackersNote = 'Not disconnected: ' + ((x && x.a.error) || 'the server did not answer');
+    renderTrackers();
+    return;
+  }
+  if (e.target.closest('[data-brief-save]')) saveBrief(t);
+});
+async function saveBrief(t) {
+  const el = document.querySelector('#settings-trackers [data-brief]'), tok = trackerToken();
+  if (!el) return;
+  if (!tok) { briefNote = 'The token is needed to save the brief.'; renderTrackers(); return; }
+  briefNote = 'Saving…';
+  renderTrackers();
+  try {
+    const r = await fetch('/api/tracker/brief', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ name: t.name, text: el.value }) });
+    const a = await r.json();
+    if (r.ok) {
+      try { localStorage.setItem(TOKEN_KEY, tok); } catch (e) { /* asked again next time */ }
+      briefNote = a.message || 'Saved.';
+      briefDraft = null;
+      await loadBrief(t.name);
+      loadTrackers();
+      return;
+    }
+    briefNote = 'Not saved: ' + (a.error || r.status);
+    if (r.status === 401) forgetToken();
+  } catch (e) { briefNote = 'Not saved: the server did not answer.'; }
+  renderTrackers();
+}
+document.addEventListener('keydown', (e) => {
+  const card = (e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('#settings-trackers [data-tracker]');
+  if (card) { e.preventDefault(); card.click(); }
+});
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (!el.closest || !el.closest('#settings-trackers')) return;
+  if (el.matches('[data-brief]')) { const t = chosenTracker(); if (t) briefDraft = { name: t.name, text: el.value }; }
+  else if (el.matches('[data-repo-filter]') && connecting) { connecting.filter = el.value; renderTrackers(); }
+  else if (el.matches('[data-connect-name]') && connecting) connecting.name = el.value.trim();
+});
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (!el.closest || !el.closest('#settings-trackers')) return;
+  if (el.matches('[data-repo-pick]') && connecting) {
+    connecting.tracker = el.dataset.repoPick;
+    if (!connecting.builtIn.length) connecting.builtIn = [connecting.tracker];
+    renderTrackers();
+    return;
+  }
+  if (el.matches('[data-repo-built]') && connecting) { connecting.builtIn = builtInAfter(connecting.builtIn, el.dataset.repoBuilt, el.checked); renderTrackers(); return; }
+  const t = chosenTracker();
+  if (!t || !el.matches('[data-tracker-set]')) return;
+  const k = el.dataset.trackerSet, v = el.type === 'checkbox' ? (el.checked ? 'on' : 'off') : el.value.trim();
+  if (v === '' && k !== 'needs') { trackerGen++; renderTrackers(); return; }
+  trackerAct('set', { name: t.name, set: { [k]: v } });
+});
+
 // ---- Agent delegation (#113): its state in the header; its pane with Check now, Stop and Start. The watcher does the
 // checking (web/delegate.py); the buttons run the fixed `bosun delegate …` on the server, with the token, as Stop does. ----
 // The header shows it as a small agent symbol beside the live dot, as the dot shows the stream (the owner, on #114):
@@ -1818,7 +2161,7 @@ function renderDetail(d) {
   html += dl([
     ['State', esc(d.state) + (d.source === 'log' ? ' <span class="text-xs text-slate-500">(from the watcher\'s log: the queue no longer keeps this job)</span>' : '')],
     ['Waits on', waitNote(d.wait, true)],
-    ['Issue', d.issue ? `<a href="${esc(d.issue_url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${d.issue}</a>` : ''],
+    ['Issue', d.issue_url ? `<a href="${esc(d.issue_url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">${esc(refOfUrl(d.issue_url, '#' + d.issue))}</a>` : ''],
     ['Pull request', d.pr ? `${prLink(d.pr)} <span class="text-xs text-slate-500">${esc(d.pr.branch)}</span>` : ''],
     ['Session', d.session ? `<a href="#job/${esc(d.session.key)}" class="text-sky-400 hover:underline">${esc(d.session.label)}</a> <span class="text-xs text-slate-500">${esc((ID[d.session.key.split('/')[0]] || '') + d.session.key.split('/')[1])}</span>` : ''],
     ['Window', d.window ? `<code class="text-xs">${esc(d.window)}</code>${d.backend ? ` on ${esc(d.backend)}` : ''} ${d.window_open ? pill('open', 'bg-emerald-950 text-emerald-300') : pill('closed', 'bg-slate-800 text-slate-400')}` : ''],
@@ -2219,7 +2562,7 @@ function fromHash() {
   const parts = location.hash.replace(/^#/, '').split(';');
   const was = view, wasSection = settingsSection, [v0, sub] = parts[0].split('/');
   view = VIEWS.includes(v0) ? v0 : 'main';
-  settingsSection = view === 'settings' && sub === 'backends' ? 'backends' : 'general';   // #settings/backends (#126)
+  settingsSection = view === 'settings' && ['backends', 'trackers'].includes(sub) ? sub : 'general';   // #settings/backends (#126), #settings/trackers (#132)
   const pane = parts.find((p) => /^(job|resource|kpi)\//.test(p) || p === 'delegate') || '';
   const m = pane.match(/^job\/((?:builds|sessions|plans|held)\/\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
   detailKey = m ? m[1] : null;

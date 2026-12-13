@@ -115,7 +115,7 @@ class Stop(unittest.TestCase):
             'gh issue comment 13 -R example/repo --body [dequeued] issue-13 was taken out of the queue on buildhost, '
             'session s51: stopped by the owner. (token bot-token)'])
         self.assertEqual(self.logged()[-1], 'issue-13: s51 stopped by the owner, from the page at 10.0.0.5: taken out of the queue')
-        self.assertEqual(r.stdout, 'stopped s51 issue-13: taken out of the queue\nunassigned the-bot from #13\n')
+        self.assertEqual(r.stdout, 'stopped s51 issue-13: taken out of the queue\nunassigned the-bot from example/repo#13\n')
 
     def test_a_planner_round_is_refused(self):
         before = self.logged()

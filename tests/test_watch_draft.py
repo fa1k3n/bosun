@@ -64,6 +64,8 @@ class Draft(unittest.TestCase):
                 f.write(text)
             os.chmod(os.path.join(bin_, name), 0o755)
         os.makedirs(os.path.join(cls.dir, 'config'))
+        with open(os.path.join(cls.dir, 'config', 'enqueue.md'), 'w') as f:   # the tracker's brief (#132): it queues
+            f.write('Issue {n}.\n')
         cls.env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': cls.dir, 'TZ': 'UTC',
                    'LC_ALL': 'C', 'BOSUN_WEB_DIR': WEB, 'BOSUN_REPO': 'example/repo', 'BOSUN_BOT': 'the-bot',
                    'BOSUN_CONFIG': os.path.join(cls.dir, 'config'), 'BOSUN_PROC': NO_PROC,
@@ -135,7 +137,7 @@ class Draft(unittest.TestCase):
         self.prs((41, 'issue-5-some-words', 'a' * 40, True, 'CONFLICTING'))
         self.watch()
         self.assertEqual(self.typed(), self.told(41, 'issue-5-some-words', 5))
-        self.assertEqual(self.logged(), ['PR #41: no longer merges with main; told issue-5'])
+        self.assertEqual(self.logged(), ['example/repo PR #41: no longer merges with main; told issue-5'])
 
     def test_it_is_told_once_for_each_head(self):
         self.sessions(('issue-5', 'running'))
@@ -172,7 +174,7 @@ class Draft(unittest.TestCase):
         w = os.path.join(self.root, 'watch')
         before = sorted(os.listdir(w))
         r = self.watch('-n')
-        self.assertIn('would: PR #41: no longer merges with main; told issue-5', r.stdout.splitlines())
+        self.assertIn('would: example/repo PR #41: no longer merges with main; told issue-5', r.stdout.splitlines())
         self.assertEqual(self.typed(), [])
         self.assertEqual(sorted(os.listdir(w)), before)
 
@@ -180,7 +182,7 @@ class Draft(unittest.TestCase):
         self.sessions()
         self.prs((42, 'issue-7-other-words', 'c' * 40, False, 'CONFLICTING'))
         r = self.watch('-n')
-        self.assertIn('would: PR #42: no longer merges with main; queued issue-7 to bring main in', r.stdout.splitlines())
+        self.assertIn('would: example/repo PR #42: no longer merges with main; queued issue-7 to bring main in', r.stdout.splitlines())
         self.assertNotIn('told', r.stdout)
         self.assertEqual(self.typed(), [])
 

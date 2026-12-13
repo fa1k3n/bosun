@@ -26,7 +26,7 @@ class Pure(unittest.TestCase):
         cls.lib = '\n'.join([ESC, 'let skew = 0, detailKey = null;', const(js, 'now'), const(js, 'TD'), function(js, 'dur'), function(js, 'at'),
                              const(js, 'WIDE_ONLY'), function(js, 'narrowOf'), function(js, 'narrowCell'), function(js, 'tr'),
                              const(js, 'barStyle'), function(js, 'progress'), const(js, 'since'), function(js, 'barCell'),
-                             const(js, 'CHEVRON'), const(js, 'ID'), const(js, 'name'), function(js, 'activity'),
+                             const(js, 'CHEVRON'), const(js, 'ID'), const(js, 'name'), function(js, 'issueRef'), function(js, 'activity'),
                              function(js, 'foldRow')])
 
     def run_js(self, expr):

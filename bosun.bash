@@ -19,12 +19,13 @@ _bosun_labels() {
     _bosun_list "$s" | _bosun_label
   done
 }
+_bosun_trackers() { sed -n 's/^\([a-z0-9-]*\)\.[a-z_]*=.*/\1/p' "${BOSUN_CONFIG:-$HOME/.config/bosun}/trackers" 2>/dev/null | awk '!s[$0]++'; }
 _bosun_backends() { sed -n 's/^\([a-z0-9-]*\)\.[a-z_]*=.*/\1/p' "${BOSUN_CONFIG:-$HOME/.config/bosun}/backends" 2>/dev/null | sort -u; }
 _bosun() {
   local cur=${COMP_WORDS[COMP_CWORD]} first=${COMP_WORDS[1]:-}
   local filters="builds sessions plans running queued done -v -f"
   if [ "$COMP_CWORD" -eq 1 ]; then
-    COMPREPLY=($(compgen -W "show out stop attach clear move enqueue plan delegate watch web statusline build --version buildwait session run queue backend help $filters" -- "$cur")); return
+    COMPREPLY=($(compgen -W "show out stop attach clear move enqueue plan delegate watch web statusline build --version buildwait session run queue backend tracker help $filters" -- "$cur")); return
   fi
   case $first in
     move) if [ "$COMP_CWORD" -eq 3 ]; then COMPREPLY=($(compgen -W "before after" -- "$cur"))
@@ -55,6 +56,11 @@ _bosun() {
              elif [ "$COMP_CWORD" -eq 3 ] && [ "${COMP_WORDS[2]}" != add ]; then COMPREPLY=($(compgen -W "$(_bosun_backends)" -- "$cur"))
              elif [ "$COMP_CWORD" -ge 4 ] && [ "${COMP_WORDS[2]}" = set ]; then
                COMPREPLY=($(compgen -W "sessions= builds= build_memory_gb= available=always available=reachable has= checkouts= host= drain=0 drain=1" -- "$cur")); compopt -o nospace 2>/dev/null
+             fi ;;
+    tracker) if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W "add set remove" -- "$cur"))
+             elif [ "$COMP_CWORD" -eq 3 ] && [ "${COMP_WORDS[2]}" != add ]; then COMPREPLY=($(compgen -W "$(_bosun_trackers)" -- "$cur"))
+             elif [ "$COMP_CWORD" -ge 4 ] && [ "${COMP_WORDS[2]}" = set ]; then
+               COMPREPLY=($(compgen -W "kind=github tracker= builds_in= bot= issues=on issues=off reviews=on reviews=off mate=on mate=off brief= needs= label=" -- "$cur")); compopt -o nospace 2>/dev/null
              fi ;;
     enqueue|watch|plan) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "-n" -- "$cur")) ;;
     clear|help|web|statusline) ;;

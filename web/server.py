@@ -49,6 +49,7 @@ import outside  # noqa: E402  the sessions running on the host outside the queue
 import waits as wait_rule  # noqa: E402  a report that waits for the owner, and the pull request it names (#99)
 import delegate  # noqa: E402  Agent delegation: its state, which the watcher keeps (#113)
 import question  # noqa: E402  Claude Code's question dialog in a session's window (#124)
+import backends  # noqa: E402  the backends sessions and builds are sent to, their checks and placements (#126)
 
 PORT = int(os.environ.get('WBQ_WEB_PORT', '8642'))
 BIND = os.environ.get('WBQ_WEB_BIND', '127.0.0.1')
@@ -56,6 +57,7 @@ ROOT = os.environ.get('WBQ_ROOT', '/var/tmp/wbq')   # as wbq's
 W = ROOT + '/watch'
 REPORTS = os.environ.get('WBQ_REPORTS', '/var/tmp')   # where the sessions write their reports, as wbq's
 DELEGATE = ROOT + '/delegate.json'   # Agent delegation's state, as wbq delegate and the watcher keep it (#113)
+BACKENDS_ROOT = ROOT   # where the backends' checks and the jobs' placements are recorded, under backends/ (#126)
 LOGS = ROOT + '/logs'   # each build's own log, b<id>.log, as `wbq run-build` writes it (#59)
 STATE_DIR = os.environ.get('WBQ_WEB_STATE', ROOT + '/web')  # a trial may point it elsewhere
 SOCKS = {q: f'{ROOT}/{q}.sock' for q in ('builds', 'sessions', 'plans')}
@@ -1386,8 +1388,14 @@ def collect():
     holds = outside.held(outs, conf)
     fit = res.tsp_slots(conf, mem_total, cpus, holds)
     samples = SAMPLES.series(24)
+    fits_now = res.fits(conf, mem_total, cpus, holds)
     resources_ = resource_list(running, queued, sl, fit, conf, samples['last'] or {}, claude_use(conf, now), now,
-                               samples.get('recent') or (), outs, res.fits(conf, mem_total, cpus, holds)['sessions'])
+                               samples.get('recent') or (), outs, fits_now['sessions'])
+    # The backends (#126), and the backend each running job is on: this machine's slots, where the file does not set
+    # them, are what fits now.
+    backends_, on = backends.page(running, conf, fits_now, BACKENDS_ROOT, this=ssh_host())
+    for r in running:
+        r['backend'] = on.get((r['queue'], r['id']))
     wdone, wopen = waits(log)
     wdays = [day_of(now - 86400 * i) for i in range(29, -1, -1)]
     whours = {d: 0.0 for d in wdays}
@@ -1404,6 +1412,7 @@ def collect():
         'stop': res.token() is not None,   # the Stop buttons show only where a token is set
         'waits_for_you': for_you_,
         'delegate': delegate.page(delegate.load(DELEGATE), delegate.WINDOW in wins),
+        'backends': backends_,
         'running': running, 'queued': queued, 'held': held, 'history': done, 'nest': nest(running, queued, done),
         'history_from': {'keep': KEEP, 'rows': HISTORY_ROWS, 'oldest': oldest,
                          'log_since': log[0]['t'] if log else None},
@@ -1820,6 +1829,62 @@ def delegate_action(auth, action, body, addr):
     return (409 if p.returncode == 1 else 400), {'error': out or f'wbq delegate {action} ended with {p.returncode}'}
 
 
+# ---- backends (#126): the page's changes run `wbq backend …`, the same code as the command line ----
+
+BACKEND_ACTS = ('add', 'set', 'drain', 'check', 'remove')
+
+
+def backend_action(auth, action, body):
+    """Run wbq backend add, set, drain, check or remove: (HTTP status, answer). It needs the token, as Stop does. The
+    body is JSON: {"name": <backend>}, with "host" for add ("user@host") and "set" for set ({key: value}, the keys of
+    web/backends.py); each is checked here before wbq is run, and wbq checks it again. A check reaches the backend:
+    past STOP_ANSWER seconds, the page is told it is under way, and wbq goes on."""
+    expected = res.token()
+    if expected is None:
+        return 403, {'error': 'changing the backends needs the token: no WBQ_WEB_TOKEN in ~/.config/wbq/web.env'}
+    given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
+    if not res.token_ok(given, expected):
+        return 401, {'error': 'the token is not right'}
+    if action not in BACKEND_ACTS:
+        return 404, {'error': 'no such action'}
+    try:
+        d = json.loads(body or b'{}')
+    except ValueError:
+        return 400, {'error': 'not JSON'}
+    if not isinstance(d, dict) or not isinstance(d.get('name'), str) or not backends.NAME_RE.match(d['name']):
+        return 400, {'error': 'a backend\'s name, [a-z0-9-]+'}
+    args = [d['name']]
+    if action == 'add':
+        host = d.get('host')
+        if not isinstance(host, str) or host == 'local' or backends.refusal('host', host):
+            return 400, {'error': 'add needs a host, user@host'}
+        args.append(host)
+    if action == 'set':
+        new = d.get('set')
+        if not isinstance(new, dict) or not new:
+            return 400, {'error': 'set needs settings, {key: value}'}
+        for k, v in new.items():
+            v = str(v) if isinstance(v, (str, int)) and not isinstance(v, bool) else None
+            why = backends.refusal(k, v) if v is not None and '\n' not in v else f'{k}: a value'
+            if why:
+                return 400, {'error': why}
+            args.append(f'{k}={v}')
+    try:
+        p = subprocess.Popen([WBQ, 'backend', action, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, errors='replace', start_new_session=True)
+    except OSError as e:
+        return 500, {'error': f'wbq backend could not run: {e}'}
+    try:
+        out, _ = p.communicate(timeout=STOP_ANSWER)
+    except subprocess.TimeoutExpired:
+        threading.Thread(target=p.communicate, daemon=True).start()
+        return 202, {'message': f'wbq backend {action} {d["name"]} is under way.'}
+    out = (out or '').strip()
+    if p.returncode == 0:
+        return 200, {'message': out}
+    return (409 if p.returncode == 1 else 400), {'error': out or f'wbq backend {action} ended with {p.returncode}'}
+
+
 # ---- the server ----
 
 class Hub:
@@ -1972,6 +2037,16 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r'/api/stop/(builds|sessions|plans)/(\d{1,9})', urlparse(self.path).path)
         if m:
             code, obj = stop_job(self.headers.get('Authorization'), m.group(1), int(m.group(2)), self.client_address[0])
+            return self.json(obj, code)
+        m = re.fullmatch(r'/api/backend/([a-z]+)', urlparse(self.path).path)
+        if m:
+            try:
+                n = int(self.headers.get('Content-Length') or 0)
+            except ValueError:
+                n = -1
+            if not 0 <= n <= 4096:
+                return self.json({'error': 'too long'}, 413)
+            code, obj = backend_action(self.headers.get('Authorization'), m.group(1), self.rfile.read(n))
             return self.json(obj, code)
         m = re.fullmatch(r'/api/delegate/(start|stop|check|autonomy)', urlparse(self.path).path)
         if m:

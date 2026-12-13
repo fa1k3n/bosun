@@ -70,7 +70,7 @@ def on_samples():
     """Point the dashboard at the samples. Returns a function that puts it back."""
     saved = {k: getattr(server, k) for k in ('W', 'LOG', 'ISSUES', 'PRS', 'REPORT_PRS', 'ORG', 'TOKENS', 'SAMPLES', 'tsp', 'git',
                                              'windows', 'host', 'LIMITS', 'KPI_ISSUES', 'KPI_FOUND', 'KPI_COMMENTS',
-                                             'PROC', 'tmux_panes', 'OUTSIDE')}
+                                             'PROC', 'tmux_panes', 'OUTSIDE', 'BACKENDS_ROOT')}
     w = os.path.join(SAMPLES, 'watch')
     server.W = w
     server.LOG = server.Reread(w + '/watch.log', eta.parse_log)
@@ -93,6 +93,7 @@ def on_samples():
     server.PROC = NO_PROC
     server.tmux_panes = lambda: ''
     server.OUTSIDE = server.outside.Tracker()
+    server.BACKENDS_ROOT = NO_PROC   # no check and no placement recorded: a test of the backends (#126) sets its own
     server._info_cache.clear()
     server._slots.update(t=0)
     server._plan_cache.clear()

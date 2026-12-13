@@ -16,7 +16,9 @@ Its queues: three queues of
 
 Each queue's slots are what fits the host (see Resources below), or a count set by hand.
 
-**One host. wbq is a bridge until `wb` starts the roles; it never places work or holds a rule.**
+**One server, and backends.** Bosun runs on one host, and places sessions and builds on backends: this machine, or
+machines it reaches over ssh (see Backends below). The plans queue stays on this host. wbq is a bridge until `wb` starts
+the roles; it decides only when and where a job runs, and holds no rule.
 
 It is a tool for building Watchbill, kept apart from it. `wb` never needs it, and it holds no rule of
 Watchbill's process: the briefs say how a piece is run, and in time `wb start` decides what may start.
@@ -36,6 +38,9 @@ wbq stop s55               stop session 55 (b12 a build), running or queued
 wbq plan -n 712            what wbq plan 712 would do: the job, the plan, the planner round
 wbq plan 712               queue a planner round for issue 712 (window plan-712)
 wbq delegate start 757 758 Agent delegation: the window delegate, awaiting #757 and #758 (stop, check, or the state)
+wbq backend                the backends: where each is reached, its state, its slots in use, what it has
+wbq backend add laptop me@laptop   a backend over ssh, checked at once
+wbq session x /var/tmp/x-brief.md --on laptop   a session pinned to a backend (--needs podman: one that has podman)
 ```
 
 `wbq plan <issue> [<plan>]` works in the checkout (`WBQ_CHECKOUT`). Where the issue has no job, it runs
@@ -133,6 +138,109 @@ opens, and says so once in the watcher's log (`resources.py room`). An Ollama ru
 no slot: it is a model's server, not a session. The sessions queue warns of a session outside that has run longer than
 the longest session or planner round of the queues' history, that has been suspended over 10 minutes, or that has added
 no CPU time for an hour (the last two from what the dashboard has seen since it started).
+
+## Backends
+
+A backend is a machine that runs sessions and builds (#126): this machine, where Bosun runs, or `user@host` reached over
+ssh, as the laptop over Meshnet. Each has its own slots for sessions and for builds, and its own cap for a build's
+memory. The plans queue stays on this machine.
+
+**The file** is `~/.config/wbq/backends` (beside `resources`), `key=value` lines keyed by the backend's name
+(`[a-z0-9-]+`). The order of the file is the order a job is offered to them.
+
+```
+nuc.host=local             this machine (absent, the same)
+nuc.sessions=2
+nuc.builds=2
+laptop.host=me@laptop      reached over ssh
+laptop.sessions=1
+laptop.builds=0            0: it runs no builds
+laptop.build_memory_gb=6   a build's cap there (builds_memory_gb of the resources where not set)
+laptop.available=reachable always: it should answer; reachable: asleep or away, it is skipped with no error
+laptop.has=gpu-free        the owner's words, beside what its check finds
+laptop.checkouts=/var/tmp  its checkout of the repository is <checkouts>/watchbill
+laptop.drain=1             what runs there finishes; nothing new is sent
+```
+
+With no file there is one backend: this machine, named by its short host name, available always, its slots those of
+Resources above. So an install with no backends works as before. This machine's slots, where the file sets them, hold
+over what fits. `web/backends.py` is the one reader of the file; `wbq` asks it.
+
+**The check.** `wbq backend check <name>`, and the watcher on each pass for a backend whose last check is over 10
+minutes old, reaches the backend (here, or `ssh -o BatchMode=yes -o ConnectTimeout=5 <host>`) and finds in one call:
+whether it answers, `wb --version`, whether `wb check` passes in its checkout (`<checkouts>/watchbill`, or
+`WBQ_CHECKOUT` here), its OS (`/etc/os-release`), which of `podman`, `claude` and `ollama` it has, its load and its
+cores. Each check is a record, `/var/tmp/wbq/backends/<name>/check-<epoch>.json`, written once and never changed; the
+newest is what holds. What a backend has is what its check found and the owner's words. Whether its `wb` matches the
+pin of the repository is `wb check`'s rule: Bosun only reads its exit. Credentials stay on each backend, set up once by
+the owner (Claude logged in, gh); Bosun copies no secret.
+
+**Its state** is drained, where it is drained; else unchecked (no check yet), asleep (it did not answer), wb differs
+(`wb check` failed there), or online.
+
+**A backend takes a job** only where it runs that kind (its slots over 0), it is not drained, its latest check found it
+and its `wb` matching the pin, and it has every word the job needs. This machine takes work before its first check, as
+it did before backends. A backend available when reachable that does not answer is skipped with no error; one available
+always that does not answer takes nothing either, and the watcher says so once in its log, as it says once that a
+backend's `wb` differs.
+
+**The queues' slots.** The watcher sets the slots of the sessions and builds queues (`tsp -S`) to the sum, over the
+backends that may take work now, of their slots of that kind, one at least. A running job is never stopped.
+
+**Placement.** `wbq session <label> <brief> [--on <backend>] [--needs <word>,…]`, and `wbq build` and `buildwait` with
+the same two options before the label, keep them in the job's command, where `wbq -v` and the page read them back. An
+unknown backend is refused at once, exit 2. `wbq enqueue` passes none. When task-spooler gives the job a slot,
+`run-session` or `run-build` chooses its backend: the one it is pinned to, else the first in the file's order with a free
+slot of its kind and every word needed; a slot in use is a running job placed there, or, for a job from before
+backends, this machine's. Where none can take it now (its backend full, drained or away), the job waits, says so once in
+the watcher's log (`<label>: s<id> waits for a backend: <why>`), and looks again every 30 seconds. Its placement is a
+record, `/var/tmp/wbq/backends/placed/<s|b><id>.<epoch>`, holding the backend's name, written once before it starts (a
+queue started anew gives its ids again: the newest record of an id is its job's). With no file nothing is recorded,
+and `--needs` asks nothing of the one backend. A running session is never moved.
+
+**A session on a backend over ssh** runs in a window of the tmux session `watchbill` there: its brief is copied to the
+same path there (`ssh <host> 'cat > <path>'`; a brief is no secret), the window is opened over ssh as one is opened here
+(the tmux session made where it is not), in `<checkouts>/watchbill`, with `claude --model opus` and "Read <brief> and
+run it.", and the job waits until the window is gone, asking over ssh every 30 seconds. An ssh that fails while it waits
+is not the window gone: the laptop may sleep; it is said once in the log, and the job goes on waiting. Claude there has
+no status line of Bosun's: Claude's usage is read here. The watcher reads its report there, `stat` and the first lines
+of `<reports>/<label>-report.md` over ssh, reads its pane there for a stall or a question, and closes its window there.
+`wbq stop` sends `/exit` to it there; `wbq attach <label>` runs `ssh -t <host> tmux attach -t watchbill:<label>`; `wbq
+out s<id>` reads its pane there.
+
+**A build on a backend over ssh** runs `ssh <host> 'cd <checkouts>/watchbill && systemd-run --user --scope -q
+--unit=wbq-b<id> -p MemoryMax=<build_memory_gb>G -p MemorySwapMax=0 -- <command>'` (no cap where its command has one of
+its own), its output kept in the build's log here, as a build's here is. `wbq stop` stops its scope there (`systemctl
+--user stop wbq-b<id>.scope`), then its job here.
+
+**The command line.** Every write says in one line what it wrote.
+
+```
+wbq backend                          one a line: name, reached by, state, sessions and builds in use/slots, has
+wbq backend add <name> <user@host>   appended with sessions 1, builds 0, available reachable, checkouts /var/tmp,
+                                     then checked; refused where the name is there (exit 1). The first write of the
+                                     file puts this machine first, so it keeps its work
+wbq backend set <name> key=value…    sessions, builds, build_memory_gb, available, has, checkouts, host, drain; an
+                                     unknown key, value or backend is refused (exit 2)
+wbq backend drain <name>             drain=1; wbq backend set <name> drain=0 undoes it
+wbq backend check <name>             check it now and say what holds; exit 1 where it is not online
+wbq backend remove <name>            refused while a job runs there (exit 1)
+```
+
+**For the page.** The state the page reads (`/api/state`) has `backends`, a list in the file's order, each:
+
+- `name`; `host` (`user@host`, or null here); `reached_by` (`this machine` or the host); `local`
+- `available` (`always` or `reachable`); `drain` (true or false)
+- `sessions` and `builds`, each `{slots, used}`: its slots (0 for none) and the running jobs placed there
+- `build_memory_gb`; `checkouts` (null here, where it is not set); `checkout`, the checkout its check runs `wb check` in
+- `has`: `{found, added}`, what the check found (the OS first) and the owner's words, apart
+- `check`: its latest check, `{t, reachable, wb, matches, os, load, cores}`, or null before the first
+- `state`: `online`, `asleep`, `drained`, `wb differs` or `unchecked`
+- `jobs`: the running sessions and builds placed there, each `{queue, id, label}`
+
+and each row of `running` has `backend`, the name of the backend it runs on (a planner round, this machine's).
+`POST /api/backend/<add|set|drain|check|remove>`, with the token as Stop has it, runs `wbq backend` with a JSON body:
+`{"name": …}`, with `"host": "user@host"` for add and `"set": {key: value, …}` for set. Anything else is refused.
 
 ## The watcher
 
@@ -594,7 +702,7 @@ the tokens and the matching of a transcript to a job, the groups of the page, th
 charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start and end, before and during the build,
 the lead time, per milestone, the 15-minute cache of the project), the notification to the owner's phone (sent to a
 stand-in ntfy on `127.0.0.1`, never the network), the sessions outside the queues (on a process table
-of the tests' own, `WBQ_PROC`; every other test is given an empty one, whatever runs on the machine), Agent delegation (what a check reads, what is a change, when one is due, the page's buttons, the header's words and colours), and a build's log (what failed, its sections, the
+of the tests' own, `WBQ_PROC`; every other test is given an empty one, whatever runs on the machine), Agent delegation (what a check reads, what is a change, when one is due, the page's buttons, the header's words and colours), the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list) run in node where it is installed; `wbq` itself
 runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`WBQ_ROOT` points it at a copy of the

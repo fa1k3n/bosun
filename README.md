@@ -41,6 +41,8 @@ bosun delegate start 757 758 Agent delegation: the window delegate, awaiting #75
 bosun backend                the backends: where each is reached, its state, its slots in use, what it has
 bosun backend add laptop me@laptop   a backend over ssh, checked at once
 bosun session x /var/tmp/x-brief.md --on laptop   a session pinned to a backend (--needs podman: one that has podman)
+bosun run -- wb start coder ring-clear   run it in this terminal once a session slot is free
+bosun queue --mine           your run jobs, with their place in the queue (--format json for a script)
 ```
 
 `bosun plan <issue> [<plan>]` works in the checkout (`BOSUN_CHECKOUT`). Where the issue has no job, it runs
@@ -67,6 +69,32 @@ watcher does not queue it again, and the bot comments `[dequeued] … stopped by
 (`p<id>`) is refused: it is stopped through `wb stop` (fa1k3n/watchbill#534), which records the round as cancelled and
 takes its work back; until then, end it by hand with `bosun attach plan-<n>`, then `/exit`. Every stop is a line in the
 watcher's log: the job, where it came from (the command line, or the page and its address), and the time.
+
+**A command run through the queue** (#128). `bosun run [--on <backend>] [--needs <word>,…] -- <command…>` runs a
+command in the caller's terminal, in the foreground, once a session slot is its, so that a person's `wb start` waits its
+turn as the queue's sessions do (`wb` names the launcher in the organisation's file, fa1k3n/watchbill#794). It queues a job
+in `sessions` labelled `run:<user>:<label>`, the label the command's last word (`ring-clear` for `wb start coder
+ring-clear`), the user `id -un` (`BOSUN_USER` where it is set). While it waits it says one line on standard error, kept
+up to date in place, `⏳ queued on nuc: 2nd in line, about 8 min`, and sets the terminal's title, `ring-clear · queued #2`
+(on a terminal only; elsewhere a line each time the text changes, and no title). The place counts every user's jobs
+waiting before it that can go to its backend: one pinned to the same backend, or a session pinned to none; the time is
+the ETA of a queued session, and is left out where there is none. When the slot comes it says `▶ started on nuc` and runs
+the command with `BOSUN_JOB=s<id>` in its environment, and exits as the command did. Not pinned, it runs on this
+machine's backend, as the command is the caller's, in the caller's folder, on the caller's files; `--on` sends it to
+another (an unknown one is refused, exit 2), where it runs as `ssh -t <host> 'cd <checkouts>/watchbill && BOSUN_JOB=s<id>
+exec <command>'`; a backend that runs no sessions or lacks a word of `--needs` is refused, exit 1. Ctrl-c while it waits
+(and SIGTERM, SIGHUP) takes it out of the queue, exit 130 (143, 129). The job in the queue is a placeholder, `bosun
+run-hold`, which holds the slot: when its backend takes it, it writes `/var/tmp/bosun/run/<key>.granted`, and it ends
+when the command has (the caller writes `<key>.done`, its exit status, which the job ends with) or when the caller's
+process is gone, so a caller that died never holds a slot. The run's record, `<key>.json`, written once, holds its user,
+the caller's pid and process group, its backend, folder and command. On the page it is a session row, `ring-clear ·
+falken`, with its command; it has no window and no report, so neither the page nor the watcher reads, stalls or closes
+one, and `bosun out` and `attach` refuse it. `bosun stop` of a running one sends SIGTERM to the caller's process group (its
+pid where that group is the stopper's own); a waiting one is taken out of the queue. `bosun queue --mine [--format json]`
+lists the caller's own run jobs, queued and running, each with its place (`#2`), its backend and the ETA; other users'
+jobs count in the places and are not listed. Its JSON is one line, `{"format":1,"jobs":[{"id":12,"label":"ring-clear",
+"queue":"sessions","state":"queued","place":2,"backend":"nuc","user":"falken","eta_min":8}]}`, the place and the ETA
+`null` for a running one; it exits 0 with none. `web/runs.py` keeps the rules of the place and the record.
 
 The ETA of a session is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`BOSUN_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log; a label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers, on a line `held`. The labels are those the watcher last read, so `bosun` asks no network. Builds and planner rounds have no ETA. An outside `wb start <role>` on the page takes the median of that role's earlier runs the watcher saw, and has none under 3 of them (#109; see Resources). The time a person takes to answer or merge is not in it; `bosun -v` gives the medians.
 The rule is kept in one place, `web/eta.py`, which `bosun` runs and the dashboard imports.

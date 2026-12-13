@@ -1127,6 +1127,8 @@ function stopText(j, where) {
   }
   const ran = j.start ? ` has run ${dur(now() - j.start)}` : ' is running';
   if (j.queue === 'builds') return `${what}${ran}; it stops at once, and what it has not finished is lost. Its log is kept.`;
+  // a job of bosun run (#128) runs in its caller's terminal: its command is sent SIGTERM there
+  if (j.caller) return `${what}${ran} in ${j.caller.user}'s terminal; its command is sent SIGTERM, and what it has not committed is lost.`;
   return `${what}${ran}; what it has not committed is lost. /exit is sent to its window, and it is stopped hard if it has not ended within a minute.`;
 }
 let stopping = null;   // the job of the open dialog: key, job, where, and the answer once there is one

@@ -53,6 +53,18 @@
 #                                       It goes to the backend it is pinned to (--on; an unknown one is refused), else
 #                                       the first with a free session slot and every word of --needs; it waits while none
 #                                       can take it. On a backend over ssh, its window and its report are there
+# bosun run [--on <backend>] [--needs <word>,...] -- <command...>
+#                                       run a command in this terminal once a session slot is its (#128): it waits in
+#                                       the sessions queue as run:<user>:<label> (the label: the command's last word),
+#                                       saying "⏳ queued on <backend>: 2nd in line, about 8 min", kept in place, and the
+#                                       terminal's title, then "▶ started on <backend>", and runs the command with
+#                                       BOSUN_JOB=s<id>, in this folder; its exit status. Not pinned, it runs on this
+#                                       machine; on a backend over ssh, ssh -t <host> in <checkouts>/watchbill. Ctrl-c
+#                                       while it waits takes it out of the queue (exit 130; SIGTERM 143, SIGHUP 129).
+#                                       bosun stop sends its command SIGTERM; it has no window
+# bosun queue --mine [--format json]    your run jobs, queued and running, with their place among the jobs waiting for
+#                                       their backend (every user's counted), their backend and the ETA; --format json:
+#                                       {"format":1,"jobs":[{id,label,queue,state,place,backend,user,eta_min}]}
 # bosun backend                         the backends, one a line: name, reached by, state (online, asleep, drained,
 #                                       wb differs, unchecked), sessions and builds in use of their slots, what it has
 # bosun backend add <name> <user@host>  add a backend over ssh (sessions 1, builds 0, available when reachable,
@@ -106,10 +118,13 @@
 # BOSUN_SIZES (the labels the ETA sizes a piece by, in order: feature enhancement defect),
 # BOSUN_KEEP (finished jobs a queue keeps, the newest, 50), BOSUN_WEB_DIR (where the dashboard and eta.py are,
 # ~/.local/share/bosun/web), BOSUN_ROOT (the queues' sockets and the watcher's files, /var/tmp/bosun; the tests set it),
-# BOSUN_REPORTS (where the sessions write their reports, /var/tmp; the tests set it)
+# BOSUN_REPORTS (where the sessions write their reports, /var/tmp; the tests set it), BOSUN_USER (the user bosun run and
+# queue --mine take, id -un; the tests set it), BOSUN_RUN_POLL (seconds between two looks of bosun run, 1)
 set -u
 VERSION=dev  # install.sh writes the revision here
 ROOT=${BOSUN_ROOT:-/var/tmp/bosun}
+# The caller's TMPDIR and TS_SOCKET, given back to the command bosun run runs: bosun sets both for task-spooler.
+C_TMPDIR=${TMPDIR-}; C_TMPDIR_SET=${TMPDIR+1}; C_TS=${TS_SOCKET-}; C_TS_SET=${TS_SOCKET+1}
 B=$ROOT/builds.sock; S=$ROOT/sessions.sock; P=$ROOT/plans.sock; export TMPDIR="$ROOT"
 W=$ROOT/watch; mkdir -p "$W"
 R=${BOSUN_REPO:-fa1k3n/watchbill}; BOT=${BOSUN_BOT:-fa1k3n-bot}
@@ -305,23 +320,28 @@ move() { # $1 name, $2 the other name, or empty for the front, $3 before or afte
 # $W/issues (every 2 minutes), the sessions are those of the watcher's log and the queue.
 # Out: "E <name> <eta>" for each running or queued session, "W <name> <blockers> <eta>" for each blocked
 # piece assigned to the bot, and "M <medians>".
-eta() {
-  {
-    echo "N $(date +%s) $(q "$S" -S)"
-    sed 's/^/L /' "$W/issues" 2>/dev/null
-    grep -E '^[^ ]+ [^ ]+: (started as s[0-9]+|finished)' "$W/watch.log" 2>/dev/null | sed 's/^/H /'
-    jobs "$S" | while read -r id state rest; do
-      case $state in running|queued) ;; *) continue ;; esac
-      label=$(label_of "$state" "$rest"); t=0
-      [ "$state" = running ] && t=$(info "$S" "$id" | sed -n 's/^Time running: \([0-9]*\).*/\1/p')
-      echo "J $state $label ${t:-0}"
-    done
-    for f in "$W"/blocked-*; do
-      [ -e "$f" ] || continue; n=${f##*-}
-      active "issue-$n" || echo "B issue-$n $(tr -d '#,' < "$f")"
-    done
-  } | python3 "$WEB/eta.py" "$SIZES"
+# With $1 q, for web/runs.py (#128): a line "S ok" where the queue answered, and "Q <id> <state> <seconds> <command>"
+# for each running or queued session, its command as tsp -l lists it, label first. False where the queue did not answer.
+facts() {
+  fl_=$(jobs "$S"); frc_=$?
+  echo "N $(date +%s) $(q "$S" -S)"
+  sed 's/^/L /' "$W/issues" 2>/dev/null
+  grep -E '^[^ ]+ [^ ]+: (started as s[0-9]+|finished)' "$W/watch.log" 2>/dev/null | sed 's/^/H /'
+  [ "$frc_" = 0 ] && [ "${1:-}" = q ] && echo "S ok"
+  printf '%s\n' "$fl_" | while read -r id state rest; do
+    case $state in running|queued) ;; *) continue ;; esac
+    label=$(label_of "$state" "$rest"); t=0
+    [ "$state" = running ] && t=$(info "$S" "$id" | sed -n 's/^Time running: \([0-9]*\).*/\1/p')
+    echo "J $state $label ${t:-0}"
+    [ "${1:-}" = q ] && echo "Q $id $state ${t:-0} $(command_of "$state" "$rest")"
+  done
+  for f in "$W"/blocked-*; do
+    [ -e "$f" ] || continue; n=${f##*-}
+    active "issue-$n" || echo "B issue-$n $(tr -d '#,' < "$f")"
+  done
+  return "$frc_"
 }
+eta() { facts | python3 "$WEB/eta.py" "$SIZES"; }
 
 # The memory a build's command is capped at, in GiB, where it is to be wrapped: not where its command has a cap of its
 # own (a systemd-run scope with MemoryMax=, or a container's --memory), and not where there is no user systemd to run
@@ -421,6 +441,19 @@ stop() {
       echo "bosun stop: the bot could not comment on #$n" >&2
     return 0
   fi
+  case $job_label in run:*)   # a run (#128): its command runs in its caller's terminal, and is sent SIGTERM there
+    k=$(info "$S" "$id" | sed -n 's/^Command: .* --key \([0-9-]*\) *$/\1/p')
+    rec=$(python3 "$WEB/runs.py" get "$ROOT/run/$k.json" pgid pid 2>/dev/null)
+    pg=$(printf '%s\n' "$rec" | sed -n 1p); pd=$(printf '%s\n' "$rec" | sed -n 2p)
+    [ -n "$pd" ] || { echo "bosun stop: $j $name has no record of its caller; nothing was signalled" >&2; return 1; }
+    own=$(python3 -c 'import os; print(os.getpgrp())')   # never this process's own group
+    if [ -n "$pg" ] && [ "$pg" != "$own" ] && kill -s TERM -- "-$pg" 2> /dev/null; then to="its process group $pg"
+    elif kill -s TERM "$pd" 2> /dev/null; then to="pid $pd"
+    else echo "bosun stop: $j $name: its command, pid $pd, could not be signalled" >&2; return 1; fi
+    log "$name: $j stopped $who: SIGTERM sent to its command in its caller's terminal ($to)"
+    echo "stopped $j $name: SIGTERM sent to its command ($to)"
+    return 0 ;;
+  esac
   where "$j"   # a job placed on a backend over ssh (#126) is stopped there
   if [ "$sock" = "$B" ]; then
     [ -z "$job_host" ] || rsh "$job_host" "systemctl --user stop bosun-b$id.scope" ||
@@ -458,6 +491,96 @@ stop() {
   q "$S" -k "$id"; on_host "$job_host" tmux kill-window -t "$win" 2>/dev/null
   log "$name: $j had not ended $limit seconds after /exit; stopped hard (tsp -k, its window killed)"
   echo "$j $name had not ended within $limit seconds; stopped hard"
+}
+
+# bosun run (#128): a command run in the caller's terminal once a session slot is its. Its job in the sessions queue is
+# a placeholder, bosun run-hold, which holds the slot: once task-spooler starts it and its backend takes it, it writes
+# $ROOT/run/<key>.granted, and holds the slot until the caller writes <key>.done (the command's exit status) or the
+# caller's process is gone. The caller waits for the grant, saying its place in one line, then runs the command, with
+# BOSUN_JOB=s<id>, here or over ssh -t on its backend. web/runs.py keeps the rules of the place and the record.
+# A word for a label: letters, digits, dots, dashes and underscores, the rest a dash, 40 at most.
+word_ok() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-40; }
+me_user() { word_ok "${BOSUN_USER:-$(id -un)}"; }
+run_job() {
+  usage='bosun run [--on <backend>] [--needs <word>,...] -- <command...>'
+  placement_opts run "$@" || return; shift "$nopts"
+  [ "${1:-}" = -- ] && [ $# -ge 2 ] || { echo "$usage" >&2; return 2; }
+  shift
+  # Not pinned, it runs on this machine: the command is the caller's, in the caller's folder, on the caller's files.
+  on=$opt_on
+  [ -n "$on" ] || on=$(python3 "$WEB/backends.py" home) ||
+    { echo "bosun run: no backend is this machine; name one with --on (bosun backend lists them)" >&2; return 2; }
+  why=$(python3 "$WEB/backends.py" can "$on" "${opt_needs:--}") || { echo "bosun run: $why" >&2; return 1; }
+  user=$(me_user)
+  for last in "$@"; do :; done
+  label=$(word_ok "${last##*/}"); [ -n "$label" ] || label=run
+  dir=$ROOT/run; key=$(date +%s)-$$; mkdir -p "$dir"
+  id=$(q "$S" -L "run:$user:$label" "$0" run-hold --on "$on" ${opt_needs:+--needs "$opt_needs"} --pid $$ --key "$key") ||
+    { echo "bosun run: the sessions queue did not take it" >&2; return 1; }
+  python3 "$WEB/runs.py" record "$dir/$key.json" "$id" "$user" $$ "$label" "$on" -- "$@" ||
+    echo "bosun run: its record could not be written; bosun stop cannot reach it" >&2
+  tty=""; [ -t 2 ] && tty=1
+  # Interrupted while it waits: out of the queue (a placeholder already started ends on <key>.done), 128 + the signal.
+  leave() {
+    q "$S" -r "$id" > /dev/null 2>&1; echo "$1" > "$dir/$key.done"
+    [ -z "$tty" ] || printf '\r\033[K' >&2
+    echo "bosun run: s$id $label taken out of the queue" >&2; exit "$1"
+  }
+  trap 'leave 130' INT; trap 'leave 143' TERM; trap 'leave 129' HUP
+  said=""; titled=""
+  while [ ! -e "$dir/$key.granted" ]; do
+    st=$(facts q 2>/dev/null | python3 "$WEB/runs.py" status "$id" "$SIZES" 2>/dev/null)
+    case $st in
+      held) break ;;
+      gone) [ -e "$dir/$key.granted" ] && break
+            [ -z "$tty" ] || printf '\r\033[K' >&2
+            echo "bosun run: s$id $label is no longer in the queue" >&2; return 1 ;;
+      queued*)
+        line=$(printf '%s\n' "$st" | cut -f2); t=$(printf '%s\n' "$st" | cut -f3)
+        if [ "$line" != "$said" ]; then
+          if [ -n "$tty" ]; then printf '\r\033[K%s' "$line" >&2; else printf '%s\n' "$line" >&2; fi
+          said=$line
+        fi
+        if [ -n "$tty" ] && [ "$t" != "$titled" ]; then printf '\033]0;%s\007' "$t" >&2; titled=$t; fi ;;
+    esac
+    sleep "${BOSUN_RUN_POLL:-1}"
+  done
+  read -r _ pl_name pl_host pl_co _ < "$dir/$key.granted"
+  # The command runs in the foreground: a signal meant for it reaches it; this process waits, then gives the slot back.
+  trap : INT TERM HUP
+  if [ -n "$tty" ]; then printf '\r\033[K▶ started on %s\n\033]0;%s\007' "$pl_name" "$label · on $pl_name" >&2
+  else printf '▶ started on %s\n' "$pl_name" >&2; fi
+  if [ -n "$C_TMPDIR_SET" ]; then TMPDIR=$C_TMPDIR; export TMPDIR; else unset TMPDIR; fi
+  if [ -n "$C_TS_SET" ]; then TS_SOCKET=$C_TS; export TS_SOCKET; else unset TS_SOCKET; fi
+  if [ "$pl_host" != - ]; then
+    ssh -t "$pl_host" "cd $(shq "$pl_co") && BOSUN_JOB=s$id exec $(shq "$@")"
+  else
+    BOSUN_JOB=s$id "$@"
+  fi
+  rc=$?
+  echo "$rc" > "$dir/$key.done.new" && mv "$dir/$key.done.new" "$dir/$key.done"
+  exit "$rc"
+}
+# The placeholder of a run, run by tsp. A caller already gone gives the slot back at once.
+run_hold() {
+  on=-; needs=-; pid=""; key=""
+  while :; do case ${1:-} in
+    --on) on=$2; shift 2 ;; --needs) needs=$2; shift 2 ;; --pid) pid=$2; shift 2 ;; --key) key=$2; shift 2 ;; *) break ;;
+  esac; done
+  dir=$ROOT/run; poll=${BOSUN_RUN_POLL:-1}
+  case $pid:$key in *[!0-9:-]*|:*|*:) echo "bosun run-hold --on <backend> [--needs <words>] --pid <pid> --key <key>" >&2; return 2 ;; esac
+  waits() { [ -e "/proc/$pid" ] && [ ! -e "$dir/$key.done" ]; }
+  waits || { echo "bosun run-hold: its caller, pid $pid, is gone; the slot is given back"; return 1; }
+  me=$(own_id "$S") || me=""
+  until pl=$(bk place "s$me" "$on" "$needs"); do
+    waits || { echo "bosun run-hold: its caller, pid $pid, is gone; the slot is given back"; return 1; }
+    sleep "$poll"
+  done
+  printf 's%s %s\n' "$me" "$pl" > "$dir/$key.granted.new" && mv "$dir/$key.granted.new" "$dir/$key.granted"
+  while waits; do sleep "$poll"; done
+  rc=$(cat "$dir/$key.done" 2>/dev/null)
+  case $rc in ''|*[!0-9]*) echo "bosun run-hold: its caller, pid $pid, ended without a word; the slot is given back"; return 1 ;; esac
+  return "$rc"
 }
 
 # Agent delegation (#113): the window delegate, and its state in $ROOT/delegate.json, which web/delegate.py keeps.
@@ -856,6 +979,21 @@ case "${1:-show}" in
   build) shift; build "$@" ;;
   buildwait) shift; id=$(build "$@") || exit; echo "bosun: build b$id; its log: bosun out b$id" >&2; q "$B" -w "$id" ;;
   run-build) shift; run_build "$@" ;;
+  run) shift; run_job "$@" ;;
+  run-hold) shift; run_hold "$@" ;;
+  queue) shift; mine=0; fmt=""; usage='bosun queue --mine [--format json]'
+         while [ $# -gt 0 ]; do
+           case $1 in
+             --mine) mine=1 ;;
+             --format) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; fmt=$2; shift ;;
+             --format=*) fmt=${1#--format=} ;;
+             *) echo "$usage" >&2; exit 2 ;;
+           esac; shift
+         done
+         [ $mine = 1 ] || { echo "$usage" >&2; exit 2; }
+         case $fmt in ''|json) ;; *) echo "bosun queue: --format json, or none" >&2; exit 2 ;; esac
+         f=$(facts q) || { echo "bosun queue: the sessions queue did not answer" >&2; exit 1; }
+         printf '%s\n' "$f" | python3 "$WEB/runs.py" mine "$(me_user)" "$SIZES" ${fmt:+"$fmt"} ;;
   session) shift; n=""; brief=""; o_on=""; o_needs=""
     # the label and the brief, with --on and --needs before, between or after them
     while [ $# -gt 0 ]; do
@@ -943,6 +1081,7 @@ case "${1:-show}" in
              if [ $follow = 1 ]; then exec tail -n 30 -F "$f"; else tail -n 30 "$f"; fi ;;
          s*|p*) [ "${j%"$id"}" = s ] && sock=$S || sock=$P
              find_job "$sock" "$id" && [ -n "$job_label" ] || { echo "bosun out: no job $j" >&2; exit 1; }
+             case $job_label in run:*) echo "bosun out: $j runs in its caller's terminal (bosun run); it has no window" >&2; exit 1 ;; esac
              n=$job_label; job_host=""; [ "$sock" = "$S" ] && where "$j"
              if [ $follow = 1 ] && [ -n "$job_host" ]; then exec ssh -t "$job_host" tmux attach -r -t "watchbill:$n"
              elif [ $follow = 1 ]; then exec tmux attach -r -t "watchbill:$n"
@@ -951,6 +1090,7 @@ case "${1:-show}" in
        esac ;;
   attach) shift; ro=""; [ "${1:-}" = -r ] && { ro=-r; shift; }
           n=${1:?bosun attach [-r] <name>}
+          case $n in run:*) echo "bosun attach: $n runs in its caller's terminal (bosun run); it has no window" >&2; exit 1 ;; esac
           # a session placed on a backend over ssh (#126) is attached there
           i=$(jobs "$S" 2>/dev/null | awk -v n="[$n]" '$2 == "running" && index($0, n) { print $1; exit }')
           [ -n "$i" ] && where "s$i" && [ -n "$job_host" ] && exec ssh -t "$job_host" tmux attach $ro -t "watchbill:$n"

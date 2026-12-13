@@ -33,6 +33,8 @@ Run as a program (BOSUN_RUNNING: the running jobs, s<id> and b<id>, as bosun giv
                                         record; else exit 1 and why
   backends.py where <s|b><id>           "<name> <host>" where the job was placed over ssh; nothing where here
   backends.py known <name>              exit 0 where the backend is in the file (or is this machine with no file)
+  backends.py home                      the name of this machine's backend; exit 1 where the file has none
+  backends.py can <name> <needs|->      exit 0 where the backend runs sessions and has every word; else 1, and why
   backends.py needs <word>,…            exit 0 where the words are good words of has
 """
 import fcntl
@@ -453,6 +455,30 @@ def main(argv):
         return 0 if any(n == args[0] for n, _ in load()[0]) else 2
     if word == 'needs' and len(args) == 1:
         return 0 if refusal('has', args[0]) is None and args[0].strip() else 2
+    if word == 'home' and not args:   # this machine's backend, where bosun run sends a job not pinned (#128)
+        bs = resolve(load()[0], res.parse(''), {'sessions': 0, 'builds': 0})
+        h = home(bs)
+        if h:
+            print(h)
+        return 0 if h else 1
+    if word == 'can' and len(args) == 2:   # whether a backend may ever take a session needing these words (#128)
+        entries, there = load()
+        if not there:   # one backend, this machine: nothing it lacks
+            return 0
+        bs = resolve(entries, res.parse(''), {'sessions': 1, 'builds': 1})
+        b = next((x for x in bs if x['name'] == args[0]), None)
+        if b is None:
+            print(f'no backend {args[0]}')
+            return 1
+        if b['sessions'] < 1 and (not b['local'] or 'sessions' in b['set']):
+            print(f'{b["name"]} runs no sessions')
+            return 1
+        needs = [] if args[1] in ('-', '') else [w.strip() for w in args[1].split(',') if w.strip()]
+        lacks = [w for w in needs if w not in has(b, latest(rt, b['name']))]
+        if lacks:
+            print(f'{b["name"]} has no {", ".join(lacks)}')
+            return 1
+        return 0
     if word == 'where' and len(args) == 1:
         entries, there = load()
         if not there:

@@ -212,8 +212,9 @@ def at(t, now):
     return time.strftime('%H:%M' if same else '%a %H:%M', lt)
 
 
-def bosun_lines(lines, sizes):
-    """bosun's input lines in, its output lines out (see the top of this file)."""
+def facts(lines):
+    """bosun's input lines read: (now, slots, issues, log, sessions, blocked). A line of another kind is passed over
+    (runs.py reads the same lines, and more)."""
     now, nslots, issues, log, sessions, blk = int(time.time()), 2, {}, [], [], {}
     for line in lines:
         f = line.split()
@@ -231,6 +232,12 @@ def bosun_lines(lines, sizes):
             sessions.append({'state': f[1], 'label': f[2], 'start': now - ran})
         elif f[0] == 'B' and len(f) >= 2 and f[1].startswith('issue-') and f[1][6:].isdigit():
             blk[int(f[1][6:])] = [int(x) for x in f[2:] if x.isdigit()]
+    return now, nslots, issues, log, sessions, blk
+
+
+def bosun_lines(lines, sizes):
+    """bosun's input lines in, its output lines out (see the top of this file)."""
+    now, nslots, issues, log, sessions, blk = facts(lines)
     hist = history(log)
     eta, held, _ = forecast(now, sessions, nslots, hist, issues, blk, sizes)
     out = []

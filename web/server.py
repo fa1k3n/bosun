@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -50,6 +51,7 @@ import waits as wait_rule  # noqa: E402  a report that waits for the owner, and 
 import delegate  # noqa: E402  Agent delegation: its state, which the watcher keeps (#113)
 import question  # noqa: E402  Claude Code's question dialog in a session's window (#124)
 import backends  # noqa: E402  the backends sessions and builds are sent to, their checks and placements (#126)
+import runs  # noqa: E402  the jobs of bosun run, which run in their caller's terminal (#128)
 
 PORT = int(os.environ.get('BOSUN_WEB_PORT', '8642'))
 BIND = os.environ.get('BOSUN_WEB_BIND', '127.0.0.1')
@@ -98,6 +100,19 @@ def day_of(t):
 
 
 iso_epoch = eta.iso_epoch
+
+
+def run_fields(j):
+    """A job of bosun run (#128): the label the page shows, "<name> · <user>", its caller's user and its name, and its
+    command as its record has it; {} for any other job. It runs in its caller's terminal: it has no window and no report."""
+    who = runs.of_label(j.get('label'))
+    if not who:
+        return {}
+    h = runs.hold_of(j.get('cmd'))
+    rec = runs.record(h[2], ROOT) if h else None
+    cmd = ' '.join(shlex.quote(str(x)) for x in rec['command']) if rec and isinstance(rec.get('command'), list) \
+        else j.get('cmd', '')
+    return {'label': f'{who[1]} · {who[0]}', 'caller': {'user': who[0], 'name': who[1]}, 'cmd': cmd}
 
 
 def issue_of(label):
@@ -1345,7 +1360,8 @@ def collect():
         n = issue_of(j['label'])
         ms = sessions[matched[(j['queue'], j['id'])]]['models'] if (j['queue'], j['id']) in matched else None
         b = {'queue': j['queue'], 'id': j['id'], 'label': j['label'], 'issue': n, 'cmd': j.get('cmd', ''),
-             'labels': issues.get(str(n), {}).get('labels', []) if n else [], **resources(j, by_use(ms or {}))}
+             'labels': issues.get(str(n), {}).get('labels', []) if n else [], **resources(j, by_use(ms or {})),
+             **(run_fields(j) if j['queue'] == 'sessions' else {})}
         if ms is not None:
             b['tokens'] = sum(billed(v) for v in ms.values())
             b['cache_read'] = sum(v[2] for v in ms.values())
@@ -1364,8 +1380,10 @@ def collect():
                      'window': j['label'] in wins if q != 'builds' else None}
                 if q == 'sessions' and (j['label'], j['id']) in asks:
                     r['question'] = asks[(j['label'], j['id'])][0]   # it waits for the owner (#124)
-                if q != 'builds' and f"watchbill:{j['label']}" in on:
+                if q != 'builds' and f"watchbill:{j['label']}" in on and 'caller' not in r:
                     r['wait'] = on[f"watchbill:{j['label']}"]   # the command it waits on, for long (#89)
+                if 'caller' in r:
+                    r['window'] = None   # a run (#128) is in its caller's terminal: no window is looked for
                 if q == 'sessions' and j['label'] in etas:
                     r.update(median=etas[j['label']]['median'], eta=etas[j['label']]['end'], over=etas[j['label']]['over'])
                 med = (r.get('median') if q == 'sessions' else plan_median if q == 'plans'
@@ -1514,7 +1532,12 @@ def detail(queue, ident):
             k = run_of({'label': j['label'], 'start': info.get('start'), 'enqueued': info.get('enqueued')}, runs)
             if k:
                 job['session'] = {'key': k, 'label': head}
-        if queue != 'builds':
+        run = run_fields(j) if queue == 'sessions' else {}
+        job.update(run)
+        if run:   # a run (#128): in its caller's terminal, with no window and no report
+            job['window'] = None
+            job['outcome'] = outcome({**j, 'start': info.get('start')}, log) if j['state'] == 'finished' else None
+        elif queue != 'builds':
             job['window'] = j['label']
             remote = remote_of(queue, ident) if j['state'] == 'running' else None
             if remote:   # its window is on a backend over ssh (#126): reached there
@@ -1569,7 +1592,9 @@ def detail(queue, ident):
                     tl.append({'t': ln['t'], 'text': ln['text']})
         job['timeline'] = tl[-60:]
         job['leftovers'] = leftovers
-    if n or queue == 'sessions':
+    if 'caller' in job:
+        job['report'] = None
+    elif n or queue == 'sessions':
         rp = f'{REPORTS}/wb-{n}-report.md' if n else report_path(job['label'])
         try:
             with open(rp, encoding='utf-8', errors='replace') as f:
@@ -1608,6 +1633,8 @@ def job_log(queue, ident, start=0):
         return None
     d = {'queue': queue, 'id': ident, 'state': j['state'], 'exit': j.get('exit'), 'source': None, 'kind': None,
          'first': 0, 'total': 0, 'lines': [], 'failure': [], 'sections': []}
+    if queue != 'builds' and runs.of_label(j['label']):
+        return d   # a run (#128): its output is in its caller's terminal, not in a window
     if queue != 'builds':
         remote = remote_of(queue, ident) if j['state'] == 'running' else None   # on a backend over ssh (#126)
         got = None if j['state'] != 'running' else capture_on(remote[1], j['label']) if remote else capture(j['label'])

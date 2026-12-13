@@ -85,7 +85,7 @@ install -D -m 0644 bosun.bash "$HOME/.local/share/bash-completion/completions/bo
 install -D -m 0644 enqueue.md "$NEW_CONFIG/enqueue.md"
 install -D -m 0644 bosun-watch.service "$UNITS/bosun-watch.service"
 install -D -m 0644 bosun-watch.timer "$UNITS/bosun-watch.timer"
-for f in server.py eta.py resources.py kpi.py buildlog.py outside.py notify.py waits.py question.py delegate.py backends.py index.html app.js app.css icon-180.png icon-512.png manifest.webmanifest; do install -D -m 0644 "web/$f" "$HOME/.local/share/bosun/web/$f"; done
+for f in server.py eta.py resources.py kpi.py buildlog.py outside.py notify.py waits.py question.py delegate.py backends.py runs.py index.html app.js app.css icon-180.png icon-512.png manifest.webmanifest; do install -D -m 0644 "web/$f" "$HOME/.local/share/bosun/web/$f"; done
 install -D -m 0644 bosun-web.service "$UNITS/bosun-web.service"
 systemctl --user daemon-reload
 if systemctl --user -q is-active bosun-web.service; then

@@ -354,7 +354,7 @@ and each row of `running` has `backend`, the name of the backend it runs on (a p
   ```
   BOSUN_NOTIFY_SERVER=https://ntfy.sh          # the ntfy server; the owner's own server later (#93)
   BOSUN_NOTIFY_TOPIC=<a long random word>      # a secret: whoever knows it reads the notifications
-  BOSUN_NOTIFY_PAGE=http://192.168.1.187:8642/ # the page's address on the phone, opened by a tap (optional)
+  BOSUN_NOTIFY_PAGE=http://192.0.2.10:8642/ # the page's address (192.0.2.10 stands for the host's own) on the phone, opened by a tap (optional)
   ```
 
   Keep the file to yourself (`chmod 600`), as `web.env`. The topic is never written to the log or printed. In the
@@ -474,7 +474,7 @@ To reach it on the LAN instead, set the address it listens on in `~/.config/bosu
 or the host's address on one network, which then wants a fixed address (a reservation in the router's DHCP).
 
 ```
-echo BOSUN_WEB_BIND=192.168.1.187 > ~/.config/bosun/web.env     # BOSUN_WEB_PORT=8642 may go here too
+echo BOSUN_WEB_BIND=192.0.2.10 > ~/.config/bosun/web.env     # the host's own address; BOSUN_WEB_PORT=8642 may go here too
 systemctl --user restart bosun-web
 ```
 

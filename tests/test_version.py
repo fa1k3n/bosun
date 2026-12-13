@@ -1,8 +1,8 @@
-"""The page shows which Bosun runs, and the wb it watches (#122): Bosun's version, as install.sh writes it into the wbq
-installed (`wbq --version`), linked to its commit on GitHub, at the foot of the left panel and on the Settings page;
+"""The page shows which Bosun runs, and the wb it watches (#122): Bosun's version, as install.sh writes it into the bosun
+installed (`bosun --version`), linked to its commit on GitHub, at the foot of the left panel and on the Settings page;
 beside it the watchbill package installed (`rpm -q watchbill`). The server reads its own version once, at its start (an
 install restarts it), and the wb installed again only when the rpm database has changed. A page open across an install
-sees the server report another version, and says once that it should be reloaded. Stand-ins for wbq and rpm; CI has no
+sees the server report another version, and says once that it should be reloaded. Stand-ins for bosun and rpm; CI has no
 browser: the script's pure parts run in node where it is installed, the rest read as text."""
 import json
 import os
@@ -30,7 +30,7 @@ def script(d, name, body):
 
 class Version(unittest.TestCase):
     def setUp(self):
-        self.d = tempfile.mkdtemp(prefix='wbq-test-version-')
+        self.d = tempfile.mkdtemp(prefix='bosun-test-version-')
         self.addCleanup(shutil.rmtree, self.d)
         self.calls = os.path.join(self.d, 'calls')
         self.db = os.path.join(self.d, 'rpmdb')
@@ -42,8 +42,8 @@ class Version(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def wbq(self, out):
-        return script(self.d, 'wbq', f'echo "$*" >> "{self.calls}"\necho "{out}"\n')
+    def bosun(self, out):
+        return script(self.d, 'bosun', f'echo "$*" >> "{self.calls}"\necho "{out}"\n')
 
     def rpm(self, body):
         return script(self.d, 'rpm', f'echo "$*" >> "{self.calls}"\n{body}')
@@ -55,14 +55,14 @@ class Version(unittest.TestCase):
         except OSError:
             return 0
 
-    def about(self, wbq=None, rpm=None):
-        with mock.patch.object(server, 'WBQ', wbq or os.path.join(self.d, 'no-wbq')), \
+    def about(self, bosun=None, rpm=None):
+        with mock.patch.object(server, 'BOSUN', bosun or os.path.join(self.d, 'no-bosun')), \
                 mock.patch.object(server, 'RPM', rpm or os.path.join(self.d, 'no-rpm')):
             return server.about()
 
     # ---- Bosun's own ----
-    def test_the_version_is_wbqs_as_install_writes_it_linked_to_its_commit(self):
-        a = self.about(wbq=self.wbq('wbq v0.1.0-90-g34955e1'))
+    def test_the_version_is_bosuns_as_install_writes_it_linked_to_its_commit(self):
+        a = self.about(bosun=self.bosun('bosun v0.1.0-90-g34955e1'))
         self.assertEqual((a['bosun'], a['bosun_url']), ('v0.1.0-90-g34955e1', BOSUN + '34955e1'))
         with open(self.calls) as f:
             self.assertEqual(f.read(), '--version\n')
@@ -76,17 +76,17 @@ class Version(unittest.TestCase):
         for v in ('dev', 'unknown', 'v0.1.0', '', None):
             self.assertIsNone(server.commit_url(v), v)
 
-    def test_no_wbq_or_an_answer_not_its_own_is_unknown(self):
+    def test_no_bosun_or_an_answer_not_its_own_is_unknown(self):
         self.assertEqual(self.about()['bosun'], 'unknown')
         server._bosun.clear()
-        self.assertEqual(self.about(wbq=self.wbq('something else'))['bosun'], 'unknown')
+        self.assertEqual(self.about(bosun=self.bosun('something else'))['bosun'], 'unknown')
         server._bosun.clear()
-        self.assertIsNone(self.about(wbq=self.wbq('wbq dev'))['bosun_url'])
+        self.assertIsNone(self.about(bosun=self.bosun('bosun dev'))['bosun_url'])
 
     def test_it_is_read_once_at_the_start_an_install_restarts_the_server(self):
-        w = self.wbq('wbq v0.1.0-90-g34955e1')
+        w = self.bosun('bosun v0.1.0-90-g34955e1')
         for _ in range(3):
-            self.about(wbq=w)
+            self.about(bosun=w)
         self.assertEqual(self.count(), 1)
 
     # ---- the wb installed ----
@@ -119,7 +119,7 @@ class Version(unittest.TestCase):
         back = on_samples()
         try:
             with mock.patch('time.time', return_value=NOW), \
-                    mock.patch.object(server, 'WBQ', self.wbq('wbq v0.1.0-90-g34955e1')), \
+                    mock.patch.object(server, 'BOSUN', self.bosun('bosun v0.1.0-90-g34955e1')), \
                     mock.patch.object(server, 'RPM', self.rpm('echo 0.14.0-1\n')):
                 s = server.collect()
         finally:

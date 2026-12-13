@@ -1,5 +1,5 @@
 ID   State      Output               E-Level  Times(r/u/s)   Command [run=1/2]
-7    running    /var/tmp/wbq/ts-out.EEEEEE                         [issue-11/suite]/var/tmp/wb-11-suite.sh
-6    finished   /var/tmp/wbq/ts-out.FFFFFF 2        95.50/120.00/30.00 [issue-9/check]sh -c cd /var/tmp/wb-9 && make check
+7    running    /var/tmp/bosun/ts-out.EEEEEE                         [issue-11/suite]/var/tmp/wb-11-suite.sh
+6    finished   /var/tmp/bosun/ts-out.FFFFFF 2        95.50/120.00/30.00 [issue-9/check]sh -c cd /var/tmp/wb-9 && make check
 5 times over, a second line of the command above
-5    finished   /var/tmp/wbq/ts-out.GGGGGG 0        30.00/1.00/1.00 [tidy]sh -c true
+5    finished   /var/tmp/bosun/ts-out.GGGGGG 0        30.00/1.00/1.00 [tidy]sh -c true

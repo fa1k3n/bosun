@@ -1,9 +1,9 @@
 [Unit]
-Description=wbq: act on what GitHub says about the queued sessions
+Description=bosun: act on what GitHub says about the queued sessions
 
 [Service]
 Type=oneshot
 # tsp runs a job in the process that queued it: when the watcher queues a session, that process
 # is in this service, and the default KillMode would kill the session when the run ends.
 KillMode=process
-ExecStart=%h/.local/bin/wbq watch
+ExecStart=%h/.local/bin/bosun watch

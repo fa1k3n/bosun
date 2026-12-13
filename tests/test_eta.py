@@ -1,5 +1,5 @@
 """The ETA's rule (web/eta.py), at a fixed now: the medians, a running, a queued and a held session; and the lines
-wbq reads of it."""
+bosun reads of it."""
 import os
 import subprocess
 import sys
@@ -71,8 +71,8 @@ class Forecast(unittest.TestCase):
         self.assertEqual(self.meds['all'], {'median': H, 'count': 5})
 
 
-class WbqLines(unittest.TestCase):
-    """What wbq gives eta.py and reads back: its lines, as the program prints them."""
+class BosunLines(unittest.TestCase):
+    """What bosun gives eta.py and reads back: its lines, as the program prints them."""
     IN = [f'N {NOW} 2', *('L ' + x for x in sample('watch', 'issues').splitlines()),
           *('H ' + x for x in sample('watch', 'watch.log').splitlines() if ': started as s' in x or ': finished' in x),
           'J running issue-11 3600', 'J running issue-12 10800', 'J queued issue-13 0',
@@ -82,10 +82,10 @@ class WbqLines(unittest.TestCase):
            'M feature 1h30m (3), defect 1h00m (2), all 1h00m (5 sessions)']
 
     def test_lines(self):
-        self.assertEqual(eta.wbq_lines(self.IN, SIZES), self.OUT)
+        self.assertEqual(eta.bosun_lines(self.IN, SIZES), self.OUT)
 
     def test_another_day_is_named(self):
-        out = eta.wbq_lines([f'N {NOW - 12 * H} 1', 'J queued issue-1 0', 'J queued issue-2 0'], SIZES)
+        out = eta.bosun_lines([f'N {NOW - 12 * H} 1', 'J queued issue-1 0', 'J queued issue-2 0'], SIZES)
         self.assertEqual(out, ['E issue-1 ~22:00 → ~Wed 00:00', 'E issue-2 ~Wed 00:00 → ~Wed 02:00',
                                'M all 2h00m, none yet (0 sessions)'])
 

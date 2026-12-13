@@ -1,6 +1,6 @@
-"""wbq move and the page's drag of a waiting job (#72): the command reorders a queue and logs each move; the server's
+"""bosun move and the page's drag of a waiting job (#72): the command reorders a queue and logs each move; the server's
 move runs it, only with the token, only for a waiting job before or after another waiting job of its own queue; the
-page's pure order logic (where a drop lands, before or after which job) runs in node. task-spooler and wbq are
+page's pure order logic (where a drop lands, before or after which job) runs in node. task-spooler and bosun are
 stand-ins; nothing real is asked."""
 import json
 import os
@@ -16,7 +16,7 @@ from unittest import mock
 
 from helpers import CONFIG, REPO, WEB, server
 
-WBQ = os.path.join(REPO, 'wbq')
+BOSUN = os.path.join(REPO, 'bosun')
 HEAD = 'ID   State      Output               E-Level  Times(r/u/s)   Command [run=1/1]\n'
 
 
@@ -24,18 +24,18 @@ def listing(*jobs):
     """tsp -l of the jobs given as (id, state, label)."""
     out = HEAD
     for i, state, label in jobs:
-        out += (f'{i:<4} {state:<10} /var/tmp/wbq/ts-out.X{i}                         [{label}]/bin/true\n' if state == 'running'
+        out += (f'{i:<4} {state:<10} /var/tmp/bosun/ts-out.X{i}                         [{label}]/bin/true\n' if state == 'running'
                 else f'{i:<4} {state:<10} (file)                                       [{label}]/bin/true\n')
     return out
 
 
 # A task-spooler that keeps each queue's listing in a file of the test's root and swaps two jobs on -U a-b.
 FAKE_TSP = r'''#!/bin/sh
-q=$(basename "$TS_SOCKET" .sock); f=$WBQ_ROOT/$q-l.txt
+q=$(basename "$TS_SOCKET" .sock); f=$BOSUN_ROOT/$q-l.txt
 case $1 in
   -l) if [ -f "$f" ]; then cat "$f"; else printf 'ID   State      Output\n'; fi ;;
   -S) ;;
-  -U) a=${2%-*}; b=${2#*-}; echo "tsp $q -U $2" >> "$WBQ_ROOT/acts"
+  -U) a=${2%-*}; b=${2#*-}; echo "tsp $q -U $2" >> "$BOSUN_ROOT/acts"
       awk -v a="$a" -v b="$b" '{ l[NR] = $0 } $1 == a { i = NR } $1 == b { j = NR }
         END { if (i && j) { t = l[i]; l[i] = l[j]; l[j] = t } for (n = 1; n <= NR; n++) print l[n] }' "$f" > "$f.new" &&
       mv "$f.new" "$f" ;;
@@ -54,7 +54,7 @@ class MoveCommand(unittest.TestCase):
             f.write(FAKE_TSP)
         os.chmod(os.path.join(bin_, 'tsp'), 0o755)
         cls.env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': cls.dir, 'TZ': 'UTC',
-                   'LC_ALL': 'C', 'WBQ_WEB_DIR': WEB, 'WBQ_CONFIG': os.path.join(cls.dir, 'config')}
+                   'LC_ALL': 'C', 'BOSUN_WEB_DIR': WEB, 'BOSUN_CONFIG': os.path.join(cls.dir, 'config')}
 
     @classmethod
     def tearDownClass(cls):
@@ -70,7 +70,7 @@ class MoveCommand(unittest.TestCase):
             f.write(listing((8, 'queued', 'tidy')))
 
     def move(self, *args, **env):
-        return subprocess.run([WBQ, 'move', *args], env={**self.env, 'WBQ_ROOT': self.root, **env}, capture_output=True,
+        return subprocess.run([BOSUN, 'move', *args], env={**self.env, 'BOSUN_ROOT': self.root, **env}, capture_output=True,
                               text=True, timeout=60)
 
     def order(self):
@@ -88,7 +88,7 @@ class MoveCommand(unittest.TestCase):
         return [ln.split(' ', 1)[1] for ln in lines]
 
     def test_before_another_from_the_page_is_logged_with_its_address(self):
-        r = self.move('issue-16', 'before', 'issue-14', WBQ_MOVE_FROM='the page at 10.0.0.5')
+        r = self.move('issue-16', 'before', 'issue-14', BOSUN_MOVE_FROM='the page at 10.0.0.5')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.order(), ['issue-13', 'issue-16', 'issue-14', 'issue-15'])
         self.assertEqual(self.logged(), ['issue-16: s54 moved before issue-14 s52 in sessions, by the owner, from the page at 10.0.0.5'])
@@ -119,10 +119,10 @@ class MoveCommand(unittest.TestCase):
         self.assertEqual(self.logged(), [])
 
 
-# A wbq that says what it was asked, and from where.
+# A bosun that says what it was asked, and from where.
 STAND_IN = '''#!/bin/sh
-echo "$* | $WBQ_MOVE_FROM" >> "$WBQ_TEST_ASKED"
-[ "$2" = issue-99 ] && { echo "wbq move: no waiting job issue-99" >&2; exit 1; }
+echo "$* | $BOSUN_MOVE_FROM" >> "$BOSUN_TEST_ASKED"
+[ "$2" = issue-99 ] && { echo "bosun move: no waiting job issue-99" >&2; exit 1; }
 exit 0
 '''
 QUEUES = {
@@ -140,17 +140,17 @@ def fake_tsp(queue, *args):
 
 
 class MoveOverHttp(unittest.TestCase):
-    """The page's drop runs wbq move, only with the token, as Stop and the settings: a Bearer header, compared in
+    """The page's drop runs bosun move, only with the token, as Stop and the settings: a Bearer header, compared in
     constant time; and only for a waiting job before or after another waiting job of its own queue."""
 
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp()
         cls.asked = os.path.join(cls.dir, 'asked')
-        cls.wbq = os.path.join(cls.dir, 'wbq')
-        with open(cls.wbq, 'w') as f:
+        cls.bosun = os.path.join(cls.dir, 'bosun')
+        with open(cls.bosun, 'w') as f:
             f.write(STAND_IN)
-        os.chmod(cls.wbq, 0o755)
+        os.chmod(cls.bosun, 0o755)
         cls.srv = server.Server(('127.0.0.1', 0), server.Handler)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
@@ -161,10 +161,10 @@ class MoveOverHttp(unittest.TestCase):
         shutil.rmtree(cls.dir)
 
     def setUp(self):
-        p = mock.patch.multiple(server, WBQ=self.wbq, tsp=fake_tsp)
+        p = mock.patch.multiple(server, BOSUN=self.bosun, tsp=fake_tsp)
         p.start()
         self.addCleanup(p.stop)
-        e = mock.patch.dict(os.environ, {'WBQ_TEST_ASKED': self.asked})
+        e = mock.patch.dict(os.environ, {'BOSUN_TEST_ASKED': self.asked})
         e.start()
         self.addCleanup(e.stop)
         if os.path.exists(self.asked):
@@ -173,7 +173,7 @@ class MoveOverHttp(unittest.TestCase):
     def token(self, t):
         f = os.path.join(CONFIG, 'web.env')
         with open(f, 'w') as h:
-            h.write(f'WBQ_WEB_TOKEN={t}\n')
+            h.write(f'BOSUN_WEB_TOKEN={t}\n')
         self.addCleanup(os.remove, f)
 
     def post(self, path, auth=None):
@@ -197,7 +197,7 @@ class MoveOverHttp(unittest.TestCase):
     def test_without_a_token_set_nothing_is_moved(self):
         code, a = self.post('/api/move/sessions/53/before/51', 'Bearer anything')
         self.assertEqual(code, 403)
-        self.assertIn('WBQ_WEB_TOKEN', a['error'])
+        self.assertIn('BOSUN_WEB_TOKEN', a['error'])
         self.assertEqual(self.asked_(), [])
 
     def test_the_token_is_required(self):
@@ -206,7 +206,7 @@ class MoveOverHttp(unittest.TestCase):
             self.assertEqual(self.post('/api/move/sessions/53/before/51', auth)[0], 401, auth)
         self.assertEqual(self.asked_(), [])
 
-    def test_with_the_token_it_runs_wbq_move_by_name_saying_from_where(self):
+    def test_with_the_token_it_runs_bosun_move_by_name_saying_from_where(self):
         self.token('sekret')
         self.assertEqual(self.post('/api/move/sessions/53/before/51', 'Bearer sekret'),
                          (200, {'message': 'issue-15 moved before issue-13'}))
@@ -238,7 +238,7 @@ class MoveOverHttp(unittest.TestCase):
         self.assertIn('issue-14', a['error'])
         self.assertEqual(self.asked_(), [])
 
-    def test_a_refusal_of_wbq_move_is_passed_on(self):
+    def test_a_refusal_of_bosun_move_is_passed_on(self):
         self.token('sekret')
         with mock.patch.dict(QUEUES, sessions=QUEUES['sessions'].replace('[issue-14]', '[issue-99]')):
             code, a = self.post('/api/move/sessions/52/before/51', 'Bearer sekret')

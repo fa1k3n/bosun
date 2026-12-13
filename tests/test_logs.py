@@ -118,7 +118,7 @@ class Other(unittest.TestCase):
 
 
 class Paths(unittest.TestCase):
-    """Only a build's own log in the logs folder, or its output file of task-spooler in wbq's folder, is read."""
+    """Only a build's own log in the logs folder, or its output file of task-spooler in bosun's folder, is read."""
     def setUp(self):
         self.root = tempfile.mkdtemp()
         self.logs = os.path.join(self.root, 'logs')
@@ -149,7 +149,7 @@ class Paths(unittest.TestCase):
         for bad in ('7/../../x', '-1', '1e3', 'b7'):
             self.assertIsNone(buildlog.log_file(self.logs, bad), bad)
 
-    def test_an_output_file_of_task_spooler_in_wbqs_folder_only(self):
+    def test_an_output_file_of_task_spooler_in_bosuns_folder_only(self):
         good = self.write(os.path.join(self.root, 'ts-out.AbC123'))
         self.assertEqual(buildlog.output_file(self.root, good), os.path.realpath(good))
         self.write(os.path.join(self.root, 'claude-limits.json'))
@@ -175,13 +175,13 @@ class Served(unittest.TestCase):
         shutil.copy(os.path.join(SAMPLES, 'logs', 'robot-failed.log'), out)
         listing = ('ID   State      Output               E-Level  Times(r/u/s)   Command [run=1/2]\n'
                    f'7    running    {self.root}/ts-out.EEEEEE                         [issue-11/suite]'
-                   '/home/user/.local/bin/wbq run-build sh -c cargo test\n'
+                   '/home/user/.local/bin/bosun run-build sh -c cargo test\n'
                    f'6    finished   {out} 1        95.50/120.00/30.00 [issue-9/check]sh -c make check\n'
                    f'5    finished   {self.secret} 1        1.00/1.00/1.00 [tidy]sh -c cat /etc/passwd > /var/tmp/x.txt\n'
                    '4    queued     (file)                                         [later]sh -c true\n')
         sessions = ('ID   State      Output               E-Level  Times(r/u/s)   Command [run=1/2]\n'
                     f'49   running    {self.root}/ts-out.SSSSSS                         [issue-11]'
-                    '/home/user/.local/bin/wbq run-session issue-11 /var/tmp/wb-11-brief.md\n')
+                    '/home/user/.local/bin/bosun run-session issue-11 /var/tmp/wb-11-brief.md\n')
 
         def fake_tsp(queue, *args):
             if args == ('-l',):

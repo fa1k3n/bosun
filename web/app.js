@@ -1,4 +1,4 @@
-// wbq web: the page. Plain JavaScript; the state comes from /events (Server-Sent Events) and the right pane
+// bosun web: the page. Plain JavaScript; the state comes from /events (Server-Sent Events) and the right pane
 // from /api/job/<queue>/<id>. Nothing is fetched from anywhere but this server.
 'use strict';
 
@@ -187,7 +187,7 @@ function ghost({ r, e, cells }) {
 const QUEUE = { builds: '#f59e0b', sessions: '#38bdf8', plans: '#a78bfa' };
 const GROUP = { feature: '#38bdf8', enhancement: '#34d399', defect: '#fb7185', other: '#f59e0b', all: '#94a3b8' };
 const MORE = ['#a78bfa', '#f472b6', '#a3e635', '#2dd4bf', '#e879f9'];
-// A label's colour: its own where it has one, else one of MORE by its place among WBQ_SIZES.
+// A label's colour: its own where it has one, else one of MORE by its place among BOSUN_SIZES.
 const groupColour = (g, i) => GROUP[g] || MORE[i % MORE.length];
 function modelColour(m) {
   if (/opus/.test(m)) return '#a78bfa';
@@ -264,7 +264,7 @@ function legend(items) {
 const CARDS = [['resources', 'Resources'], ['tokens', 'Tokens a day'], ['merged', 'Merged a day'], ['lengths', 'Median length per label'],
   ['time', 'Session time by label'], ['waits', 'Waiting for a person'], ['defects', 'Defects by release found in'], ['stops', 'Stops for a person']];
 const DEFAULT_ORDER = CARDS.map((c) => c[0]);
-const CARD_KEY = 'wbq-web.cards';
+const CARD_KEY = 'bosun-web.cards';
 const cardTitle = (id) => (CARDS.find((c) => c[0] === id) || [id, id])[1];
 // The layout from what was kept: every card once, in its order, and the ones hidden.
 function layoutOf(v) {
@@ -316,7 +316,7 @@ function moveCard(id, before) {
 // outline of it (.drag-gap), and the others slide aside (flip) as the gap moves; on the drop the lifted copy settles
 // into the gap. Alt+↑ and Alt+↓ on a focused grip glide it one place. Under reduced motion the gap and the outline show,
 // with no sliding. While a list is dragged, the live updates leave it as it is (held), and patch it after the drop.
-// A job is moved by the server (wbq move); until the queue shows the order the drop made, the page holds that order.
+// A job is moved by the server (bosun move); until the queue shows the order the drop made, the page holds that order.
 let drag = null;      // the drag: list ('cards' or 'rows'), queue, el (the gap), lift, where it began, the order then
 let press = null;     // a press on a grip, a drag once the pointer has moved
 let pending = null;   // the order of a queue a drop made, held until the queue shows it: { queue, order, until }
@@ -849,7 +849,7 @@ const kindTag = (q) => { const c = q === 'outside' ? OUTSIDE : QUEUE[q === 'held
 // A session or planner round is a row, and the builds it started are indented rows under it, in its group whatever
 // their own state; a chevron on its row folds them. A running one's are open, a finished one's folded, until the
 // chevron is clicked: that choice is kept in this browser, per run.
-const NEST_KEY = 'wbq-web.nested';
+const NEST_KEY = 'bosun-web.nested';
 const nestChoice = (() => { try { const v = JSON.parse(localStorage.getItem(NEST_KEY)); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch (e) { return {}; } })();
 function toggleNest(k, open) {
   nestChoice[k] = !open;
@@ -1047,7 +1047,7 @@ function pendingRows(rows) {
   return heldOrder(keys, pending.order).map((k) => by.get(k));
 }
 
-// ---- moving a waiting job (#72): only where the server has a token set; the server runs wbq move ----
+// ---- moving a waiting job (#72): only where the server has a token set; the server runs bosun move ----
 // A grip on each waiting job of Queued that is not under a session; the drag or the keys (above) move it among the
 // waiting jobs of its queue. A row without a grip keeps its place for one, so that the kinds line up. The drag is for
 // the wide page: on a phone (#92) a waiting job is moved from its pane (paneMoves).
@@ -1091,7 +1091,7 @@ function askMove(key, mv) {
   const dlg = $('stop-dialog');
   dlg.innerHTML = `<h2 class="text-base font-semibold text-slate-100">Move ${esc(what)}?</h2>
     <p class="mt-2 text-slate-300">Moving a job needs the token; it is asked once, and kept in this browser.</p>
-    <label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="move-token" type="password" autocomplete="off" placeholder="WBQ_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>
+    <label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="move-token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>
     <div class="mt-3 flex justify-end gap-2"><button type="button" id="move-cancel" class="rounded px-3 py-1 text-slate-300 hover:bg-slate-800">Cancel</button><button type="button" id="move-go" class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Move it</button></div>`;
   dlg.showModal();
 }
@@ -1112,7 +1112,7 @@ function withStop(cells, x) {
   return b ? cells.slice(0, -1).concat(`<span class="flex items-center justify-end gap-2">${cells[cells.length - 1]}${b}</span>`) : cells;
 }
 
-// ---- stopping a build or a session (#62): only where the server has a token set; the server runs wbq stop ----
+// ---- stopping a build or a session (#62): only where the server has a token set; the server runs bosun stop ----
 // A planner round has no Stop: it is stopped through wb stop (fa1k3n/watchbill#534). A confirm dialog says what is lost;
 // the token is asked there once, as the settings ask it, and kept in this browser.
 function stopButton(key, queue, where) {
@@ -1127,6 +1127,8 @@ function stopText(j, where) {
   }
   const ran = j.start ? ` has run ${dur(now() - j.start)}` : ' is running';
   if (j.queue === 'builds') return `${what}${ran}; it stops at once, and what it has not finished is lost. Its log is kept.`;
+  // a job of bosun run (#128) runs in its caller's terminal: its command is sent SIGTERM there
+  if (j.caller) return `${what}${ran} in ${j.caller.user}'s terminal; its command is sent SIGTERM, and what it has not committed is lost.`;
   return `${what}${ran}; what it has not committed is lost. /exit is sent to its window, and it is stopped hard if it has not ended within a minute.`;
 }
 let stopping = null;   // the job of the open dialog: key, job, where, and the answer once there is one
@@ -1141,7 +1143,7 @@ function openStop(key, where) {
 function renderStop() {
   const s = stopping, dlg = $('stop-dialog');
   if (!s) return;
-  const token = storedToken() || s.done ? '' : `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="stop-token" type="password" autocomplete="off" placeholder="WBQ_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>`;
+  const token = storedToken() || s.done ? '' : `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="stop-token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>`;
   dlg.innerHTML = `<h2 class="text-base font-semibold text-slate-100">Stop ${esc(ID[s.j.queue] + s.j.id)} ${esc(s.j.label)}?</h2>
     <p class="mt-2 text-slate-300">${esc(stopText(s.j, s.where))}</p>${token}
     <p id="stop-note" class="mt-3 min-h-[1rem] text-[11px] ${s.done ? 'text-slate-300' : 'text-rose-300'}">${esc(s.note)}</p>
@@ -1175,7 +1177,7 @@ function historyNote(f) {
   const day = (t) => t ? new Date(t * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' }) : null;
   const since = Object.entries({ sessions: 'sessions', plans: 'planner rounds', builds: 'builds' })
     .map(([q, w]) => day(f.oldest[q]) ? `${w} since ${day(f.oldest[q])}` : `no ${w}`).join(', ');
-  return `The newest ${f.keep} finished jobs of each queue, as task-spooler keeps them (WBQ_KEEP): ${since}. ` +
+  return `The newest ${f.keep} finished jobs of each queue, as task-spooler keeps them (BOSUN_KEEP): ${since}. ` +
     (f.log_since ? `Older sessions from the watcher's log, which begins ${day(f.log_since)}; it does not log planner rounds or builds. ` : '') +
     `At most ${f.rows} rows.`;
 }
@@ -1297,7 +1299,7 @@ function resourceBody(r) {
       return [l, `${pctOf(x)}${x.resets_at ? ` <span class="text-slate-500">resets ${esc(at(x.resets_at))}</span>` : ''}${x.as_of ? ` <span class="text-slate-500">as of ${esc(at(x.as_of))}</span>` : ''}`]; };
     const toks = (t) => Object.entries(t || {}).sort((a, b) => b[1] - a[1]).map(([m, n]) => `<span style="color:${modelColour(m)}">●</span> ${esc(m)} ${est(n)}`).join('<br>') || 'none';
     facts = [w('five_hour', '5 hours'), w('seven_day', '7 days'),
-      ['From', r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it (<code class=\"text-xs\">wbq statusline</code>)"
+      ['From', r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it (<code class=\"text-xs\">bosun statusline</code>)"
         : `tokens against the budget of the settings (${r.budget_5h ? '5h ' + tok(r.budget_5h) : 'no 5h budget'}, ${r.budget_7d ? '7d ' + tok(r.budget_7d) : 'no 7d budget'}): no session has given the plan's usage yet`],
       ['Tokens, 5 hours', toks(r.tokens_5h)], ['Tokens, 7 days', toks(r.tokens_7d)]];
   } else if (r.kind === 'slots') {
@@ -1333,7 +1335,7 @@ function renderResources() {
 }
 
 // ---- the settings: shown to all; changed only with the token, asked once and kept in this browser ----
-const TOKEN_KEY = 'wbq-web.token';
+const TOKEN_KEY = 'bosun-web.token';
 let settingsData = null, settingsNote = '';
 let settingsSection = 'general';   // the section of Settings shown: general, or backends (#126)
 const storedToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } };
@@ -1356,13 +1358,13 @@ const SETTING_GROUPS = [
 // snapshot), so that the rate limit is in sight (#115).
 function everyNote(d) {
   const n = (d && d.delegate_repos) || 3;
-  return `How often the Mate's check asks GitHub what changed, 2 to 30 minutes; --every of wbq delegate start holds over it for that start. ` +
+  return `How often the Mate's check asks GitHub what changed, 2 to 30 minutes; --every of bosun delegate start holds over it for that start. ` +
     `One check asks GitHub 2 calls a repository (${2 * n} for the ${n}), 1 for each issue awaited, 1 search, and 1 for each item the bot commented on ` +
     `(more where one has over 100 comments); GitHub allows 5,000 an hour. ` +
     'The check runs at the watcher\'s passes, every 2 minutes.';
 }
 // The First Mate's autonomy (#120): one level, chosen from a dropdown beside "Check every", saved at once with the token
-// (wbq delegate autonomy, on the server). Its texts are delegate.py's, given with the state and the settings (a): under
+// (bosun delegate autonomy, on the server). Its texts are delegate.py's, given with the state and the settings (a): under
 // the dropdown, the chosen level's explanation and the line of what it never does, following the dropdown as it changes.
 function autonomyHelp(a, level) {
   const x = ((a && a.levels) || []).find((l) => l.level === level);
@@ -1434,9 +1436,9 @@ function renderSettings() {
     <span class="flex items-center gap-2">${k.endsWith('_slots') ? `<span class="text-[11px] text-slate-500">fits ${d.fits[k.replace('_slots', '')]}</span>` : ''}
     <input data-setting="${k}" value="${esc(d.values[k] ?? '')}" placeholder="${esc(d.defaults[k] ?? '')}" inputmode="numeric" ${dis}
       class="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-right tabular-nums text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none disabled:opacity-60"></span></label>`;
-  const tokenRow = ro ? `<p class="rounded border border-slate-800 bg-slate-900 px-3 py-2 text-slate-400">Read-only: there is no <code class="text-xs">WBQ_WEB_TOKEN</code> in <code class="text-xs">~/.config/wbq/web.env</code>. Set one there to change the settings from this page.</p>`
+  const tokenRow = ro ? `<p class="rounded border border-slate-800 bg-slate-900 px-3 py-2 text-slate-400">Read-only: there is no <code class="text-xs">BOSUN_WEB_TOKEN</code> in <code class="text-xs">~/.config/bosun/web.env</code>. Set one there to change the settings from this page.</p>`
     : storedToken() ? `<p class="text-[11px] text-slate-500">The token is kept in this browser. <button type="button" id="token-forget" class="text-sky-400 hover:underline">Forget it</button></p>`
-      : `<label class="flex items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="WBQ_WEB_TOKEN of web.env" class="w-64 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
+      : `<label class="flex items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-64 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
   page(notices + `<div class="max-w-2xl space-y-4">
     <div class="flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Settings of the resources</h2>
       <a href="#resources" data-view="resources" class="text-xs text-sky-400 hover:underline">Resources</a></div>
@@ -1467,7 +1469,7 @@ async function saveSettings() {
 }
 
 // ---- the backends (#126): Settings → Backends, a card per backend and the chosen one's settings. Each change runs
-// `wbq backend …` on the server with the token (POST /api/backend/<act>), as the settings do; the page shows its result
+// `bosun backend …` on the server with the token (POST /api/backend/<act>), as the settings do; the page shows its result
 // on its next update, as the state has it. ----
 // The header's count of slots: with one backend, each queue's as before; with more, the sessions and builds of all of
 // them summed, and the plans queue's, which stays on this machine.
@@ -1526,7 +1528,7 @@ function backendPanel(b) {
     <div title="${esc(b.name + ': ' + st.text)}" class="flex items-baseline justify-between gap-2 px-1 text-[11px]"><a href="#settings/backends" data-backend-open="${esc(b.name)}" class="text-slate-400 hover:text-slate-200 hover:underline"><span style="color:${BACKEND_TONE[st.tone] || '#94a3b8'}">●</span> ${esc(b.name)}</a><span class="tabular-nums text-slate-300">${kinds.map((k) => `${k} ${b[k].used}/${b[k].slots}`).join(' · ') || 'runs nothing'}</span></div>
     <div class="mt-0.5 grid grid-cols-2 gap-1.5">${boxes || '<span class="col-span-2 text-[11px] text-slate-600">no slot</span>'}</div></div>`;
 }
-const BACKEND_MAX = 8;   // the sliders' top, or the slots set where they are more (wbq backend allows 16)
+const BACKEND_MAX = 8;   // the sliders' top, or the slots set where they are more (bosun backend allows 16)
 let backendSel = null;   // the backend whose settings show; the first where none is chosen
 let backendNote = '', removing = null, adding = false, addingWord = false, sliding = false, backendGen = 0;
 const reachEdit = {};    // a backend whose Reached by was turned to SSH, before its host is given
@@ -1572,7 +1574,7 @@ function backendSettings(b) {
     ${row('has', 'Has', `<div class="flex flex-wrap items-center gap-1">${b.has.found.map((w) => wordChip(w)).join('')}${b.has.added.map((w) => wordChip(w, ro ? '' : ` <button type="button" data-backend-has-remove="${esc(w)}" aria-label="Remove ${esc(w)}" title="Remove ${esc(w)}" class="ml-0.5 text-slate-500 hover:text-rose-300">×</button>`)).join('')}${ro ? ''
       : addingWord ? `<input id="backend-has-word" data-backend-has-word placeholder="a word" autocomplete="off" class="w-32 text-[11px] ${field}">` : '<button type="button" data-backend-has-add class="rounded border border-dashed border-slate-700 px-1.5 py-0.5 text-[11px] text-slate-500 hover:text-slate-300">+ add</button>'}</div>
       <p class="mt-1 text-[11px] text-slate-500">What a job may need. Found by Bosun's check of the backend; you may add your own words.</p>`)}
-    ${row('checkouts', 'Checkouts', `<input data-backend-checkouts value="${esc(b.checkouts || '')}" placeholder="${esc(b.local ? 'WBQ_CHECKOUT: ' + b.checkout : '/var/tmp')}" autocomplete="off" ${ro} class="w-64 font-mono ${field}">
+    ${row('checkouts', 'Checkouts', `<input data-backend-checkouts value="${esc(b.checkouts || '')}" placeholder="${esc(b.local ? 'BOSUN_CHECKOUT: ' + b.checkout : '/var/tmp')}" autocomplete="off" ${ro} class="w-64 font-mono ${field}">
       <p class="mt-1 text-[11px] text-slate-500">Its checkout of the repository is <code>${esc(b.checkout)}</code>.</p>`)}
     ${row('wb', 'wb', `<span class="font-mono text-slate-200">${esc(wb.version)}</span>${wb.version ? ' · ' : ''}<span class="${wb.ok ? 'text-emerald-400' : 'text-rose-300'}">${esc(wb.text)}</span>`)}
     <div data-key="buttons-${removing === b.name}" class="mt-4 flex flex-wrap items-center gap-2">${buttons}</div>
@@ -1584,8 +1586,8 @@ function renderBackends() {
   const bs = state.backends || [], sel = bs.find((b) => b.name === backendSel) || bs[0];
   const field = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none';
   const here = (bs.find((b) => b.local) || {}).name;
-  const token = !state.stop ? `<p data-key="read-only" class="mb-3 rounded border border-slate-800 bg-slate-900 px-3 py-2 text-[11px] text-slate-400">Read-only: there is no <code>WBQ_WEB_TOKEN</code> in <code>~/.config/wbq/web.env</code>. Set one there to change the backends from this page.</p>`
-    : storedToken() ? '' : `<label data-key="token" class="mb-3 flex flex-wrap items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="WBQ_WEB_TOKEN of web.env" class="w-64 ${field}"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
+  const token = !state.stop ? `<p data-key="read-only" class="mb-3 rounded border border-slate-800 bg-slate-900 px-3 py-2 text-[11px] text-slate-400">Read-only: there is no <code>BOSUN_WEB_TOKEN</code> in <code>~/.config/bosun/web.env</code>. Set one there to change the backends from this page.</p>`
+    : storedToken() ? '' : `<label data-key="token" class="mb-3 flex flex-wrap items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-64 ${field}"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
   const add = !state.stop ? '' : adding
     ? `<div data-key="adding" class="space-y-2 rounded-lg border border-dashed border-slate-700 p-3"><div class="flex flex-wrap gap-2"><input id="backend-add-name" placeholder="name, as laptop" autocomplete="off" class="w-36 ${field}"><input id="backend-add-host" placeholder="user@host" autocomplete="off" class="w-48 font-mono ${field}"></div>
       <div class="flex gap-2"><button type="button" data-backend-add-go class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Add</button><button type="button" data-backend-add-no class="rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800">Cancel</button></div>
@@ -1599,7 +1601,7 @@ function renderBackends() {
     <section data-key="chosen">${token}${sel ? backendSettings(sel) : ''}
       <p id="backend-note" data-key="note" class="mt-3 text-[11px] text-slate-300">${esc(backendNote)}</p></section></div>`);
 }
-// Run wbq backend <act> on the server with the token; done() where it was done. A refusal is said under the settings,
+// Run bosun backend <act> on the server with the token; done() where it was done. A refusal is said under the settings,
 // and the controls go back to what the state holds.
 async function backendAct(act, body, done) {
   const t = $('token') ? $('token').value.trim() : storedToken();
@@ -1682,7 +1684,7 @@ document.addEventListener('change', (e) => {
 });
 
 // ---- Agent delegation (#113): its state in the header; its pane with Check now, Stop and Start. The watcher does the
-// checking (web/delegate.py); the buttons run the fixed `wbq delegate …` on the server, with the token, as Stop does. ----
+// checking (web/delegate.py); the buttons run the fixed `bosun delegate …` on the server, with the token, as Stop does. ----
 // The header shows it as a small agent symbol beside the live dot, as the dot shows the stream (the owner, on #114):
 // green when on, grey and ghosted (an outline, low opacity) when off, amber where the last check is more than two
 // intervals old (the interval in effect, #115), red where the window delegate is gone while it is on (nothing can be
@@ -1763,13 +1765,13 @@ function renderDelegatePane() {
     : '<p class="text-slate-500">None yet.</p>');
   const btn = (act, label, cls) => `<button type="button" data-delegate-act="${act}"${delegateBusy ? ' disabled' : ''} class="min-h-11 rounded border px-3 text-xs disabled:opacity-60 ${cls}">${label}</button>`;
   if (can) {
-    const token = storedToken() ? '' : `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="delegate-token" type="password" autocomplete="off" placeholder="WBQ_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>`;
+    const token = storedToken() ? '' : `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="delegate-token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>`;
     html += `<div class="mt-5 flex flex-wrap items-center gap-2">` + (d.on
       ? btn('check', 'Check now', 'border-slate-700 text-slate-300 hover:bg-slate-800') + btn('stop', 'Stop', 'border-rose-900 text-rose-300 hover:bg-rose-950')
       : `<input id="delegate-issues" inputmode="numeric" autocomplete="off" placeholder="issues awaited: 757 758" class="w-48 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none">` +
         btn('start', 'Start', 'border-slate-700 text-slate-300 hover:bg-slate-800')) + `</div>${token}`;
   } else {
-    html += '<p class="mt-5 text-[11px] text-slate-500">Start, Stop and Check now need a <code class="text-xs">WBQ_WEB_TOKEN</code> in <code class="text-xs">~/.config/wbq/web.env</code>; from the command line: <code class="text-xs">wbq delegate</code>.</p>';
+    html += '<p class="mt-5 text-[11px] text-slate-500">Start, Stop and Check now need a <code class="text-xs">BOSUN_WEB_TOKEN</code> in <code class="text-xs">~/.config/bosun/web.env</code>; from the command line: <code class="text-xs">bosun delegate</code>.</p>';
   }
   html += `<p class="mt-3 min-h-[1rem] text-[11px] text-slate-300">${esc(delegateNote)}</p>`;
   morph($('pane'), html);
@@ -1989,7 +1991,7 @@ function drawLog() {
     <span data-log-count class="w-14 text-xs tabular-nums text-slate-500">${v.query ? (v.hits.length ? `${v.hit + 1} of ${v.hits.length}` : 'none') : ''}</span>
     ${d.source ? `<a href="/api/log/${esc(v.key)}/raw" download class="text-xs text-sky-400 hover:underline">Raw</a>` : ''}</div>`;
   if (!d.source) {
-    html += `<p class="text-slate-500">${d.state === 'queued' ? 'It has not started.' : 'No log is kept of this build: it ran before wbq kept logs, or its output went to a file of its own, which the page does not read.'}</p>`;
+    html += `<p class="text-slate-500">${d.state === 'queued' ? 'It has not started.' : 'No log is kept of this build: it ran before bosun kept logs, or its output went to a file of its own, which the page does not read.'}</p>`;
   } else {
     html += `<div data-log-body class="max-h-[70vh] overflow-auto rounded border border-slate-800 bg-slate-950 py-1 font-mono text-xs leading-5 text-slate-300">${d.sections.map((s, x) => {
       const from = Math.max(s.start, d.first), rows = [];
@@ -2138,7 +2140,7 @@ function setCharts(open) {
 // ---- the left panel hidden by choice on a wide screen (#110), as VS Code's side bar: the header's button or Ctrl+B
 // (⌘B on a Mac) hides it and the activity takes the width, and again shows it; not while a text field has the focus.
 // The choice is kept in this browser. On a phone the same button and key slide the panel over the page. ----
-const PANEL_KEY = 'wbq-web.panel';
+const PANEL_KEY = 'bosun-web.panel';
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
 function panelShown(kept) {
   return kept !== 'hidden';
@@ -2307,7 +2309,7 @@ document.addEventListener('click', (e) => {
 // Enter or Space: it is a button) folds or unfolds its group, and that group's choice is kept; a group never chosen
 // takes its default. While a word, an outcome or a time picks rows, a group that holds a match is open whatever its
 // choice, as a session is whose build matches (#59).
-const FOLD_KEY = 'wbq-web.groups', OLD_FOLD_KEY = 'wbq-web.folded';
+const FOLD_KEY = 'bosun-web.groups', OLD_FOLD_KEY = 'bosun-web.folded';
 // The choices kept, { group: true (shut) or false (open) }. Before #105 the page kept a list of the groups a click had
 // shut, open being the default: those are read as choices to shut, and the others take the new default.
 function foldChoices(kept, old) {
@@ -2398,8 +2400,8 @@ const TOAST_MAX = 3;
 const QUEUE_PLURAL = { builds: 'builds', sessions: 'sessions', plans: 'planner rounds' };
 const VERB_PLURAL = { 'waits for you': 'wait for you' };
 const KIND_WORD = { added: 'queued', failed: 'failed', done: 'done' };
-const BELL_KEY = 'wbq-web.notices';
-const NOTICE_KINDS_KEY = 'wbq-web.notice-kinds';
+const BELL_KEY = 'bosun-web.notices';
+const NOTICE_KINDS_KEY = 'bosun-web.notice-kinds';
 // A job as a notice names it: a build by its id and label (b116 issue-757/757-el9), a session or planner round by its label.
 function noticeName(j) {
   return j.queue === 'builds' ? `b${j.id} ${j.label}` : j.label;

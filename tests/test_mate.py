@@ -1,5 +1,5 @@
 """The agent of Agent delegation is the Mate (#116): the symbol's tooltip and aria-label, the pane's line under its title
-and `wbq delegate` say Mate; "Agent delegation" stays the feature's name. app.js's functions run in node, with the few
+and `bosun delegate` say Mate; "Agent delegation" stays the feature's name. app.js's functions run in node, with the few
 things of the page they touch as stand-ins."""
 import json
 import shutil
@@ -15,7 +15,7 @@ NODE = shutil.which('node')
 
 
 class Show(unittest.TestCase):
-    def test_wbq_delegate_begins_mate_on_or_mate_off(self):
+    def test_bosun_delegate_begins_mate_on_or_mate_off(self):
         self.assertEqual(delegate.show({}, NOW, False).splitlines()[0], 'Mate: off')
         st = {'on': True, 'since': NOW - 3600, 'issues': [], 'last_check': NOW - 120}
         self.assertRegex(delegate.show(st, NOW, True).splitlines()[0], r'^Mate: on since \d{4}-\d\d-\d\d \d\d:\d\d, checked 2m ago$')

@@ -16,18 +16,18 @@ from helpers import NOW, REPO, SAMPLES, WEB, on_samples, server
 CAP = '/usr/bin/systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -- '
 START = 'Start time: Wed Dec  9 08:00:00 2026\nEnd time: Wed Dec  9 08:10:00 2026\n'
 # Finished builds, as tsp -l prints them, and the first line of each one's tsp -i: tests that fail (101); killed by
-# the kernel under its cap (137, through wbq run-build's shell); wbq run-build itself killed by a signal (-1, tsp -i
-# tells which); not run (-1, tsp -i "died with exit code -1"); timed out (124); stopped by wbq stop (tsp -k: signal 15).
+# the kernel under its cap (137, through bosun run-build's shell); bosun run-build itself killed by a signal (-1, tsp -i
+# tells which); not run (-1, tsp -i "died with exit code -1"); timed out (124); stopped by bosun stop (tsp -k: signal 15).
 BUILDS = {
-    20: ('101', '[issue-30/test]/home/user/.local/bin/wbq run-build ' + CAP + 'cargo test', 'died with exit code 101'),
-    21: ('137', '[issue-30/suite]/home/user/.local/bin/wbq run-build ' + CAP + 'cargo test', 'died with exit code 137'),
-    22: ('-1', '[issue-30/lint]/home/user/.local/bin/wbq run-build cargo clippy', 'killed by signal 9'),
+    20: ('101', '[issue-30/test]/home/user/.local/bin/bosun run-build ' + CAP + 'cargo test', 'died with exit code 101'),
+    21: ('137', '[issue-30/suite]/home/user/.local/bin/bosun run-build ' + CAP + 'cargo test', 'died with exit code 137'),
+    22: ('-1', '[issue-30/lint]/home/user/.local/bin/bosun run-build cargo clippy', 'killed by signal 9'),
     23: ('-1', '[issue-30/fmt]/no/such/thing', 'died with exit code -1'),
-    24: ('124', '[issue-30/hang]/home/user/.local/bin/wbq run-build timeout 600 cargo test', 'died with exit code 124'),
-    25: ('-1', '[issue-30/rpm]/home/user/.local/bin/wbq run-build sh rpm.sh', 'killed by signal 15'),
-    26: ('143', '[issue-30/doc]/home/user/.local/bin/wbq run-build cargo doc', 'died with exit code 143'),
+    24: ('124', '[issue-30/hang]/home/user/.local/bin/bosun run-build timeout 600 cargo test', 'died with exit code 124'),
+    25: ('-1', '[issue-30/rpm]/home/user/.local/bin/bosun run-build sh rpm.sh', 'killed by signal 15'),
+    26: ('143', '[issue-30/doc]/home/user/.local/bin/bosun run-build cargo doc', 'died with exit code 143'),
 }
-LIST = ''.join(f'{i}   finished   /var/tmp/wbq/ts-out.X{i} {e}        600.00/1.00/1.00 {c}\n'
+LIST = ''.join(f'{i}   finished   /var/tmp/bosun/ts-out.X{i} {e}        600.00/1.00/1.00 {c}\n'
                for i, (e, c, _) in BUILDS.items())
 STOPPED = '2026-12-09T08:09:00+00:00 issue-30/rpm: b25 stopped by the owner, from 10.0.0.2: tsp -k; its log is kept\n'
 
@@ -164,10 +164,10 @@ class Page(unittest.TestCase):
                          [30, {'fold': True, 'n': 3, 'failed': 1, 'open': False}, 27])
 
 
-class Wbq(unittest.TestCase):
-    """wbq's own list: a finished build's exit status, plainly, or the fault that ended it."""
+class Bosun(unittest.TestCase):
+    """bosun's own list: a finished build's exit status, plainly, or the fault that ended it."""
 
-    def test_wbq_shows_the_exit_status_or_the_fault(self):
+    def test_bosun_shows_the_exit_status_or_the_fault(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         shutil.copytree(os.path.join(SAMPLES, 'tsp'), os.path.join(d, 'tsp'))
@@ -179,7 +179,7 @@ class Wbq(unittest.TestCase):
         bin_ = os.path.join(d, 'bin')
         os.makedirs(bin_)
         with open(os.path.join(bin_, 'tsp'), 'w') as f:
-            f.write('#!/bin/sh\nq=$(basename "$TS_SOCKET" .sock); s=$WBQ_TEST_SAMPLES/tsp\n'
+            f.write('#!/bin/sh\nq=$(basename "$TS_SOCKET" .sock); s=$BOSUN_TEST_SAMPLES/tsp\n'
                     'case $1 in -l) cat "$s/$q-l.txt" ;; -i) cat "$s/$q-i-$2.txt" 2>/dev/null ;; '
                     '-S) [ $# = 1 ] && cat "$s/$q-S.txt" ;; esac\n')
         os.chmod(os.path.join(bin_, 'tsp'), 0o755)
@@ -188,16 +188,16 @@ class Wbq(unittest.TestCase):
         with open(os.path.join(root, 'watch', 'watch.log'), 'a') as f:
             f.write(STOPPED)
         env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': d, 'TZ': 'UTC', 'LC_ALL': 'C',
-               'WBQ_ROOT': root, 'WBQ_WEB_DIR': WEB, 'WBQ_TEST_SAMPLES': d, 'WBQ_TEST_NOW': str(NOW),
-               'WBQ_CONFIG': os.path.join(d, 'config')}
-        r = subprocess.run([os.path.join(REPO, 'wbq'), 'builds', 'done'], env=env, capture_output=True, text=True,
+               'BOSUN_ROOT': root, 'BOSUN_WEB_DIR': WEB, 'BOSUN_TEST_SAMPLES': d, 'BOSUN_TEST_NOW': str(NOW),
+               'BOSUN_CONFIG': os.path.join(d, 'config')}
+        r = subprocess.run([os.path.join(REPO, 'bosun'), 'builds', 'done'], env=env, capture_output=True, text=True,
                            timeout=60)
         self.assertEqual((r.returncode, r.stderr), (0, ''))
         got = {int(x.split()[1]): x[14:24].rstrip() for x in r.stdout.splitlines()[1:]}
         self.assertEqual(got, {5: 'exit 0', 6: 'exit 2', 20: 'exit 101', 21: 'signal 9', 22: 'signal 9',
                                23: 'not run', 24: 'timed out', 25: 'stopped', 26: 'signal 15'})
         self.assertNotRegex(r.stdout, r'failed|done')
-        r = subprocess.run([os.path.join(REPO, 'wbq'), 'builds'], env=env, capture_output=True, text=True, timeout=60)
+        r = subprocess.run([os.path.join(REPO, 'bosun'), 'builds'], env=env, capture_output=True, text=True, timeout=60)
         self.assertNotIn('exit 101', r.stdout)   # finished jobs only when asked, as before
 
 

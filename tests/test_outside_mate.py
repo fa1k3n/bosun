@@ -1,6 +1,6 @@
-"""The First Mate's own session is not outside the queue (#123): the claude that wbq delegate start opened in the window
-delegate, or one with WBQ_SESSION=delegate in its environment, is left out of the sessions outside, on the page, in its
-counts and in wbq sessions. What it runs is not: a wb start or a claude it runs outside the queue is a session outside,
+"""The First Mate's own session is not outside the queue (#123): the claude that bosun delegate start opened in the window
+delegate, or one with BOSUN_SESSION=delegate in its environment, is left out of the sessions outside, on the page, in its
+counts and in bosun sessions. What it runs is not: a wb start or a claude it runs outside the queue is a session outside,
 and a session it queued is the queue's, as before. The process table, task-spooler and tmux are stand-ins."""
 import os
 import shutil
@@ -20,7 +20,7 @@ HOST = [
     (10, 1, ['tmux', 'new-session', '-d', '-s', 'watchbill'], 'S', BTIME, 8, None, 0),
     # the window delegate: the Mate's claude, a wb start and a claude it runs through its shells
     (11, 10, ['-bash'], 'S', T - 600, 4, 5, 0),
-    (12, 11, ['claude', '--model', 'opus', '--settings', '/var/tmp/wbq/claude-settings.json'], 'S', T - 500, 800, 5, 60),
+    (12, 11, ['claude', '--model', 'opus', '--settings', '/var/tmp/bosun/claude-settings.json'], 'S', T - 500, 800, 5, 60),
     (13, 12, SHELL, 'S', T, 4, None, 0),
     (14, 13, ['wb', 'start', 'reviewer', '122-x'], 'S', T + 1, 30, None, 1),
     (15, 14, ['claude', '--model', 'sonnet', '-p', 'review'], 'S', T + 2, 600, None, 20),
@@ -83,7 +83,7 @@ class Found(unittest.TestCase):
 
 
 class ByItsEnvironment(unittest.TestCase):
-    """With no tmux pane to tell it, the Mate is known by WBQ_SESSION=delegate; its children have it too."""
+    """With no tmux pane to tell it, the Mate is known by BOSUN_SESSION=delegate; its children have it too."""
     @classmethod
     def setUpClass(cls):
         cls.proc = fake_proc([
@@ -92,10 +92,10 @@ class ByItsEnvironment(unittest.TestCase):
             (51, 50, SHELL, 'S', T + 5, 4, None, 0),
             (52, 51, ['wb', 'start', 'reviewer', '122-x'], 'S', T + 6, 30, None, 1),
             (60, 1, ['claude', '--model', 'opus'], 'S', T + 9, 700, None, 2)])
-        environ(cls.proc, 50, HOME='/home/user', WBQ_SESSION='delegate')
-        environ(cls.proc, 51, WBQ_SESSION='delegate')
-        environ(cls.proc, 52, WBQ_SESSION='delegate')
-        environ(cls.proc, 60, WBQ_SESSION='issue-12')
+        environ(cls.proc, 50, HOME='/home/user', BOSUN_SESSION='delegate')
+        environ(cls.proc, 51, BOSUN_SESSION='delegate')
+        environ(cls.proc, 52, BOSUN_SESSION='delegate')
+        environ(cls.proc, 60, BOSUN_SESSION='issue-12')
         cls.found = [e['pid'] for e in outside.scan(cls.proc, tsp=tsp, panes=lambda: '')]
 
     @classmethod
@@ -137,10 +137,10 @@ class Page(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which('sh'), 'no sh')
-class Wbq(unittest.TestCase):
+class Bosun(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from test_wbq import Base
+        from test_bosun import Base
         Base.setUpClass.__func__(cls)
         start = int(time.time()) - 600
         cls.proc = fake_proc([
@@ -153,15 +153,15 @@ class Wbq(unittest.TestCase):
         cls.panes = os.path.join(cls.dir, 'panes')
         with open(cls.panes, 'w') as f:
             f.write('watchbill:delegate /dev/pts/5\n')
-        cls.env.update(WBQ_PROC=cls.proc, WBQ_TEST_PANES=cls.panes)
+        cls.env.update(BOSUN_PROC=cls.proc, BOSUN_TEST_PANES=cls.panes)
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.dir)
         shutil.rmtree(cls.proc)
 
-    def test_wbq_sessions_does_not_list_the_mate(self):
-        r = subprocess.run([os.path.join(REPO, 'wbq'), 'sessions'], env=self.env, capture_output=True, text=True,
+    def test_bosun_sessions_does_not_list_the_mate(self):
+        r = subprocess.run([os.path.join(REPO, 'bosun'), 'sessions'], env=self.env, capture_output=True, text=True,
                            timeout=60)
         self.assertEqual(r.stderr, '')
         lines = r.stdout.splitlines()

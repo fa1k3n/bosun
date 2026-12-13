@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""The ETA of the sessions queue: the one place its rule is kept. The dashboard (server.py) imports it, and wbq runs it
-for its ETA column and the medians of wbq -v. It changes nothing and asks no network. Python's standard library only.
+"""The ETA of the sessions queue: the one place its rule is kept. The dashboard (server.py) imports it, and bosun runs it
+for its ETA column and the medians of bosun -v. It changes nothing and asks no network. Python's standard library only.
 
 The rule. A session runs from its "started as" line to its "finished" line in the watcher's log; one under 5 minutes
-did no work and is left out. A piece is sized by the first of WBQ_SIZES among its issue's labels, else "other"; a label
+did no work and is left out. A piece is sized by the first of BOSUN_SIZES among its issue's labels, else "other"; a label
 with under 3 sessions takes the median of all, and with no history at all 2 hours. A running session ends at its
 median; a queued one takes the slot that is free first; a blocked piece assigned to the bot follows its blockers, the
 earliest ready first, and a piece whose blockers have no ETA has none.
@@ -11,7 +11,7 @@ earliest ready first, and a piece whose blockers have no ETA has none.
 An outside `wb start <role>` (#109) takes the median of that role's earlier runs the watcher saw, from its "ended" lines
 of the log (outside.py), and has no ETA under 3 of them.
 
-Run as a program, it reads wbq's lines on standard input, one fact a line:
+Run as a program, it reads bosun's lines on standard input, one fact a line:
   N <now> <slots>                     the time (epoch) and the sessions queue's slots
   L <issue> <state> <bot> <labels...> a line of the watcher's issues file
   H <time> <name>: <text>             a line of the watcher's log
@@ -199,7 +199,7 @@ def forecast(now, sessions, nslots, hist, issues, blk, sizes):
     return eta, held, meds
 
 
-# ---- wbq's lines ----
+# ---- bosun's lines ----
 
 def hm(s):
     s = int(s)
@@ -212,8 +212,9 @@ def at(t, now):
     return time.strftime('%H:%M' if same else '%a %H:%M', lt)
 
 
-def wbq_lines(lines, sizes):
-    """wbq's input lines in, its output lines out (see the top of this file)."""
+def facts(lines):
+    """bosun's input lines read: (now, slots, issues, log, sessions, blocked). A line of another kind is passed over
+    (runs.py reads the same lines, and more)."""
     now, nslots, issues, log, sessions, blk = int(time.time()), 2, {}, [], [], {}
     for line in lines:
         f = line.split()
@@ -231,6 +232,12 @@ def wbq_lines(lines, sizes):
             sessions.append({'state': f[1], 'label': f[2], 'start': now - ran})
         elif f[0] == 'B' and len(f) >= 2 and f[1].startswith('issue-') and f[1][6:].isdigit():
             blk[int(f[1][6:])] = [int(x) for x in f[2:] if x.isdigit()]
+    return now, nslots, issues, log, sessions, blk
+
+
+def bosun_lines(lines, sizes):
+    """bosun's input lines in, its output lines out (see the top of this file)."""
+    now, nslots, issues, log, sessions, blk = facts(lines)
     hist = history(log)
     eta, held, _ = forecast(now, sessions, nslots, hist, issues, blk, sizes)
     out = []
@@ -258,7 +265,7 @@ def main():
     except locale.Error:
         pass
     sizes = (sys.argv[1] if len(sys.argv) > 1 else 'feature enhancement defect').split()
-    for line in wbq_lines(sys.stdin.read().splitlines(), sizes):
+    for line in bosun_lines(sys.stdin.read().splitlines(), sizes):
         print(line)
 
 

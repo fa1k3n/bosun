@@ -1,5 +1,5 @@
 [Unit]
-Description=wbq: watch GitHub and the sessions every 2 minutes
+Description=bosun: watch GitHub and the sessions every 2 minutes
 
 [Timer]
 OnBootSec=2min

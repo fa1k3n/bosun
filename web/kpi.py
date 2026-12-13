@@ -5,7 +5,7 @@ for a person and what they cost. Python's standard library only.
 Two halves. The watcher runs `kpi.py fetch` on each pass, which asks GitHub and keeps what it needs in $W/kpi/, so that
 the dashboard asks no network:
   issues.json     every issue: number, state, title, milestone, updatedAt, labels (each pass)
-  found-in.json   the issues labelled defect on the project (WBQ_PROJECT, 4, of the repository's owner): number, state,
+  found-in.json   the issues labelled defect on the project (BOSUN_PROJECT, 4, of the repository's owner): number, state,
                   "Found in", labels, milestone. The project is asked at most every 15 minutes, as it is a heavy call;
                   where a call fails, the last good copy is kept
   comments.json   of each issue of the milestones from 0.13.0 on, the marks of its comments: the time and the kind only
@@ -28,7 +28,7 @@ import sys
 import time
 from datetime import datetime
 
-PROJECT = os.environ.get('WBQ_PROJECT', '4')
+PROJECT = os.environ.get('BOSUN_PROJECT', '4')
 PROJECT_EVERY = 900          # seconds between two asks of the project, and of the plans' refs
 FROM = (0, 13, 0)            # the first milestone whose comments are read
 ROLES = ('planner', 'tester', 'coder', 'reviewer', 'fixer', 'session')
@@ -173,7 +173,7 @@ def fetch(w, repo, bot, checkout, dry=False, now=None, gh=run_gh, git=run_git):
             put('found-in.json', {'t': now, 'items': items})
             said.append(f'{len(items)} defects of project {PROJECT}, {sum(1 for i in items if i["found_in"])} with Found in')
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
-            print(f'wbq kpi: project {PROJECT} was not read ({e}); the last copy is kept', file=sys.stderr)
+            print(f'bosun kpi: project {PROJECT} was not read ({e}); the last copy is kept', file=sys.stderr)
             said.append(f'project {PROJECT} not read; the last copy kept')
     if now - asked.get('plans', 0) >= PROJECT_EVERY:
         if dry:
@@ -193,7 +193,7 @@ def fetch(w, repo, bot, checkout, dry=False, now=None, gh=run_gh, git=run_git):
         try:
             text = gh('api', '--paginate', f'repos/{repo}/issues/{i["number"]}/comments?per_page=100', '-q', COMMENT_MARKS)
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-            print(f'wbq kpi: the comments of #{key} were not read ({e})', file=sys.stderr)
+            print(f'bosun kpi: the comments of #{key} were not read ({e})', file=sys.stderr)
             continue
         comments[key] = {'updated': i['updated'], 'marks': marks(text, owner, bot) if ours else [],
                          'session': last_session(text)}
@@ -311,7 +311,7 @@ def type_of(labels):
 
 
 def merges(prs):
-    """The merge of each issue's pull request, as wbq's pr_of: the first (newest) whose branch is issue-<n>-...."""
+    """The merge of each issue's pull request, as bosun's pr_of: the first (newest) whose branch is issue-<n>-...."""
     out = {}
     for p in prs:
         m = re.match(r'^issue-(\d+)-', p['branch'])
@@ -437,7 +437,7 @@ def main(argv):
         try:
             said = fetch(w, repo, bot, checkout, dry=dry)
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
-            print(f'wbq kpi: {e}', file=sys.stderr)
+            print(f'bosun kpi: {e}', file=sys.stderr)
             return 1
         if dry:
             for s in said:

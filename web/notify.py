@@ -11,9 +11,9 @@ as the title "Question: <label>" and the question in one line, and a tap opens i
 A later, new stop of the same label is a new session, so a new row. A send that fails is said once in the log and is
 tried again on the next pass; it never stops the watcher's pass.
 
-The settings are in ~/.config/wbq/notify.env (WBQ_CONFIG for the folder), KEY=value lines, read on each pass:
-WBQ_NOTIFY_SERVER (the ntfy server's address, e.g. https://ntfy.sh), WBQ_NOTIFY_TOPIC (a secret: whoever knows it
-reads the notifications) and WBQ_NOTIFY_PAGE (the page's address on the phone, optional). Off unless the server and
+The settings are in ~/.config/bosun/notify.env (BOSUN_CONFIG for the folder), KEY=value lines, read on each pass:
+BOSUN_NOTIFY_SERVER (the ntfy server's address, e.g. https://ntfy.sh), BOSUN_NOTIFY_TOPIC (a secret: whoever knows it
+reads the notifications) and BOSUN_NOTIFY_PAGE (the page's address on the phone, optional). Off unless the server and
 the topic are set. The topic is never printed: each line this prints is a line for the watcher's log.
 Python's standard library only.
 """
@@ -26,10 +26,10 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import resources as res  # noqa: E402  the settings' folder, ~/.config/wbq
+import resources as res  # noqa: E402  the settings' folder, ~/.config/bosun
 import server  # noqa: E402  the rows of Waits for you, as the page has them
 
-KEYS = {'WBQ_NOTIFY_SERVER': 'server', 'WBQ_NOTIFY_TOPIC': 'topic', 'WBQ_NOTIFY_PAGE': 'page'}
+KEYS = {'BOSUN_NOTIFY_SERVER': 'server', 'BOSUN_NOTIFY_TOPIC': 'topic', 'BOSUN_NOTIFY_PAGE': 'page'}
 TIMEOUT = 10   # seconds a send may take
 SENT = "waits for you; notified the owner's phone"
 FAILED = 'waits for you; the notification failed'

@@ -10,10 +10,11 @@ jobs:
     runs-on: ubuntu-latest
     container: registry.fedoraproject.org/fedora:latest
     steps:
-      - name: Install ShellCheck, Python and node (the page's pure functions, tests/test_motion.py)
-        run: dnf install -y --setopt=install_weak_deps=False ShellCheck python3 gawk /usr/bin/node
+      - name: Install ShellCheck, Python, node (the page's pure functions, tests/test_motion.py), git, tsp and cmp (the rename and bosun run, #128)
+        run: dnf install -y --setopt=install_weak_deps=False ShellCheck python3 gawk /usr/bin/node git-core task-spooler diffutils
       - uses: actions/checkout@v4
       - name: ShellCheck
-        run: shellcheck wbq install.sh web/build-css.sh && shellcheck -s bash wbq.bash
+        run: shellcheck bosun install.sh web/build-css.sh && shellcheck -s bash bosun.bash
       - name: Unit tests
-        run: python3 -m unittest discover -s tests -v
+        # The container runs as root over a checkout it does not own: git asks to be told that it is safe.
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE" && python3 -m unittest discover -s tests -v

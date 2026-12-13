@@ -107,8 +107,8 @@ class WaysOut(unittest.TestCase):
 
 def finished_line(label, ident, start, end):
     t = time.strftime
-    return (f'{ident}   finished   /var/tmp/wbq/ts-out.ZZ 0        600.00/0.10/0.20 '
-            f'[{label}]/home/user/.local/bin/wbq run-session {label} x.md\n',
+    return (f'{ident}   finished   /var/tmp/bosun/ts-out.ZZ 0        600.00/0.10/0.20 '
+            f'[{label}]/home/user/.local/bin/bosun run-session {label} x.md\n',
             f'Command: x\nSlots required: 1\nEnqueue time: {t("%a %b %d %H:%M:%S %Y", time.localtime(start - 60))}\n'
             f'Start time: {t("%a %b %d %H:%M:%S %Y", time.localtime(start))}\n'
             f'End time: {t("%a %b %d %H:%M:%S %Y", time.localtime(end))}\nTime run: 600.000000s\n')

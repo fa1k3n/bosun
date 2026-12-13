@@ -1,7 +1,7 @@
 """A notification to the owner's phone (#90): a row coming into Waits for you (#83) sends one, once, from the watcher's
 pass. The rows are the page's own (server.for_you_now, the same as collect()'s). The text is the row's label and "waits
 for you", never words of the decision; a tap opens the page. Off unless the server's address and the topic are set in
-~/.config/wbq/notify.env. The topic is a secret: it is never in the log nor in what the watcher prints.
+~/.config/bosun/notify.env. The topic is a secret: it is never in the log nor in what the watcher prints.
 Once is remembered in the watcher's log. The sender is a stand-in, an HTTP server on 127.0.0.1; nothing real is asked."""
 import os
 import re
@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from helpers import NO_PROC, NOW, WEB, eta, on_samples, server
-from test_watch_report import FAKES, WBQ
+from test_watch_report import FAKES, BOSUN
 
 import notify
 
@@ -49,15 +49,15 @@ class Sender:
 class Settings(unittest.TestCase):
     def test_off_unless_the_server_and_the_topic_are_set(self):
         self.assertIsNone(notify.settings(''))
-        self.assertIsNone(notify.settings('WBQ_NOTIFY_SERVER=https://ntfy.sh\n'))
-        self.assertIsNone(notify.settings(f'WBQ_NOTIFY_TOPIC={TOPIC}\n'))
-        self.assertIsNone(notify.settings(f'WBQ_NOTIFY_SERVER=\nWBQ_NOTIFY_TOPIC={TOPIC}\n'))
+        self.assertIsNone(notify.settings('BOSUN_NOTIFY_SERVER=https://ntfy.sh\n'))
+        self.assertIsNone(notify.settings(f'BOSUN_NOTIFY_TOPIC={TOPIC}\n'))
+        self.assertIsNone(notify.settings(f'BOSUN_NOTIFY_SERVER=\nBOSUN_NOTIFY_TOPIC={TOPIC}\n'))
 
     def test_the_settings(self):
-        self.assertEqual(notify.settings(f'# the phone\nWBQ_NOTIFY_SERVER=https://ntfy.sh/\nWBQ_NOTIFY_TOPIC="{TOPIC}"\n'
-                                         f'WBQ_NOTIFY_PAGE={PAGE}\n'),
+        self.assertEqual(notify.settings(f'# the phone\nBOSUN_NOTIFY_SERVER=https://ntfy.sh/\nBOSUN_NOTIFY_TOPIC="{TOPIC}"\n'
+                                         f'BOSUN_NOTIFY_PAGE={PAGE}\n'),
                          {'server': 'https://ntfy.sh', 'topic': TOPIC, 'page': PAGE})
-        self.assertEqual(notify.settings(f'WBQ_NOTIFY_SERVER=https://ntfy.sh\nWBQ_NOTIFY_TOPIC={TOPIC}\n')['page'], None)
+        self.assertEqual(notify.settings(f'BOSUN_NOTIFY_SERVER=https://ntfy.sh\nBOSUN_NOTIFY_TOPIC={TOPIC}\n')['page'], None)
 
 
 class Once(unittest.TestCase):
@@ -104,8 +104,8 @@ class Watch(unittest.TestCase):
                 f.write(text)
             os.chmod(os.path.join(bin_, name), 0o755)
         cls.env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': cls.dir, 'TZ': 'UTC',
-                   'LC_ALL': 'C', 'WBQ_WEB_DIR': WEB, 'WBQ_REPO': 'example/repo', 'WBQ_BOT': 'the-bot',
-                   'WBQ_PROC': NO_PROC, 'WBQ_CHECKOUT': os.path.join(cls.dir, 'no-checkout')}
+                   'LC_ALL': 'C', 'BOSUN_WEB_DIR': WEB, 'BOSUN_REPO': 'example/repo', 'BOSUN_BOT': 'the-bot',
+                   'BOSUN_PROC': NO_PROC, 'BOSUN_CHECKOUT': os.path.join(cls.dir, 'no-checkout')}
 
     @classmethod
     def tearDownClass(cls):
@@ -139,12 +139,12 @@ class Watch(unittest.TestCase):
             f.write(text)
 
     def on(self, server_url=None):
-        self.set(f'WBQ_NOTIFY_SERVER={server_url or self.sender.url}\nWBQ_NOTIFY_TOPIC={TOPIC}\nWBQ_NOTIFY_PAGE={PAGE}\n')
+        self.set(f'BOSUN_NOTIFY_SERVER={server_url or self.sender.url}\nBOSUN_NOTIFY_TOPIC={TOPIC}\nBOSUN_NOTIFY_PAGE={PAGE}\n')
 
     def watch(self, *args):
-        r = subprocess.run([WBQ, 'watch', *args], env={
-            **self.env, 'WBQ_ROOT': self.root, 'WBQ_REPORTS': os.path.join(self.root, 'reports'),
-            'WBQ_CONFIG': os.path.join(self.root, 'config'), 'WBQ_TEST_TSP': os.path.join(self.root, 'tsp')},
+        r = subprocess.run([BOSUN, 'watch', *args], env={
+            **self.env, 'BOSUN_ROOT': self.root, 'BOSUN_REPORTS': os.path.join(self.root, 'reports'),
+            'BOSUN_CONFIG': os.path.join(self.root, 'config'), 'BOSUN_TEST_TSP': os.path.join(self.root, 'tsp')},
             capture_output=True, text=True, timeout=60)
         self.assertNotIn(TOPIC, r.stdout + r.stderr)
         return r
@@ -179,13 +179,13 @@ class Watch(unittest.TestCase):
 
     def test_off_unless_set(self):
         self.watch()
-        self.set('WBQ_NOTIFY_SERVER=\n')
+        self.set('BOSUN_NOTIFY_SERVER=\n')
         self.watch()
         self.assertEqual(self.sender.got, [])
         self.assertFalse([x for x in self.logged() if 'waits for you' in x])
 
     def test_without_the_page_no_click(self):
-        self.set(f'WBQ_NOTIFY_SERVER={self.sender.url}\nWBQ_NOTIFY_TOPIC={TOPIC}\n')
+        self.set(f'BOSUN_NOTIFY_SERVER={self.sender.url}\nBOSUN_NOTIFY_TOPIC={TOPIC}\n')
         self.watch()
         self.assertEqual(self.sender.got, [{'path': f'/{TOPIC}', 'body': 'issue-651 waits for you', 'click': None}])
 

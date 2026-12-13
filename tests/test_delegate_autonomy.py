@@ -1,9 +1,9 @@
 """The First Mate's autonomy (#120): what the Mate may do without asking is one level, watch, recommend (the default) or
 act, each with its explanation, and at every level the same line of what it never does. It is kept in delegate.json as
-`autonomy`; a start keeps it, `wbq delegate start --autonomy <level>` and `wbq delegate autonomy <level>` set it, each
-change a line of the watcher's log and, while it is on, a line typed into the window. `wbq delegate` says it on a line
+`autonomy`; a start keeps it, `bosun delegate start --autonomy <level>` and `bosun delegate autonomy <level>` set it, each
+change a line of the watcher's log and, while it is on, a line typed into the window. `bosun delegate` says it on a line
 of its own; the Settings page has a dropdown under Agent delegation, saved at once; the pane shows it as a label. The
-interval's range is now 2 to 30 minutes. tmux and gh are stand-ins (test_delegate_wbq.py's); nothing real is asked."""
+interval's range is now 2 to 30 minutes. tmux and gh are stand-ins (test_delegate_bosun.py's); nothing real is asked."""
 import json
 import os
 import shutil
@@ -14,7 +14,7 @@ from unittest import mock
 
 from helpers import CONFIG, NOW
 from test_motion import const, function, read
-import test_delegate_wbq as base
+import test_delegate_bosun as base
 
 import delegate  # noqa: E402  (helpers puts web/ on the path)
 import resources  # noqa: E402
@@ -73,7 +73,7 @@ class Levels(unittest.TestCase):
         self.assertEqual(delegate.page({}, False)['autonomy'], delegate.autonomy_of({}))
         self.assertEqual(delegate.page({'autonomy': 'watch'}, False)['autonomy']['level'], 'watch')
 
-    def test_wbq_delegate_says_the_level_on_a_line_that_starts_autonomy(self):
+    def test_bosun_delegate_says_the_level_on_a_line_that_starts_autonomy(self):
         lines = delegate.show({}, NOW, False).splitlines()
         self.assertTrue(any(ln.startswith('autonomy: recommend ') for ln in lines), lines)
         on = {'on': True, 'since': SINCE, 'issues': [], 'last_check': NOW - 120, 'autonomy': 'watch'}
@@ -91,7 +91,7 @@ class Range(unittest.TestCase):
         self.assertEqual(resources.parse('delegate_every_min=1\n')['delegate_every_min'], 4)
 
     def test_no_text_says_1_to_30_or_a_check_at_each_pass(self):
-        for name in ('wbq', 'README.md', 'web/app.js', 'web/delegate.py', 'web/resources.py'):
+        for name in ('bosun', 'README.md', 'web/app.js', 'web/delegate.py', 'web/resources.py'):
             with open(os.path.join(base.REPO, name), encoding='utf-8') as f:
                 text = f.read()
             self.assertNotIn('1 to 30', text, name)
@@ -99,60 +99,60 @@ class Range(unittest.TestCase):
 
 
 class Command(unittest.TestCase):
-    """wbq delegate start --autonomy and wbq delegate autonomy, through the stand-ins of test_delegate_wbq.py."""
+    """bosun delegate start --autonomy and bosun delegate autonomy, through the stand-ins of test_delegate_bosun.py."""
     setUpClass = base.Delegate.__dict__['setUpClass']
     tearDownClass = base.Delegate.__dict__['tearDownClass']
     setUp = base.Delegate.setUp
-    wbq, acts, typed, state, logged = (base.Delegate.wbq, base.Delegate.acts, base.Delegate.typed, base.Delegate.state,
+    bosun, acts, typed, state, logged = (base.Delegate.bosun, base.Delegate.acts, base.Delegate.typed, base.Delegate.state,
                                        base.Delegate.logged)
 
     def test_start_autonomy_sets_it_with_every_in_either_order(self):
-        r = self.wbq('delegate', 'start', '--autonomy', 'watch', '--every', '3', '757')
+        r = self.bosun('delegate', 'start', '--autonomy', 'watch', '--every', '3', '757')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.state()['autonomy'], self.state()['every'], self.state()['issues']), ('watch', 3, [757]))
         self.assertIn('delegate: autonomy watch, by the owner, from the command line', self.logged())
-        self.wbq('delegate', 'stop')
-        r = self.wbq('delegate', 'start', '--every', '5', '--autonomy', 'act', '757', '758')
+        self.bosun('delegate', 'stop')
+        r = self.bosun('delegate', 'start', '--every', '5', '--autonomy', 'act', '757', '758')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.state()['autonomy'], self.state()['every'], self.state()['issues']), ('act', 5, [757, 758]))
-        self.assertTrue(any(ln.startswith('autonomy: act (') for ln in self.wbq('delegate').stdout.splitlines()))
+        self.assertTrue(any(ln.startswith('autonomy: act (') for ln in self.bosun('delegate').stdout.splitlines()))
 
     def test_start_with_a_word_that_is_not_a_level_is_refused_with_the_levels_named(self):
         for bad in ('all', '', 'Watch'):
-            r = self.wbq('delegate', 'start', '--autonomy', bad, '757')
+            r = self.bosun('delegate', 'start', '--autonomy', bad, '757')
             self.assertEqual(r.returncode, 2, bad)
             self.assertIn('watch, recommend or act', r.stderr, bad)
             self.assertFalse(os.path.exists(os.path.join(self.root, 'delegate.json')))
             self.assertEqual(self.acts(), [])
-        self.assertEqual(self.wbq('delegate', 'start', '--autonomy').returncode, 2)
+        self.assertEqual(self.bosun('delegate', 'start', '--autonomy').returncode, 2)
 
     def test_start_every_1_is_refused_with_the_range_named(self):
-        r = self.wbq('delegate', 'start', '--every', '1', '757')
+        r = self.bosun('delegate', 'start', '--every', '1', '757')
         self.assertEqual(r.returncode, 2)
         self.assertIn('2 to 30', r.stderr)
         self.assertEqual(self.acts(), [])
 
     def test_a_start_and_a_stop_keep_the_level_set_before(self):
-        r = self.wbq('delegate', 'autonomy', 'act')
+        r = self.bosun('delegate', 'autonomy', 'act')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.wbq('delegate', 'start', '757')
+        self.bosun('delegate', 'start', '757')
         self.assertEqual(self.state()['autonomy'], 'act')
-        self.wbq('delegate', 'stop')
+        self.bosun('delegate', 'stop')
         self.assertEqual(self.state()['autonomy'], 'act')
 
     def test_autonomy_while_off_is_kept_and_logged_and_nothing_is_typed(self):
-        r = self.wbq('delegate', 'autonomy', 'watch')
+        r = self.bosun('delegate', 'autonomy', 'watch')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.state()['autonomy'], 'watch')
         self.assertFalse(self.state().get('on'))
         self.assertIn('delegate: autonomy watch, by the owner, from the command line', self.logged())
         self.assertEqual(self.typed(), [])
-        self.assertTrue(any(ln.startswith('autonomy: watch (') for ln in self.wbq('delegate').stdout.splitlines()))
+        self.assertTrue(any(ln.startswith('autonomy: watch (') for ln in self.bosun('delegate').stdout.splitlines()))
 
     def test_autonomy_while_on_is_typed_into_the_window(self):
-        self.wbq('delegate', 'start', '757')
+        self.bosun('delegate', 'start', '757')
         start = len(self.typed())
-        r = self.wbq('delegate', 'autonomy', 'act')
+        r = self.bosun('delegate', 'autonomy', 'act')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.typed()[start:], ['tmux send-keys -t watchbill:delegate -l [bosun] autonomy: act',
                                                 'tmux send-keys -t watchbill:delegate Enter'])
@@ -160,17 +160,17 @@ class Command(unittest.TestCase):
         self.assertIn('delegate: sent [bosun] autonomy: act', self.logged())
 
     def test_autonomy_while_on_with_no_window_is_kept_and_not_typed(self):
-        self.wbq('delegate', 'start', '757')
+        self.bosun('delegate', 'start', '757')
         open(os.path.join(self.root, 'windows'), 'w').close()
         start = len(self.typed())
-        self.assertEqual(self.wbq('delegate', 'autonomy', 'watch').returncode, 0)
+        self.assertEqual(self.bosun('delegate', 'autonomy', 'watch').returncode, 0)
         self.assertEqual(self.state()['autonomy'], 'watch')
         self.assertEqual(self.typed()[start:], [])
 
     def test_a_set_to_the_level_in_effect_changes_nothing_and_sends_nothing(self):
-        self.wbq('delegate', 'start', '757')
+        self.bosun('delegate', 'start', '757')
         start, logged = len(self.typed()), len(self.logged())
-        r = self.wbq('delegate', 'autonomy', 'recommend')
+        r = self.bosun('delegate', 'autonomy', 'recommend')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.typed()[start:], [])
         self.assertEqual(self.logged()[logged:], [])
@@ -178,24 +178,24 @@ class Command(unittest.TestCase):
 
     def test_a_word_that_is_not_a_level_is_refused(self):
         for args in (('autonomy', 'all'), ('autonomy',), ('autonomy', 'act', 'watch')):
-            r = self.wbq('delegate', *args)
+            r = self.bosun('delegate', *args)
             self.assertEqual(r.returncode, 2, args)
             self.assertIn('watch, recommend or act', r.stderr, args)
         self.assertFalse(os.path.exists(os.path.join(self.root, 'delegate.json')))
 
     def test_the_page_says_who_made_the_change(self):
-        r = subprocess.run([base.WBQ, 'delegate', 'autonomy', 'act'], capture_output=True, text=True, timeout=60,
-                           env={**self.env, 'WBQ_ROOT': self.root, 'WBQ_REPORTS': self.reports,
-                                'WBQ_DELEGATE_FROM': 'the page at 10.0.0.2'})
+        r = subprocess.run([base.BOSUN, 'delegate', 'autonomy', 'act'], capture_output=True, text=True, timeout=60,
+                           env={**self.env, 'BOSUN_ROOT': self.root, 'BOSUN_REPORTS': self.reports,
+                                'BOSUN_DELEGATE_FROM': 'the page at 10.0.0.2'})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('delegate: autonomy act, by the owner, from the page at 10.0.0.2', self.logged())
 
 
 class Server(unittest.TestCase):
-    """The page's dropdown runs the fixed `wbq delegate autonomy <level>` with the token; the level is one of three."""
+    """The page's dropdown runs the fixed `bosun delegate autonomy <level>` with the token; the level is one of three."""
     def setUp(self):
         with open(os.path.join(CONFIG, 'web.env'), 'w') as f:
-            f.write('WBQ_WEB_TOKEN=secret\n')
+            f.write('BOSUN_WEB_TOKEN=secret\n')
 
     def tearDown(self):
         try:
@@ -212,11 +212,11 @@ class Server(unittest.TestCase):
             code, obj = server.delegate_action(auth, 'autonomy', body, '10.0.0.2')
         return code, obj, popen
 
-    def test_the_dropdown_runs_wbq_delegate_autonomy_with_the_level(self):
+    def test_the_dropdown_runs_bosun_delegate_autonomy_with_the_level(self):
         for lv in ('watch', 'recommend', 'act'):
             code, obj, popen = self.run_(json.dumps({'level': lv}).encode())
             self.assertEqual(code, 200, obj)
-            self.assertEqual(popen.call_args[0][0], [server.WBQ, 'delegate', 'autonomy', lv])
+            self.assertEqual(popen.call_args[0][0], [server.BOSUN, 'delegate', 'autonomy', lv])
             self.assertIn('autonomy', obj)   # the level in effect, for the page
 
     def test_a_level_it_does_not_know_is_refused_and_nothing_runs(self):

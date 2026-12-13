@@ -1,121 +1,136 @@
 #!/bin/sh
-# wbq: the queues of the build server. Three task-spooler queues:
+# bosun: the queues of the build server. Three task-spooler queues:
 #   builds:   cargo, the containers, rpm.sh
 #   sessions: Claude sessions, each in a tmux window of the session "watchbill"
 #   plans:    planner rounds of wb (wb start planner), each in a window plan-<issue>
-# Each queue's slots are what fits the host, from what each kind of job needs (~/.config/wbq/resources), or a count
+# Each queue's slots are what fits the host, from what each kind of job needs (~/.config/bosun/resources), or a count
 # set there by hand; the watcher sets them on each pass. Sessions and builds are placed on backends (#126): this
-# machine, or machines over ssh, each with its own slots (~/.config/wbq/backends); the sessions' and builds' slots are
+# machine, or machines over ssh, each with its own slots (~/.config/bosun/backends); the sessions' and builds' slots are
 # the sum over the backends that may take work. The plans queue stays on this machine.
 #
-# wbq [show] [builds|sessions|plans] [running|queued|done] [<word>]
-#                                     one line a job: queue, id, state, label, time, and for a session its ETA:
-#                                     the end of a running one, the start and end of a queued one, and a line
-#                                     "held" for a blocked piece assigned to the bot; filters combine. Under
-#                                     "outside the queues", a line for each wb start, claude or Ollama runner running
-#                                     on the host that no queue started: its command, running or suspended, since when,
-#                                     its memory, its terminal (a tmux session:window, an ssh terminal) and its pid
-# wbq -v ...                          the same, with each job's command and the medians the ETA comes from
-# wbq -f ...                          the same, kept up to date every 5 seconds (Ctrl-c to stop)
-# wbq out [-f] <b|s|p><id>            the last lines of a job's output (b3 = build 3, s7 = session 7, p2 = plan 2):
-#                                     a build's log, /var/tmp/wbq/logs/b<id>.log; -f follows it, as tail -f
-#                                     (for a session or a plan, -f watches its window read-only)
-# wbq attach [-r] <name>              go into a session's tmux window (Ctrl-b d to leave it); -r only watches; a session
-#                                     on a backend over ssh is attached there (ssh -t <host> tmux attach ...)
-# wbq stop <b|s|p><id>                stop a build or a session, running or queued, as the page's Stop button does:
-#                                     a running build at once (tsp -k; its log is kept and says it was stopped); a
-#                                     running session cleanly, /exit sent to its window, and hard (tsp -k, its window
-#                                     killed) only if it has not ended within a minute; a queued job taken out of the
-#                                     queue (tsp -r), and a queued issue's session also unassigned from the bot, which
-#                                     comments [dequeued]. A planner round is refused: wb stop ends it. Each stop is a
-#                                     line in the watcher's log
-# wbq clear                           forget the finished jobs of the three queues
-# wbq move <name> [before|after <name>]
-#                                     a waiting job to the front of its queue, or just before or after another;
-#                                     the jobs between keep their order; each move is a line in the watcher's log
-# wbq build [--on <backend>] [--needs <word>,...] <label> <command...>
-#                                     queue a heavy build; prints its id. --on pins it to a backend, --needs names
-#                                     what the backend must have; on a backend over ssh it runs there, in
-#                                     <checkouts>/watchbill, under that backend's cap. A build queued from inside a
-#                                     session is labelled <session>/<label>, so `wbq <session>` shows both.
-#                                     A build's declared memory (builds_memory_gb) is its cap: it runs in a
-#                                     systemd-run --user scope with MemoryMax, and no swap, unless its command
-#                                     has a cap of its own (MemoryMax= or --memory). Each build keeps its own log,
-#                                     $WBQ_ROOT/logs/b<id>.log: its output as it runs, and a file its command wrote
-#                                     with > copied in at its end; the log goes when the queue forgets the job
-# wbq buildwait [--on ...] [--needs ...] <label> <command...>
-#                                     queue a heavy build and wait for it (for briefs); its exit status. It says the
-#                                     build's id on standard error, to read its log with wbq out b<id>
-# wbq session <name> <brief> [--on <backend>] [--needs <word>,...]
-#                                     queue a session: a window <name>, claude reading <brief>. The name is
-#                                     [A-Za-z0-9._-]+, not starting with a dot; the watcher ends the session when
-#                                     /var/tmp/<name>-report.md is written (for issue-<n>, /var/tmp/wb-<n>-report.md).
-#                                     It goes to the backend it is pinned to (--on; an unknown one is refused), else
-#                                     the first with a free session slot and every word of --needs; it waits while none
-#                                     can take it. On a backend over ssh, its window and its report are there
-# wbq backend                         the backends, one a line: name, reached by, state (online, asleep, drained,
-#                                     wb differs, unchecked), sessions and builds in use of their slots, what it has
-# wbq backend add <name> <user@host>  add a backend over ssh (sessions 1, builds 0, available when reachable,
-#                                     checkouts /var/tmp), and check it
-# wbq backend set <name> <key=value>...
-#                                     change a backend: sessions, builds, build_memory_gb, available (always or
-#                                     reachable), has (the owner's words, between commas), checkouts, host, drain
-# wbq backend drain|check|remove <name>
-#                                     drain: what runs there finishes, nothing new is sent (set drain=0 undoes it);
-#                                     check: reach it now and say what holds (the watcher checks each every 10 minutes);
-#                                     remove: refused while a job runs there
-# wbq enqueue <issue>                 queue a session that takes the issue from where it stands to ready,
-#                                     from the brief ~/.config/wbq/enqueue.md; -n shows the brief, queues nothing.
-#                                     The bot is assigned to the issue and comments [enqueued], then [started]
-# wbq plan [-n] <issue> [<plan>]      queue a planner round: in the checkout, the job by wb add --from github <issue> and
-#                                     the plan by wb plan <job> -b <plan> where they are not there, then wb start planner
-#                                     <plan> in a window plan-<issue>. The plan's name is by default <issue>-<words>, the
-#                                     first three words of over 3 letters of the issue's title. -n says what it would do.
-#                                     The watcher closes the window after the round's [end] and comments [planned]
-# wbq --version                       the revision of wbq that is installed
-# wbq delegate [start [--every <minutes>] [--autonomy <level>] <issue>...|stop|check|autonomy <level>]
-#                                     Agent delegation (#113): start opens the window delegate (outside the queues' slots,
-#                                     claude --model opus), where the Mate runs (#116), and types "Read
-#                                     /var/tmp/delegate-brief.md and run it."; the brief names the issues. While it is on,
-#                                     the watcher checks GitHub every n minutes (web/delegate.py has what it reads) and
-#                                     types each change into the window, once, as "[bosun] <what changed>", and as a line
-#                                     of its log. The interval is the setting delegate_every_min (2 to 30, 4 by default),
-#                                     or --every for that start (#115); the check runs at the watcher's passes, every
-#                                     2 minutes. check checks now; stop sends /exit, closes the window and sets it off;
-#                                     with no word, the state, the autonomy on a line "autonomy: <level> (...)". The
-#                                     autonomy (#120), what the Mate may do without asking, is watch, recommend (the
-#                                     default) or act; --autonomy sets it with a start, autonomy <level> at any time, on
-#                                     or off, and a start or a stop keeps it. Each change is a line of the log and, while
-#                                     it is on, is typed into the window as "[bosun] autonomy: <level>". Its file is
-#                                     $WBQ_ROOT/delegate.json
-# wbq watch [-n]                      once: start an issue assigned to the bot or a review requested from it,
-#                                     take a queued issue out of the queue when it is closed or the bot unassigned,
-#                                     say [started] on an issue whose session got a slot, close the window of a finished
-#                                     session, mark a stuck one stalled (one at a question waits for the owner), close a planner's window after its round's [end]
-#                                     and comment [planned], list a merged piece's leftovers (it removes nothing; it never
-#                                     runs wb accept), keep the figures of the dashboard's charts of quality, send the owner's phone one
-#                                     notification for each row coming into Waits for you (~/.config/wbq/notify.env); -n only says what it would do. A systemd user timer runs it every 2 minutes (wbq-watch.timer)
-# wbq statusline                      a status line command for Claude Code: it keeps the plan's usage that Claude Code gives
-#                                     it (the 5-hour and 7-day windows), for the dashboard; the sessions wbq starts use it
-# wbq web                             the dashboard: a live page of the queues, the load and memory, the tokens,
-#                                     each job's detail, the resources and their settings, on http://127.0.0.1:8642/
-#                                     (WBQ_WEB_PORT); in the foreground. The service wbq-web.service runs it
+# bosun [show] [builds|sessions|plans] [running|queued|done] [<word>]
+#                                       one line a job: queue, id, state, label, time, and for a session its ETA:
+#                                       the end of a running one, the start and end of a queued one, and a line
+#                                       "held" for a blocked piece assigned to the bot; filters combine. Under
+#                                       "outside the queues", a line for each wb start, claude or Ollama runner running
+#                                       on the host that no queue started: its command, running or suspended, since when,
+#                                       its memory, its terminal (a tmux session:window, an ssh terminal) and its pid
+# bosun -v ...                          the same, with each job's command and the medians the ETA comes from
+# bosun -f ...                          the same, kept up to date every 5 seconds (Ctrl-c to stop)
+# bosun out [-f] <b|s|p><id>            the last lines of a job's output (b3 = build 3, s7 = session 7, p2 = plan 2):
+#                                       a build's log, /var/tmp/bosun/logs/b<id>.log; -f follows it, as tail -f
+#                                       (for a session or a plan, -f watches its window read-only)
+# bosun attach [-r] <name>              go into a session's tmux window (Ctrl-b d to leave it); -r only watches; a session
+#                                       on a backend over ssh is attached there (ssh -t <host> tmux attach ...)
+# bosun stop <b|s|p><id>                stop a build or a session, running or queued, as the page's Stop button does:
+#                                       a running build at once (tsp -k; its log is kept and says it was stopped); a
+#                                       running session cleanly, /exit sent to its window, and hard (tsp -k, its window
+#                                       killed) only if it has not ended within a minute; a queued job taken out of the
+#                                       queue (tsp -r), and a queued issue's session also unassigned from the bot, which
+#                                       comments [dequeued]. A planner round is refused: wb stop ends it. Each stop is a
+#                                       line in the watcher's log
+# bosun clear                           forget the finished jobs of the three queues
+# bosun move <name> [before|after <name>]
+#                                       a waiting job to the front of its queue, or just before or after another;
+#                                       the jobs between keep their order; each move is a line in the watcher's log
+# bosun build [--on <backend>] [--needs <word>,...] <label> <command...>
+#                                       queue a heavy build; prints its id. --on pins it to a backend, --needs names
+#                                       what the backend must have; on a backend over ssh it runs there, in
+#                                       <checkouts>/watchbill, under that backend's cap. A build queued from inside a
+#                                       session is labelled <session>/<label>, so `bosun <session>` shows both.
+#                                       A build's declared memory (builds_memory_gb) is its cap: it runs in a
+#                                       systemd-run --user scope with MemoryMax, and no swap, unless its command
+#                                       has a cap of its own (MemoryMax= or --memory). Each build keeps its own log,
+#                                       $BOSUN_ROOT/logs/b<id>.log: its output as it runs, and a file its command wrote
+#                                       with > copied in at its end; the log goes when the queue forgets the job
+# bosun buildwait [--on ...] [--needs ...] <label> <command...>
+#                                       queue a heavy build and wait for it (for briefs); its exit status. It says the
+#                                       build's id on standard error, to read its log with bosun out b<id>
+# bosun session <name> <brief> [--on <backend>] [--needs <word>,...]
+#                                       queue a session: a window <name>, claude reading <brief>. The name is
+#                                       [A-Za-z0-9._-]+, not starting with a dot; the watcher ends the session when
+#                                       /var/tmp/<name>-report.md is written (for issue-<n>, /var/tmp/wb-<n>-report.md).
+#                                       It goes to the backend it is pinned to (--on; an unknown one is refused), else
+#                                       the first with a free session slot and every word of --needs; it waits while none
+#                                       can take it. On a backend over ssh, its window and its report are there
+# bosun run [--on <backend>] [--needs <word>,...] -- <command...>
+#                                       run a command in this terminal once a session slot is its (#128): it waits in
+#                                       the sessions queue as run:<user>:<label> (the label: the command's last word),
+#                                       saying "⏳ queued on <backend>: 2nd in line, about 8 min", kept in place, and the
+#                                       terminal's title, then "▶ started on <backend>", and runs the command with
+#                                       BOSUN_JOB=s<id>, in this folder; its exit status. Not pinned, it runs on this
+#                                       machine; on a backend over ssh, ssh -t <host> in <checkouts>/watchbill. Ctrl-c
+#                                       while it waits takes it out of the queue (exit 130; SIGTERM 143, SIGHUP 129).
+#                                       bosun stop sends its command SIGTERM; it has no window
+# bosun queue --mine [--format json]    your run jobs, queued and running, with their place among the jobs waiting for
+#                                       their backend (every user's counted), their backend and the ETA; --format json:
+#                                       {"format":1,"jobs":[{id,label,queue,state,place,backend,user,eta_min}]}
+# bosun backend                         the backends, one a line: name, reached by, state (online, asleep, drained,
+#                                       wb differs, unchecked), sessions and builds in use of their slots, what it has
+# bosun backend add <name> <user@host>  add a backend over ssh (sessions 1, builds 0, available when reachable,
+#                                       checkouts /var/tmp), and check it
+# bosun backend set <name> <key=value>...
+#                                       change a backend: sessions, builds, build_memory_gb, available (always or
+#                                       reachable), has (the owner's words, between commas), checkouts, host, drain
+# bosun backend drain|check|remove <name>
+#                                       drain: what runs there finishes, nothing new is sent (set drain=0 undoes it);
+#                                       check: reach it now and say what holds (the watcher checks each every 10 minutes);
+#                                       remove: refused while a job runs there
+# bosun enqueue <issue>                 queue a session that takes the issue from where it stands to ready,
+#                                       from the brief ~/.config/bosun/enqueue.md; -n shows the brief, queues nothing.
+#                                       The bot is assigned to the issue and comments [enqueued], then [started]
+# bosun plan [-n] <issue> [<plan>]      queue a planner round: in the checkout, the job by wb add --from github <issue> and
+#                                       the plan by wb plan <job> -b <plan> where they are not there, then wb start planner
+#                                       <plan> in a window plan-<issue>. The plan's name is by default <issue>-<words>, the
+#                                       first three words of over 3 letters of the issue's title. -n says what it would do.
+#                                       The watcher closes the window after the round's [end] and comments [planned]
+# bosun --version                       the revision of bosun that is installed
+# bosun delegate [start [--every <minutes>] [--autonomy <level>] <issue>...|stop|check|autonomy <level>]
+#                                       Agent delegation (#113): start opens the window delegate (outside the queues' slots,
+#                                       claude --model opus), where the Mate runs (#116), and types "Read
+#                                       /var/tmp/delegate-brief.md and run it."; the brief names the issues. While it is on,
+#                                       the watcher checks GitHub every n minutes (web/delegate.py has what it reads) and
+#                                       types each change into the window, once, as "[bosun] <what changed>", and as a line
+#                                       of its log. The interval is the setting delegate_every_min (2 to 30, 4 by default),
+#                                       or --every for that start (#115); the check runs at the watcher's passes, every
+#                                       2 minutes. check checks now; stop sends /exit, closes the window and sets it off;
+#                                       with no word, the state, the autonomy on a line "autonomy: <level> (...)". The
+#                                       autonomy (#120), what the Mate may do without asking, is watch, recommend (the
+#                                       default) or act; --autonomy sets it with a start, autonomy <level> at any time, on
+#                                       or off, and a start or a stop keeps it. Each change is a line of the log and, while
+#                                       it is on, is typed into the window as "[bosun] autonomy: <level>". Its file is
+#                                       $BOSUN_ROOT/delegate.json
+# bosun watch [-n]                      once: start an issue assigned to the bot or a review requested from it,
+#                                       take a queued issue out of the queue when it is closed or the bot unassigned,
+#                                       say [started] on an issue whose session got a slot, close the window of a finished
+#                                       session, mark a stuck one stalled (one at a question waits for the owner), close a planner's window after its round's [end]
+#                                       and comment [planned], list a merged piece's leftovers (it removes nothing; it never
+#                                       runs wb accept), keep the figures of the dashboard's charts of quality, send the owner's phone one
+#                                       notification for each row coming into Waits for you (~/.config/bosun/notify.env); -n only says what it would do. A systemd user timer runs it every 2 minutes (bosun-watch.timer)
+# bosun statusline                      a status line command for Claude Code: it keeps the plan's usage that Claude Code gives
+#                                       it (the 5-hour and 7-day windows), for the dashboard; the sessions bosun starts use it
+# bosun web                             the dashboard: a live page of the queues, the load and memory, the tokens,
+#                                       each job's detail, the resources and their settings, on http://127.0.0.1:8642/
+#                                       (BOSUN_WEB_PORT); in the foreground. The service bosun-web.service runs it
 #
-# Settings, from the environment: WBQ_REPO (owner/name on GitHub), WBQ_BOT (the agents' account),
-# WBQ_CHECKOUT (where a session starts), WBQ_STALL (minutes unchanged before stalled, 30),
-# WBQ_SIZES (the labels the ETA sizes a piece by, in order: feature enhancement defect),
-# WBQ_KEEP (finished jobs a queue keeps, the newest, 50), WBQ_WEB_DIR (where the dashboard and eta.py are,
-# ~/.local/share/wbq/web), WBQ_ROOT (the queues' sockets and the watcher's files, /var/tmp/wbq; the tests set it),
-# WBQ_REPORTS (where the sessions write their reports, /var/tmp; the tests set it)
+# Settings, from the environment: BOSUN_REPO (owner/name on GitHub), BOSUN_BOT (the agents' account),
+# BOSUN_CHECKOUT (where a session starts), BOSUN_STALL (minutes unchanged before stalled, 30),
+# BOSUN_SIZES (the labels the ETA sizes a piece by, in order: feature enhancement defect),
+# BOSUN_KEEP (finished jobs a queue keeps, the newest, 50), BOSUN_WEB_DIR (where the dashboard and eta.py are,
+# ~/.local/share/bosun/web), BOSUN_ROOT (the queues' sockets and the watcher's files, /var/tmp/bosun; the tests set it),
+# BOSUN_REPORTS (where the sessions write their reports, /var/tmp; the tests set it), BOSUN_USER (the user bosun run and
+# queue --mine take, id -un; the tests set it), BOSUN_RUN_POLL (seconds between two looks of bosun run, 1)
 set -u
 VERSION=dev  # install.sh writes the revision here
-ROOT=${WBQ_ROOT:-/var/tmp/wbq}
+ROOT=${BOSUN_ROOT:-/var/tmp/bosun}
+# The caller's TMPDIR and TS_SOCKET, given back to the command bosun run runs: bosun sets both for task-spooler.
+C_TMPDIR=${TMPDIR-}; C_TMPDIR_SET=${TMPDIR+1}; C_TS=${TS_SOCKET-}; C_TS_SET=${TS_SOCKET+1}
 B=$ROOT/builds.sock; S=$ROOT/sessions.sock; P=$ROOT/plans.sock; export TMPDIR="$ROOT"
 W=$ROOT/watch; mkdir -p "$W"
-R=${WBQ_REPO:-fa1k3n/watchbill}; BOT=${WBQ_BOT:-fa1k3n-bot}
-CHECKOUT=${WBQ_CHECKOUT:-$HOME/Documents/github/watchbill}; STALL=${WBQ_STALL:-30}
-SIZES=${WBQ_SIZES:-feature enhancement defect}; KEEP=${WBQ_KEEP:-50}
-WEB=${WBQ_WEB_DIR:-$HOME/.local/share/wbq/web}; REPORTS=${WBQ_REPORTS:-/var/tmp}
+R=${BOSUN_REPO:-fa1k3n/watchbill}; BOT=${BOSUN_BOT:-fa1k3n-bot}
+CHECKOUT=${BOSUN_CHECKOUT:-$HOME/Documents/github/watchbill}; STALL=${BOSUN_STALL:-30}
+SIZES=${BOSUN_SIZES:-feature enhancement defect}; KEEP=${BOSUN_KEEP:-50}
+WEB=${BOSUN_WEB_DIR:-$HOME/.local/share/bosun/web}; REPORTS=${BOSUN_REPORTS:-/var/tmp}
 q() { TS_SOCKET=$1; export TS_SOCKET; shift; tsp "$@"; }
 # The jobs of a queue, one line each: tsp prints a command of several lines over several lines,
 # so only a line that starts with a job's id and its state is a job.
@@ -123,7 +138,7 @@ q() { TS_SOCKET=$1; export TS_SOCKET; shift; tsp "$@"; }
 # the builds queue for everyone (2026-12-08). So a question to a queue is read whole, within 10 seconds,
 # before anything works on it.
 jobs() {
-  l=$(TS_SOCKET=$1 timeout 10 tsp -l) || { echo "wbq: the queue $1 did not answer within 10 seconds" >&2; return 1; }
+  l=$(TS_SOCKET=$1 timeout 10 tsp -l) || { echo "bosun: the queue $1 did not answer within 10 seconds" >&2; return 1; }
   printf '%s\n' "$l" | awk 'NR > 1 && $1 ~ /^[0-9]+$/ && $2 ~ /^(queued|running|finished|skipped|allocating)$/'
 }
 info() { TS_SOCKET=$1 timeout 10 tsp -i "$2" 2>/dev/null; }  # $1 socket, $2 job
@@ -150,7 +165,7 @@ id_of() { case $1 in "$B") echo b ;; "$S") echo s ;; "$P") echo p ;; esac; }
 init
 
 # Backends (#126): the machines sessions and builds are sent to, this one or one over ssh. web/backends.py is the one
-# reader of their file and keeps the rules; wbq asks it. A word given to a shell over ssh is quoted, where it needs it.
+# reader of their file and keeps the rules; bosun asks it. A word given to a shell over ssh is quoted, where it needs it.
 shq() { for a in "$@"; do
   case $a in ''|*[!A-Za-z0-9_./:@%+=,-]*) printf "'%s' " "$(printf '%s' "$a" | sed "s/'/'\\\\''/g")" ;; *) printf '%s ' "$a" ;; esac
 done | sed 's/ $//'; }
@@ -159,7 +174,7 @@ rsh() { rh_=$1; shift; bssh "$rh_" "$*"; }             # a line of shell, run on
 on_host() { rh_=$1; shift; if [ -z "$rh_" ]; then "$@"; else bssh "$rh_" "$(shq "$@")"; fi; }   # a command, here or there
 # The running sessions and builds, s<id> and b<id>, for backends.py to count each backend's slots in use.
 running_ids() { jobs "$S" | awk '$2 == "running" { printf "s%s ", $1 }'; jobs "$B" | awk '$2 == "running" { printf "b%s ", $1 }'; }
-bk() { WBQ_RUNNING=$(running_ids) python3 "$WEB/backends.py" "$@"; }
+bk() { BOSUN_RUNNING=$(running_ids) python3 "$WEB/backends.py" "$@"; }
 # The backend a job was placed on over ssh ($1 s<id> or b<id>): its name in $job_on, its host in $job_host; both empty
 # where it runs here.
 where() { job_on=""; job_host=""; w_=$(python3 "$WEB/backends.py" where "$1")
@@ -171,16 +186,16 @@ split_place() { pl_name=${1%% *}; r_=${1#* }; pl_host=${r_%% *}; r_=${r_#* }; pl
 own_id() { for i in $(jobs "$1" | awk '$2 == "running" { print $1 }'); do
   [ "$(TS_SOCKET=$1 timeout 10 tsp -p "$i" 2>/dev/null)" = "$$" ] && { echo "$i"; return 0; }
 done; return 1; }
-# --on <backend> and --needs <word>,... of wbq session and wbq build, from the front of the words, into $opt_on and
+# --on <backend> and --needs <word>,... of bosun session and bosun build, from the front of the words, into $opt_on and
 # $opt_needs, and in $nopts how many words they took; an unknown backend or a bad word is refused at once, exit 2.
 placement_opts() { # $1 the command's name, then its words
   cmd=$1; shift; opt_on=""; opt_needs=""; nopts=0
   while :; do case ${1:-} in
-    --on) [ $# -ge 2 ] || { echo "wbq $cmd: --on needs a backend" >&2; return 2; }
-          python3 "$WEB/backends.py" known "$2" || { echo "wbq $cmd: no backend $2 (wbq backend lists them)" >&2; return 2; }
+    --on) [ $# -ge 2 ] || { echo "bosun $cmd: --on needs a backend" >&2; return 2; }
+          python3 "$WEB/backends.py" known "$2" || { echo "bosun $cmd: no backend $2 (bosun backend lists them)" >&2; return 2; }
           opt_on=$2; shift 2; nopts=$((nopts + 2)) ;;
     --needs) if [ $# -lt 2 ] || ! python3 "$WEB/backends.py" needs "$2"; then
-               echo "wbq $cmd: --needs takes words of letters, digits, dots, dashes and spaces, between commas" >&2; return 2
+               echo "bosun $cmd: --needs takes words of letters, digits, dots, dashes and spaces, between commas" >&2; return 2
              fi
           opt_needs=$2; shift 2; nopts=$((nopts + 2)) ;;
     *) return 0 ;;
@@ -188,8 +203,8 @@ placement_opts() { # $1 the command's name, then its words
 }
 
 # A finished build's end (#78): its exit status, plainly ("exit 101": tests that fail are its session's), or the fault of
-# the machine that ended it: stopped (wbq stop, in the watcher's log), killed by a signal (task-spooler's -1 with "killed
-# by signal N", or an exit of 129 to 192 from wbq run-build's shell), timed out (124), not run (-1 with no signal), as
+# the machine that ended it: stopped (bosun stop, in the watcher's log), killed by a signal (task-spooler's -1 with "killed
+# by signal N", or an exit of 129 to 192 from bosun run-build's shell), timed out (124), not run (-1 with no signal), as
 # web/server.py's fault. $1 socket, $2 id, $3 label, $4 exit.
 build_end() {
   if [ -n "$3" ] && grep -qF " $3: b$2 stopped by the owner" "$W/watch.log" 2>/dev/null; then echo stopped; return; fi
@@ -205,7 +220,7 @@ build_end() {
 list() { # $1 socket, $2 queue word, $3 verbose
   jobs "$1" | while read -r id state rest; do
     label=$(label_of "$state" "$rest")
-    cmd=$(command_of "$state" "$rest" | sed 's/^\[[^]]*\]//; s|^[^ ]*/wbq run-build ||')
+    cmd=$(command_of "$state" "$rest" | sed 's/^\[[^]]*\]//; s|^[^ ]*/bosun run-build ||')
     case $state in
       finished) e=$(printf '%s\n' "$rest" | awk '{print $2}'); t=$(printf '%s\n' "$rest" | awk '{split($3,a,"/"); print int(a[1])}');
                 if [ "$2" = builds ]; then st=$(build_end "$1" "$id" "$label" "$e")
@@ -261,15 +276,15 @@ show() {
 waiting() { jobs "$1" | awk '$2 == "queued"' | while read -r id _ rest; do
   printf '%s %s\n' "$id" "$(label_of queued "$rest")"; done; }
 # Move a waiting job up or down one place at a time with tsp's swap, so the jobs between keep their order. The page's
-# drag runs this too, with WBQ_MOVE_FROM saying from which address. Each move is a line in the watcher's log: the job,
+# drag runs this too, with BOSUN_MOVE_FROM saying from which address. Each move is a line in the watcher's log: the job,
 # where to, where it came from, and the time; a job already where it is asked to go is not moved, and nothing is logged.
 move() { # $1 name, $2 the other name, or empty for the front, $3 before or after
   dry=0; swaps=0
   for sock in "$B" "$S" "$P"; do waiting "$sock" | awk -v n="$1" '$2 == n' | grep -q . && break; sock=""; done
-  [ -n "$sock" ] || { echo "wbq move: no waiting job $1" >&2; return 1; }
-  [ "${2:-}" != "$1" ] || { echo "wbq move: a job cannot go $3 itself" >&2; return 1; }
+  [ -n "$sock" ] || { echo "bosun move: no waiting job $1" >&2; return 1; }
+  [ "${2:-}" != "$1" ] || { echo "bosun move: a job cannot go $3 itself" >&2; return 1; }
   if [ -n "${2:-}" ] && ! waiting "$sock" | awk -v n="$2" '$2 == n' | grep -q .; then
-    echo "wbq move: no waiting job $2 in the same queue" >&2; return 1
+    echo "bosun move: no waiting job $2 in the same queue" >&2; return 1
   fi
   while :; do
     order=$(waiting "$sock")
@@ -287,7 +302,7 @@ move() { # $1 name, $2 the other name, or empty for the front, $3 before or afte
     swaps=$((swaps + 1))
   done
   if [ $swaps -gt 0 ]; then
-    who="by the owner, from ${WBQ_MOVE_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
+    who="by the owner, from ${BOSUN_MOVE_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
     me=$(waiting "$sock" | awk -v n="$1" '$2 == n { print $1; exit }')
     if [ -n "${2:-}" ]; then
       them=$(waiting "$sock" | awk -v n="$2" '$2 == n { print $1; exit }')
@@ -299,29 +314,34 @@ move() { # $1 name, $2 the other name, or empty for the front, $3 before or afte
   show "$(word_of "$sock")" queued
 }
 
-# The forecast of the sessions queue, for the ETA column of wbq and the medians of wbq -v. Its rule is kept in one
+# The forecast of the sessions queue, for the ETA column of bosun and the medians of bosun -v. Its rule is kept in one
 # place, web/eta.py (installed beside the dashboard, which uses it too); a change to the rule is made there. This
 # gathers what it needs, and asks no network: the issues' labels and assignees are those the watcher last wrote to
 # $W/issues (every 2 minutes), the sessions are those of the watcher's log and the queue.
 # Out: "E <name> <eta>" for each running or queued session, "W <name> <blockers> <eta>" for each blocked
 # piece assigned to the bot, and "M <medians>".
-eta() {
-  {
-    echo "N $(date +%s) $(q "$S" -S)"
-    sed 's/^/L /' "$W/issues" 2>/dev/null
-    grep -E '^[^ ]+ [^ ]+: (started as s[0-9]+|finished)' "$W/watch.log" 2>/dev/null | sed 's/^/H /'
-    jobs "$S" | while read -r id state rest; do
-      case $state in running|queued) ;; *) continue ;; esac
-      label=$(label_of "$state" "$rest"); t=0
-      [ "$state" = running ] && t=$(info "$S" "$id" | sed -n 's/^Time running: \([0-9]*\).*/\1/p')
-      echo "J $state $label ${t:-0}"
-    done
-    for f in "$W"/blocked-*; do
-      [ -e "$f" ] || continue; n=${f##*-}
-      active "issue-$n" || echo "B issue-$n $(tr -d '#,' < "$f")"
-    done
-  } | python3 "$WEB/eta.py" "$SIZES"
+# With $1 q, for web/runs.py (#128): a line "S ok" where the queue answered, and "Q <id> <state> <seconds> <command>"
+# for each running or queued session, its command as tsp -l lists it, label first. False where the queue did not answer.
+facts() {
+  fl_=$(jobs "$S"); frc_=$?
+  echo "N $(date +%s) $(q "$S" -S)"
+  sed 's/^/L /' "$W/issues" 2>/dev/null
+  grep -E '^[^ ]+ [^ ]+: (started as s[0-9]+|finished)' "$W/watch.log" 2>/dev/null | sed 's/^/H /'
+  [ "$frc_" = 0 ] && [ "${1:-}" = q ] && echo "S ok"
+  printf '%s\n' "$fl_" | while read -r id state rest; do
+    case $state in running|queued) ;; *) continue ;; esac
+    label=$(label_of "$state" "$rest"); t=0
+    [ "$state" = running ] && t=$(info "$S" "$id" | sed -n 's/^Time running: \([0-9]*\).*/\1/p')
+    echo "J $state $label ${t:-0}"
+    [ "${1:-}" = q ] && echo "Q $id $state ${t:-0} $(command_of "$state" "$rest")"
+  done
+  for f in "$W"/blocked-*; do
+    [ -e "$f" ] || continue; n=${f##*-}
+    active "issue-$n" || echo "B issue-$n $(tr -d '#,' < "$f")"
+  done
+  return "$frc_"
 }
+eta() { facts | python3 "$WEB/eta.py" "$SIZES"; }
 
 # The memory a build's command is capped at, in GiB, where it is to be wrapped: not where its command has a cap of its
 # own (a systemd-run scope with MemoryMax=, or a container's --memory), and not where there is no user systemd to run
@@ -333,10 +353,10 @@ cap_of() {
 }
 build() { # [--on <backend>] [--needs <words>] $1 label, then the command
   placement_opts build "$@" || return; shift "$nopts"
-  [ $# -ge 2 ] || { echo "wbq build [--on <backend>] [--needs <word>,...] <label> <command...>" >&2; return 2; }
+  [ $# -ge 2 ] || { echo "bosun build [--on <backend>] [--needs <word>,...] <label> <command...>" >&2; return 2; }
   l=$1; shift
   if m=$(cap_of "$@"); then set -- systemd-run --user --scope -q -p "MemoryMax=${m}G" -p MemorySwapMax=0 -- "$@"; fi
-  q "$B" -L "${WBQ_SESSION:+$WBQ_SESSION/}$l" "$0" run-build ${opt_on:+--on "$opt_on"} ${opt_needs:+--needs "$opt_needs"} "$@"
+  q "$B" -L "${BOSUN_SESSION:+$BOSUN_SESSION/}$l" "$0" run-build ${opt_on:+--on "$opt_on"} ${opt_needs:+--needs "$opt_needs"} "$@"
 }
 # The file a build's command sends its output to with >, where it names one: the last, an absolute path.
 redirect_of() { printf '%s\n' "$*" | sed -n 's/.*> *\(\/[^ ;&|)]*\).*/\1/p' | tail -n 1; }
@@ -349,24 +369,24 @@ run_build() {
   while :; do case ${1:-} in --on) on=$2; shift 2 ;; --needs) needs=$2; shift 2 ;; *) break ;; esac; done
   L=$ROOT/logs; mkdir -p "$L"
   id=$(own_id "$B") || id=""
-  [ -n "$id" ] || { echo "wbq run-build: this build is not in the builds queue; its log is not kept" >&2; exec "$@"; }
+  [ -n "$id" ] || { echo "bosun run-build: this build is not in the builds queue; its log is not kept" >&2; exec "$@"; }
   # Its backend (#126): where none can take it now, it waits, and says so once in the watcher's log. On a backend over
-  # ssh it runs there, in its checkout, under that backend's cap, in a scope wbq-b<id> that wbq stop stops; its output
+  # ssh it runs there, in its checkout, under that backend's cap, in a scope bosun-b<id> that bosun stop stops; its output
   # is kept here as a build's here is.
   dry=0; said=""
   until pl=$(bk place "b$id" "$on" "$needs"); do
     [ -n "$said" ] || { find_job "$B" "$id"; log "${job_label:-b$id}: b$id waits for a backend: $pl"; said=1; }
-    sleep "${WBQ_POLL:-30}"
+    sleep "${BOSUN_POLL:-30}"
   done
   split_place "$pl"
   if [ "$pl_host" != - ]; then
     if [ "${1:-}" = systemd-run ] && [ "${2:-}" = --user ] && [ "${3:-}" = --scope ] && [ "${4:-}" = -q ] &&
        [ "${5:-}" = -p ] && [ "${7:-}" = -p ] && [ "${8:-}" = MemorySwapMax=0 ] && [ "${9:-}" = -- ]; then
-      case ${6:-} in MemoryMax=*) shift 9 ;; esac   # the cap wbq build gave it here: the backend's is given there
+      case ${6:-} in MemoryMax=*) shift 9 ;; esac   # the cap bosun build gave it here: the backend's is given there
     fi
     cap="-p MemoryMax=${pl_mem}G -p MemorySwapMax=0 "
     case " $* " in *MemoryMax=*|*" --memory="*|*" --memory "*) cap="" ;; esac
-    set -- bssh "$pl_host" "cd $(shq "$pl_co") && systemd-run --user --scope -q --unit=wbq-b$id ${cap}-- $(shq "$@")"
+    set -- bssh "$pl_host" "cd $(shq "$pl_co") && systemd-run --user --scope -q --unit=bosun-b$id ${cap}-- $(shq "$@")"
   fi
   log=$L/b$id.log; mark=$L/.b$id.start; st=$L/.b$id.exit
   : > "$mark"; : > "$log"
@@ -374,12 +394,12 @@ run_build() {
   rc=$(cat "$st" 2>/dev/null); rm -f "$st"
   f=$(redirect_of "$@")
   if [ -n "$f" ] && [ -f "$f" ] && [ -s "$f" ] && [ -n "$(find "$f" -newer "$mark" 2>/dev/null)" ]; then
-    { echo "wbq: the output the command wrote to $f:"; cat "$f"; } >> "$log"
+    { echo "bosun: the output the command wrote to $f:"; cat "$f"; } >> "$log"
   fi
   rm -f "$mark"
   return "${rc:-1}"
 }
-# A build's log goes when its queue forgets the job (past WBQ_KEEP, or wbq clear). Where the queue does not answer,
+# A build's log goes when its queue forgets the job (past BOSUN_KEEP, or bosun clear). Where the queue does not answer,
 # nothing is removed.
 prune_logs() {
   [ -d "$ROOT/logs" ] || return 0
@@ -392,50 +412,63 @@ prune_logs() {
   done
 }
 
-# wbq stop: a build or a session, running or queued; the page's Stop button runs this too, with WBQ_STOP_FROM saying
+# bosun stop: a build or a session, running or queued; the page's Stop button runs this too, with BOSUN_STOP_FROM saying
 # from which address. A planner round is wb's to stop. Each stop is a line in the watcher's log: the job, where it came
 # from, and the time.
 stop() {
-  dry=0; j=${1:-}; id=${j#?}; usage='wbq stop <b|s|p><id>'
+  dry=0; j=${1:-}; id=${j#?}; usage='bosun stop <b|s|p><id>'
   case $j in [bsp]*) ;; *) id="" ;; esac
   case $id in ''|*[!0-9]*) echo "$usage" >&2; return 2 ;; esac
   case $j in b*) sock=$B ;; s*) sock=$S ;; *) sock=$P ;; esac
-  find_job "$sock" "$id" || { echo "wbq stop: no job $j" >&2; return 1; }
+  find_job "$sock" "$id" || { echo "bosun stop: no job $j" >&2; return 1; }
   case $j in p*)
-    echo "wbq stop: $j ${job_label:-plan-<n>} is a planner round of wb: it is stopped through wb stop (fa1k3n/watchbill#534), which records the round as cancelled and takes its work back. Until then, end it by hand: wbq attach ${job_label:-plan-<n>}, then /exit." >&2
+    echo "bosun stop: $j ${job_label:-plan-<n>} is a planner round of wb: it is stopped through wb stop (fa1k3n/watchbill#534), which records the round as cancelled and takes its work back. Until then, end it by hand: bosun attach ${job_label:-plan-<n>}, then /exit." >&2
     return 1 ;;
   esac
-  case $job_state in running|queued) ;; *) echo "wbq stop: $j ${job_label:-} is $job_state, not running or queued" >&2; return 1 ;; esac
-  who="by the owner, from ${WBQ_STOP_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
+  case $job_state in running|queued) ;; *) echo "bosun stop: $j ${job_label:-} is $job_state, not running or queued" >&2; return 1 ;; esac
+  who="by the owner, from ${BOSUN_STOP_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
   name=${job_label:-$j}
   if [ "$job_state" = queued ]; then
-    q "$sock" -r "$id" > /dev/null || { echo "wbq stop: $j $name could not be taken out of the queue (has it just started?)" >&2; return 1; }
+    q "$sock" -r "$id" > /dev/null || { echo "bosun stop: $j $name could not be taken out of the queue (has it just started?)" >&2; return 1; }
     log "$name: $j stopped $who: taken out of the queue"
     echo "stopped $j $name: taken out of the queue"
     n=${job_label#issue-}
     case $j:$n in s*:''|s*:*[!0-9]*|b*) return 0 ;; esac
     # A queued issue's session: the bot is unassigned, so that the watcher does not queue it again, and says so.
     gh issue edit "$n" -R "$R" --remove-assignee "$BOT" > /dev/null && echo "unassigned $BOT from #$n" ||
-      echo "wbq stop: $BOT could not be unassigned from #$n; the watcher may queue it again" >&2
+      echo "bosun stop: $BOT could not be unassigned from #$n; the watcher may queue it again" >&2
     bot issue comment "$n" -R "$R" --body "[dequeued] issue-$n was taken out of the queue on $(hostname -s), session s$id: stopped by the owner." > /dev/null ||
-      echo "wbq stop: the bot could not comment on #$n" >&2
+      echo "bosun stop: the bot could not comment on #$n" >&2
     return 0
   fi
+  case $job_label in run:*)   # a run (#128): its command runs in its caller's terminal, and is sent SIGTERM there
+    k=$(info "$S" "$id" | sed -n 's/^Command: .* --key \([0-9-]*\) *$/\1/p')
+    rec=$(python3 "$WEB/runs.py" get "$ROOT/run/$k.json" pgid pid 2>/dev/null)
+    pg=$(printf '%s\n' "$rec" | sed -n 1p); pd=$(printf '%s\n' "$rec" | sed -n 2p)
+    [ -n "$pd" ] || { echo "bosun stop: $j $name has no record of its caller; nothing was signalled" >&2; return 1; }
+    own=$(python3 -c 'import os; print(os.getpgrp())')   # never this process's own group
+    if [ -n "$pg" ] && [ "$pg" != "$own" ] && kill -s TERM -- "-$pg" 2> /dev/null; then to="its process group $pg"
+    elif kill -s TERM "$pd" 2> /dev/null; then to="pid $pd"
+    else echo "bosun stop: $j $name: its command, pid $pd, could not be signalled" >&2; return 1; fi
+    log "$name: $j stopped $who: SIGTERM sent to its command in its caller's terminal ($to)"
+    echo "stopped $j $name: SIGTERM sent to its command ($to)"
+    return 0 ;;
+  esac
   where "$j"   # a job placed on a backend over ssh (#126) is stopped there
   if [ "$sock" = "$B" ]; then
-    [ -z "$job_host" ] || rsh "$job_host" "systemctl --user stop wbq-b$id.scope" ||
-      echo "wbq stop: $j on $job_on ($job_host) could not be stopped there; it is stopped here" >&2
+    [ -z "$job_host" ] || rsh "$job_host" "systemctl --user stop bosun-b$id.scope" ||
+      echo "bosun stop: $j on $job_on ($job_host) could not be stopped there; it is stopped here" >&2
     q "$B" -k "$id" || return 1
     f=$ROOT/logs/b$id.log
-    [ -f "$f" ] && printf 'wbq: stopped %s at %s (wbq stop)\n' "$who" "$(date -Is)" >> "$f"
+    [ -f "$f" ] && printf 'bosun: stopped %s at %s (bosun stop)\n' "$who" "$(date -Is)" >> "$f"
     log "$name: $j stopped $who: tsp -k; its log is kept"
-    echo "stopped $j $name; its log is kept: wbq out $j"
+    echo "stopped $j $name; its log is kept: bosun out $j"
     return 0
   fi
   # A running session ends cleanly: what it is doing is interrupted (Escape), and /exit is sent to its window. Claude
   # Code ends, the window's shell is left, and the window is closed, which ends the job. Where it has not ended within
-  # WBQ_STOP_WAIT seconds (60), it is stopped hard: tsp -k of its job, then its window killed.
-  limit=${WBQ_STOP_WAIT:-60}; win="watchbill:$job_label"
+  # BOSUN_STOP_WAIT seconds (60), it is stopped hard: tsp -k of its job, then its window killed.
+  limit=${BOSUN_STOP_WAIT:-60}; win="watchbill:$job_label"
   if [ -z "$job_label" ]; then   # no label, no window of its own to end it in: tmux would take the session's current one
     q "$S" -k "$id" || return 1; log "$j: stopped $who: it has no label, so no window; tsp -k"
     echo "stopped $j: it has no window; tsp -k"; return 0
@@ -460,6 +493,96 @@ stop() {
   echo "$j $name had not ended within $limit seconds; stopped hard"
 }
 
+# bosun run (#128): a command run in the caller's terminal once a session slot is its. Its job in the sessions queue is
+# a placeholder, bosun run-hold, which holds the slot: once task-spooler starts it and its backend takes it, it writes
+# $ROOT/run/<key>.granted, and holds the slot until the caller writes <key>.done (the command's exit status) or the
+# caller's process is gone. The caller waits for the grant, saying its place in one line, then runs the command, with
+# BOSUN_JOB=s<id>, here or over ssh -t on its backend. web/runs.py keeps the rules of the place and the record.
+# A word for a label: letters, digits, dots, dashes and underscores, the rest a dash, 40 at most.
+word_ok() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-40; }
+me_user() { word_ok "${BOSUN_USER:-$(id -un)}"; }
+run_job() {
+  usage='bosun run [--on <backend>] [--needs <word>,...] -- <command...>'
+  placement_opts run "$@" || return; shift "$nopts"
+  [ "${1:-}" = -- ] && [ $# -ge 2 ] || { echo "$usage" >&2; return 2; }
+  shift
+  # Not pinned, it runs on this machine: the command is the caller's, in the caller's folder, on the caller's files.
+  on=$opt_on
+  [ -n "$on" ] || on=$(python3 "$WEB/backends.py" home) ||
+    { echo "bosun run: no backend is this machine; name one with --on (bosun backend lists them)" >&2; return 2; }
+  why=$(python3 "$WEB/backends.py" can "$on" "${opt_needs:--}") || { echo "bosun run: $why" >&2; return 1; }
+  user=$(me_user)
+  for last in "$@"; do :; done
+  label=$(word_ok "${last##*/}"); [ -n "$label" ] || label=run
+  dir=$ROOT/run; key=$(date +%s)-$$; mkdir -p "$dir"
+  id=$(q "$S" -L "run:$user:$label" "$0" run-hold --on "$on" ${opt_needs:+--needs "$opt_needs"} --pid $$ --key "$key") ||
+    { echo "bosun run: the sessions queue did not take it" >&2; return 1; }
+  python3 "$WEB/runs.py" record "$dir/$key.json" "$id" "$user" $$ "$label" "$on" -- "$@" ||
+    echo "bosun run: its record could not be written; bosun stop cannot reach it" >&2
+  tty=""; [ -t 2 ] && tty=1
+  # Interrupted while it waits: out of the queue (a placeholder already started ends on <key>.done), 128 + the signal.
+  leave() {
+    q "$S" -r "$id" > /dev/null 2>&1; echo "$1" > "$dir/$key.done"
+    [ -z "$tty" ] || printf '\r\033[K' >&2
+    echo "bosun run: s$id $label taken out of the queue" >&2; exit "$1"
+  }
+  trap 'leave 130' INT; trap 'leave 143' TERM; trap 'leave 129' HUP
+  said=""; titled=""
+  while [ ! -e "$dir/$key.granted" ]; do
+    st=$(facts q 2>/dev/null | python3 "$WEB/runs.py" status "$id" "$SIZES" 2>/dev/null)
+    case $st in
+      held) break ;;
+      gone) [ -e "$dir/$key.granted" ] && break
+            [ -z "$tty" ] || printf '\r\033[K' >&2
+            echo "bosun run: s$id $label is no longer in the queue" >&2; return 1 ;;
+      queued*)
+        line=$(printf '%s\n' "$st" | cut -f2); t=$(printf '%s\n' "$st" | cut -f3)
+        if [ "$line" != "$said" ]; then
+          if [ -n "$tty" ]; then printf '\r\033[K%s' "$line" >&2; else printf '%s\n' "$line" >&2; fi
+          said=$line
+        fi
+        if [ -n "$tty" ] && [ "$t" != "$titled" ]; then printf '\033]0;%s\007' "$t" >&2; titled=$t; fi ;;
+    esac
+    sleep "${BOSUN_RUN_POLL:-1}"
+  done
+  read -r _ pl_name pl_host pl_co _ < "$dir/$key.granted"
+  # The command runs in the foreground: a signal meant for it reaches it; this process waits, then gives the slot back.
+  trap : INT TERM HUP
+  if [ -n "$tty" ]; then printf '\r\033[K▶ started on %s\n\033]0;%s\007' "$pl_name" "$label · on $pl_name" >&2
+  else printf '▶ started on %s\n' "$pl_name" >&2; fi
+  if [ -n "$C_TMPDIR_SET" ]; then TMPDIR=$C_TMPDIR; export TMPDIR; else unset TMPDIR; fi
+  if [ -n "$C_TS_SET" ]; then TS_SOCKET=$C_TS; export TS_SOCKET; else unset TS_SOCKET; fi
+  if [ "$pl_host" != - ]; then
+    ssh -t "$pl_host" "cd $(shq "$pl_co") && BOSUN_JOB=s$id exec $(shq "$@")"
+  else
+    BOSUN_JOB=s$id "$@"
+  fi
+  rc=$?
+  echo "$rc" > "$dir/$key.done.new" && mv "$dir/$key.done.new" "$dir/$key.done"
+  exit "$rc"
+}
+# The placeholder of a run, run by tsp. A caller already gone gives the slot back at once.
+run_hold() {
+  on=-; needs=-; pid=""; key=""
+  while :; do case ${1:-} in
+    --on) on=$2; shift 2 ;; --needs) needs=$2; shift 2 ;; --pid) pid=$2; shift 2 ;; --key) key=$2; shift 2 ;; *) break ;;
+  esac; done
+  dir=$ROOT/run; poll=${BOSUN_RUN_POLL:-1}
+  case $pid:$key in *[!0-9:-]*|:*|*:) echo "bosun run-hold --on <backend> [--needs <words>] --pid <pid> --key <key>" >&2; return 2 ;; esac
+  waits() { [ -e "/proc/$pid" ] && [ ! -e "$dir/$key.done" ]; }
+  waits || { echo "bosun run-hold: its caller, pid $pid, is gone; the slot is given back"; return 1; }
+  me=$(own_id "$S") || me=""
+  until pl=$(bk place "s$me" "$on" "$needs"); do
+    waits || { echo "bosun run-hold: its caller, pid $pid, is gone; the slot is given back"; return 1; }
+    sleep "$poll"
+  done
+  printf 's%s %s\n' "$me" "$pl" > "$dir/$key.granted.new" && mv "$dir/$key.granted.new" "$dir/$key.granted"
+  while waits; do sleep "$poll"; done
+  rc=$(cat "$dir/$key.done" 2>/dev/null)
+  case $rc in ''|*[!0-9]*) echo "bosun run-hold: its caller, pid $pid, ended without a word; the slot is given back"; return 1 ;; esac
+  return "$rc"
+}
+
 # Agent delegation (#113): the window delegate, and its state in $ROOT/delegate.json, which web/delegate.py keeps.
 # Each change a check finds is typed into the window as one line, and logged; where the window is not there, the check
 # sends nothing (delegate.py keeps the change for when it is back).
@@ -473,46 +596,46 @@ tell_delegate() { # the lines of a check, on standard input
   done
 }
 delegate() {
-  dry=0; usage='wbq delegate [start [--every <minutes>] [--autonomy <level>] <issue>...|stop|check|autonomy <level>]'
-  who="by the owner, from ${WBQ_DELEGATE_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
+  dry=0; usage='bosun delegate [start [--every <minutes>] [--autonomy <level>] <issue>...|stop|check|autonomy <level>]'
+  who="by the owner, from ${BOSUN_DELEGATE_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
   levels='watch, recommend or act'
   case ${1:-} in
     ''|show) python3 "$WEB/delegate.py" show ;;
     start) shift; every=; level=
       while :; do case ${1:-} in   # --every and --autonomy, in either order
         --every)
-          [ $# -ge 2 ] || { echo "wbq delegate start: --every needs minutes; $usage" >&2; return 2; }
+          [ $# -ge 2 ] || { echo "bosun delegate start: --every needs minutes; $usage" >&2; return 2; }
           why=$(python3 "$WEB/resources.py" check delegate_every_min "$2") ||
-            { echo "wbq delegate start: --every: $why; $usage" >&2; return 2; }
+            { echo "bosun delegate start: --every: $why; $usage" >&2; return 2; }
           every=$2; shift 2 ;;
         --autonomy)
-          [ $# -ge 2 ] || { echo "wbq delegate start: --autonomy needs a level ($levels); $usage" >&2; return 2; }
+          [ $# -ge 2 ] || { echo "bosun delegate start: --autonomy needs a level ($levels); $usage" >&2; return 2; }
           case $2 in watch|recommend|act) ;;
-            *) echo "wbq delegate start: --autonomy: $2 is not a level ($levels); $usage" >&2; return 2 ;; esac
+            *) echo "bosun delegate start: --autonomy: $2 is not a level ($levels); $usage" >&2; return 2 ;; esac
           level=$2; shift 2 ;;
         *) break ;;
       esac; done
-      for i in "$@"; do case $i in ''|*[!0-9]*) echo "wbq delegate start: the issues are numbers; $usage" >&2; return 2 ;; esac; done
+      for i in "$@"; do case $i in ''|*[!0-9]*) echo "bosun delegate start: the issues are numbers; $usage" >&2; return 2 ;; esac; done
       brief=$REPORTS/$DWIN-brief.md
-      [ -f "$brief" ] || { echo "wbq delegate start: write the brief $brief first; it names the issues" >&2; return 1; }
-      dwindow && { echo "wbq delegate start: a window $DWIN is already open; close it first" >&2; return 1; }
+      [ -f "$brief" ] || { echo "bosun delegate start: write the brief $brief first; it names the issues" >&2; return 1; }
+      dwindow && { echo "bosun delegate start: a window $DWIN is already open; close it first" >&2; return 1; }
       o=$(python3 "$WEB/delegate.py" start ${every:+--every "$every"} ${level:+--autonomy "$level"} "$@") || return
-      # a level the start changed is logged; the Mate reads it from wbq delegate before its first act
+      # a level the start changed is logged; the Mate reads it from bosun delegate before its first act
       [ -z "$o" ] || log "delegate: autonomy $level, $who"
       w=$(tmux new-window -d -P -F '#{window_id}' -t watchbill: -n "$DWIN" -c "$CHECKOUT") ||
-        { python3 "$WEB/delegate.py" stop; echo "wbq delegate start: no window could be opened in the tmux session watchbill" >&2; return 1; }
+        { python3 "$WEB/delegate.py" stop; echo "bosun delegate start: no window could be opened in the tmux session watchbill" >&2; return 1; }
       printf '{"statusLine":{"type":"command","command":"%s statusline"}}\n' "$0" > "$ROOT/claude-settings.json"
-      tmux send-keys -t "$w" "claude --model opus --settings $ROOT/claude-settings.json" Enter; sleep "${WBQ_DELEGATE_WAIT:-15}"
+      tmux send-keys -t "$w" "claude --model opus --settings $ROOT/claude-settings.json" Enter; sleep "${BOSUN_DELEGATE_WAIT:-15}"
       tmux send-keys -t "$w" -l "Read $brief and run it."; tmux send-keys -t "$w" Enter
       n=$(for i in "$@"; do printf ' #%s' "$i"; done)
       log "delegate: on, window $DWIN, issues awaited:${n:- none}, $who"
-      # a level the start changed: logged; the Mate reads it from wbq delegate before its first act
+      # a level the start changed: logged; the Mate reads it from bosun delegate before its first act
       echo "Agent delegation: on; window $DWIN; issues awaited:${n:- none}" ;;
     stop)
       python3 "$WEB/delegate.py" stop || return
       log "delegate: off, $who"
       if dwindow; then
-        win="watchbill:$DWIN"; limit=${WBQ_STOP_WAIT:-60}; t=0
+        win="watchbill:$DWIN"; limit=${BOSUN_STOP_WAIT:-60}; t=0
         tmux send-keys -t "$win" Escape 2>/dev/null; sleep 1
         tmux send-keys -t "$win" -l /exit 2>/dev/null; tmux send-keys -t "$win" Enter 2>/dev/null
         while [ "$t" -lt "$limit" ] && dwindow; do
@@ -524,9 +647,9 @@ delegate() {
       fi
       echo "Agent delegation: off; the window $DWIN is closed" ;;
     autonomy) shift   # the Mate's autonomy (#120), on or off; a change is logged and, while it is on, typed into its window
-      [ $# = 1 ] || { echo "wbq delegate autonomy: one level ($levels); $usage" >&2; return 2; }
+      [ $# = 1 ] || { echo "bosun delegate autonomy: one level ($levels); $usage" >&2; return 2; }
       case $1 in watch|recommend|act) ;;
-        *) echo "wbq delegate autonomy: $1 is not a level ($levels); $usage" >&2; return 2 ;; esac
+        *) echo "bosun delegate autonomy: $1 is not a level ($levels); $usage" >&2; return 2 ;; esac
       o=$(python3 "$WEB/delegate.py" autonomy "$1") || return
       [ -n "$o" ] || { echo "Agent delegation: the autonomy is $1 already; nothing changed"; return 0; }
       log "delegate: autonomy $1, $who"
@@ -543,7 +666,7 @@ delegate() {
   esac
 }
 
-# wbq plan: the job and the plan of an issue where they are not there, then a planner round in the plans queue.
+# bosun plan: the job and the plan of an issue where they are not there, then a planner round in the plans queue.
 # A job of an issue is the newest job ref, not taken out, whose job.yml says source: 'github <n>'.
 job_of() {
   git -C "$CHECKOUT" for-each-ref --sort=-committerdate --format='%(refname)' refs/watchbill/jobs/ |
@@ -561,11 +684,11 @@ plan_name() { t=$(gh issue view "$1" -R "$R" --json title -q .title) || return 1
   awk -v n="$1" '{ for (i = 1; i <= NF && k < 3; i++) if (length($i) > 3) { w = w "-" $i; k++ } } END { print n w }'; }
 plan() {
   dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
-  n=${1:-}; p=${2:-}; usage='wbq plan [-n] <issue> [<plan>]'
+  n=${1:-}; p=${2:-}; usage='bosun plan [-n] <issue> [<plan>]'
   case $n in ''|*[!0-9]*) echo "$usage" >&2; return 2 ;; esac
   # The branch pattern issue-{plan} would double the prefix (fa1k3n/watchbill#703).
-  case $p in issue-*) echo "wbq plan: a plan's name starts with the issue's number, not issue- (issue-$p would be its branch)" >&2; return 2 ;; esac
-  active "plan-$n" "$P" && { echo "wbq plan: plan-$n is already queued or running" >&2; return 1; }
+  case $p in issue-*) echo "bosun plan: a plan's name starts with the issue's number, not issue- (issue-$p would be its branch)" >&2; return 2 ;; esac
+  active "plan-$n" "$P" && { echo "bosun plan: plan-$n is already queued or running" >&2; return 1; }
   job=$(job_of "$n"); [ -n "$job" ] && [ -z "$p" ] && p=$(plan_of "$job")
   [ -n "$p" ] || p=$(plan_name "$n") || return 1
   # With -n each step is said as git says it, "would:"; without, nothing is said before it is done.
@@ -577,7 +700,7 @@ plan() {
   [ $dry = 1 ] && { echo "${w}queue in plans: window plan-$n, wb start planner $p, in $CHECKOUT"; return 0; }
   if [ -z "$job" ]; then
     (cd "$CHECKOUT" && wb add --from github "$n") || return 1
-    job=$(job_of "$n"); [ -n "$job" ] || { echo "wbq plan: wb add made no job of github $n" >&2; return 1; }
+    job=$(job_of "$n"); [ -n "$job" ] || { echo "bosun plan: wb add made no job of github $n" >&2; return 1; }
   fi
   if [ $mk = 1 ]; then (cd "$CHECKOUT" && wb plan "$job" -b "$p") || return 1; fi
   id=$(q "$P" -L "plan-$n" "$0" run-plan "plan-$n" "$p") || return 1
@@ -634,7 +757,7 @@ finished() { # $1 a session's label, $2 its start (epoch): its report is written
   return 1
 }
 watch() {
-  # Each queue's slots are what fits the host, or a count set by hand in ~/.config/wbq/resources (web/resources.py has
+  # Each queue's slots are what fits the host, or a count set by hand in ~/.config/bosun/resources (web/resources.py has
   # the rule); a change is made with tsp -S. A running job is never stopped: past a lowered count, it ends as it would.
   # The backends (#126): each one whose latest check is over 10 minutes old is checked (web/backends.py has the rule);
   # each change worth saying is a line of the log. The slots of the sessions and builds queues are then the sum over the
@@ -661,14 +784,14 @@ watch() {
     while IFS= read -r line; do log "$line"; done
   # Agent delegation (#113): where it is on and a check is due, the check, and each change typed into its window.
   if [ "$dry" = 1 ]; then python3 "$WEB/delegate.py" pass -n; else python3 "$WEB/delegate.py" pass; fi | tell_delegate
-  # The issues' labels and assignees, for the ETA of wbq, which asks no network itself.
+  # The issues' labels and assignees, for the ETA of bosun, which asks no network itself.
   gh issue list -R "$R" --state all --limit 1000 --json number,state,assignees,labels \
     -q ".[]|\"\(.number) \(.state) \(any(.assignees[]; .login == \"$BOT\")) \([.labels[].name]|join(\" \"))\"" > "$W/issues.new" ||
     rm -f "$W/issues.new"
   if [ -f "$W/issues.new" ] && [ "$dry" != 1 ]; then mv "$W/issues.new" "$W/issues"; else rm -f "$W/issues.new"; fi
   # The pull requests, into a file of their own first: a failed call keeps the last list, and with -n the list is
   # read from outside $W, so a dry pass changes nothing there.
-  if [ "$dry" = 1 ]; then PRS=$(mktemp "${TMPDIR:-/tmp}/wbq-prs.XXXXXX"); else PRS=$(mktemp "$W/prs.tsv.XXXXXX"); fi
+  if [ "$dry" = 1 ]; then PRS=$(mktemp "${TMPDIR:-/tmp}/bosun-prs.XXXXXX"); else PRS=$(mktemp "$W/prs.tsv.XXXXXX"); fi
   if ! gh pr list -R "$R" --state all --limit 200 --json number,headRefName,headRefOid,state,mergedAt,closedAt \
     -q '.[]|[.number, .headRefName, .headRefOid, .state, (.mergedAt // ""), (.closedAt // "")]|@tsv' > "$PRS"; then
     rm -f "$PRS"; return 1
@@ -697,7 +820,7 @@ watch() {
     "$0" enqueue "$n" > /dev/null && { echo "$at" > "$W/assigned-$n"; rm -f "$W/blocked-$n"; }
   done
   # A queued issue that is closed, or no longer assigned to the bot, leaves the queue before it starts.
-  # A running one is left running: wbq never stops a session; it says so once in the log.
+  # A running one is left running: bosun never stops a session; it says so once in the log.
   jobs "$S" | while read -r id state rest; do
     name=$(label_of "$state" "$rest"); n=${name#issue-}
     [ "$n" != "$name" ] || continue
@@ -761,7 +884,7 @@ watch() {
     where "s$id"   # a session placed on a backend over ssh (#126): its window and its report are there
     if [ "$n" != "$name" ] && [ ! -e "$W/started-$id" ]; then
       log "$name: started as s$id; said [started] on #$n"
-      [ "$dry" = 1 ] || { bot issue comment "$n" -R "$R" --body "[started] issue-$n has a slot on ${job_on:-$(hostname -s)}, session s$id. Watch it with \`wbq attach issue-$n\`." > /dev/null && : > "$W/started-$id"; }
+      [ "$dry" = 1 ] || { bot issue comment "$n" -R "$R" --body "[started] issue-$n has a slot on ${job_on:-$(hostname -s)}, session s$id. Watch it with \`bosun attach issue-$n\`." > /dev/null && : > "$W/started-$id"; }
     fi
     if [ -n "$name" ] && finished "$name" "$st" "$job_host"; then
       log "$name: finished ($why)$waits; closed its window"
@@ -798,13 +921,13 @@ watch() {
   # closed (#99): its state is asked here, for those rows alone, and kept in $W/report-prs.tsv for the page, which asks
   # no network; one known merged or closed is not asked again. web/waits.py has the rule; -n writes nothing.
   if [ "$dry" = 1 ]; then python3 "$WEB/waits.py" fetch "$W" -n; else python3 "$WEB/waits.py" fetch "$W"; fi
-  # A row coming into Waits for you sends one notification to the owner's phone, where ~/.config/wbq/notify.env sets
+  # A row coming into Waits for you sends one notification to the owner's phone, where ~/.config/bosun/notify.env sets
   # it (#90); web/notify.py has the rule. Each line it prints is a line of the log, which tells the next pass it was sent.
   if [ "$dry" = 1 ]; then python3 "$WEB/notify.py" pass -n; else python3 "$WEB/notify.py" pass; fi |
     while IFS= read -r line; do log "$line"; done
   # A planner round is over when its [end] is on the plan's ref after the job began: its window is closed, and the bot
   # says once on the issue what the round left (the first [end] after the job began is its round). The window's session may stay open after the take-back (watchbill#706).
-  # wbq never accepts a plan.
+  # bosun never accepts a plan.
   if [ -n "$(jobs "$P" | awk '$2 == "running"')" ] && [ "$dry" = 0 ]; then
     git -C "$CHECKOUT" fetch -q origin 'refs/watchbill/plans/*:refs/watchbill/plans/*' 2>/dev/null
   fi
@@ -830,7 +953,7 @@ watch() {
     bot issue comment "$n" -R "$R" --body "[planned] $p round ${rd:-?}: $said" > /dev/null && : > "$W/$name-p$id.planned"
   done
   # The leftovers of a piece merged since the watcher began are listed once, for a person to remove.
-  # wbq deletes nothing.
+  # bosun deletes nothing.
   [ -f "$W/since" ] || { [ "$dry" = 1 ] || date -Is > "$W/since"; return 0; }
   since=$(epoch "$(cat "$W/since")")
   while IFS="$(printf '\t')" read -r pr br head state merged _; do
@@ -854,19 +977,34 @@ watch() {
 
 case "${1:-show}" in
   build) shift; build "$@" ;;
-  buildwait) shift; id=$(build "$@") || exit; echo "wbq: build b$id; its log: wbq out b$id" >&2; q "$B" -w "$id" ;;
+  buildwait) shift; id=$(build "$@") || exit; echo "bosun: build b$id; its log: bosun out b$id" >&2; q "$B" -w "$id" ;;
   run-build) shift; run_build "$@" ;;
+  run) shift; run_job "$@" ;;
+  run-hold) shift; run_hold "$@" ;;
+  queue) shift; mine=0; fmt=""; usage='bosun queue --mine [--format json]'
+         while [ $# -gt 0 ]; do
+           case $1 in
+             --mine) mine=1 ;;
+             --format) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; fmt=$2; shift ;;
+             --format=*) fmt=${1#--format=} ;;
+             *) echo "$usage" >&2; exit 2 ;;
+           esac; shift
+         done
+         [ $mine = 1 ] || { echo "$usage" >&2; exit 2; }
+         case $fmt in ''|json) ;; *) echo "bosun queue: --format json, or none" >&2; exit 2 ;; esac
+         f=$(facts q) || { echo "bosun queue: the sessions queue did not answer" >&2; exit 1; }
+         printf '%s\n' "$f" | python3 "$WEB/runs.py" mine "$(me_user)" "$SIZES" ${fmt:+"$fmt"} ;;
   session) shift; n=""; brief=""; o_on=""; o_needs=""
     # the label and the brief, with --on and --needs before, between or after them
     while [ $# -gt 0 ]; do
       case $1 in
-        --on|--needs) [ $# -ge 2 ] || { echo "wbq session: $1 needs a value" >&2; exit 2; }
+        --on|--needs) [ $# -ge 2 ] || { echo "bosun session: $1 needs a value" >&2; exit 2; }
                       placement_opts session "$1" "$2" || exit 2
                       o_on=${opt_on:-$o_on}; o_needs=${opt_needs:-$o_needs}; shift 2 ;;
         *) if [ -z "$n" ]; then n=$1; elif [ -z "$brief" ]; then brief=$1; fi; shift ;;
       esac
     done
-    plain "$n" || { echo "wbq session: a session's name is [A-Za-z0-9._-]+, not starting with a dot; its report is /var/tmp/<name>-report.md" >&2; exit 2; }
+    plain "$n" || { echo "bosun session: a session's name is [A-Za-z0-9._-]+, not starting with a dot; its report is /var/tmp/<name>-report.md" >&2; exit 2; }
     q "$S" -L "$n" "$0" run-session ${o_on:+--on "$o_on"} ${o_needs:+--needs "$o_needs"} "$n" "$brief" ;;
   run-session) # the job of a session, run by tsp: its window is held by id, never by name
     shift; on=-; needs=-
@@ -878,7 +1016,7 @@ case "${1:-show}" in
     dry=0; said=""; me=$(own_id "$S") || me=""
     until pl=$(bk place "s$me" "$on" "$needs"); do
       [ -n "$said" ] || { log "$n: ${me:+s$me }waits for a backend: $pl"; said=1; }
-      sleep "${WBQ_POLL:-30}"
+      sleep "${BOSUN_POLL:-30}"
     done
     split_place "$pl"
     if [ "$pl_host" != - ]; then
@@ -887,8 +1025,8 @@ case "${1:-show}" in
       # not the window gone: the laptop may sleep; it is said once in the log, and the job goes on waiting.
       there="cat > $(shq "$brief")"   # the same path, written on the backend, not here
       rsh "$pl_host" "$there" < "$brief" || { log "$n: the brief could not be copied to $pl_name ($pl_host)"; exit 1; }
-      w=$(rsh "$pl_host" "tmux has-session -t watchbill 2>/dev/null || tmux new-session -d -s watchbill; if tmux list-windows -t watchbill -F '#{window_name}' | grep -qx $(shq "$n"); then echo 'a window $n is already open there' >&2; exit 1; fi; tmux new-window -d -P -F '#{window_id}' -e WBQ_SESSION=$(shq "$n") -t watchbill: -n $(shq "$n") -c $(shq "$pl_co")") || exit 1
-      rsh "$pl_host" "tmux send-keys -t $w 'claude --model opus' Enter"; sleep "${WBQ_CLAUDE_WAIT:-15}"
+      w=$(rsh "$pl_host" "tmux has-session -t watchbill 2>/dev/null || tmux new-session -d -s watchbill; if tmux list-windows -t watchbill -F '#{window_name}' | grep -qx $(shq "$n"); then echo 'a window $n is already open there' >&2; exit 1; fi; tmux new-window -d -P -F '#{window_id}' -e BOSUN_SESSION=$(shq "$n") -t watchbill: -n $(shq "$n") -c $(shq "$pl_co")") || exit 1
+      rsh "$pl_host" "tmux send-keys -t $w 'claude --model opus' Enter"; sleep "${BOSUN_CLAUDE_WAIT:-15}"
       rsh "$pl_host" "tmux send-keys -t $w -l $(shq "Read $brief and run it.") && tmux send-keys -t $w Enter"
       lost=""
       while :; do
@@ -898,59 +1036,61 @@ case "${1:-show}" in
         else   # an answer without the window (or without a tmux server there): the window is gone
           lost=""; printf '%s\n' "$l" | grep -qx "$w" || break
         fi
-        sleep "${WBQ_POLL:-30}"
+        sleep "${BOSUN_POLL:-30}"
       done
       exit 0
     fi
     if tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$n"; then
-      echo "wbq: a window $n is already open; close it first" >&2; exit 1
+      echo "bosun: a window $n is already open; close it first" >&2; exit 1
     fi
-    w=$(tmux new-window -d -P -F '#{window_id}' -e "WBQ_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
-    # Its status line keeps the plan's usage for the dashboard (wbq statusline), from settings of its own.
+    w=$(tmux new-window -d -P -F '#{window_id}' -e "BOSUN_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
+    # Its status line keeps the plan's usage for the dashboard (bosun statusline), from settings of its own.
     printf '{"statusLine":{"type":"command","command":"%s statusline"}}\n' "$0" > "$ROOT/claude-settings.json"
-    tmux send-keys -t "$w" "claude --model opus --settings $ROOT/claude-settings.json" Enter; sleep "${WBQ_CLAUDE_WAIT:-15}"
+    tmux send-keys -t "$w" "claude --model opus --settings $ROOT/claude-settings.json" Enter; sleep "${BOSUN_CLAUDE_WAIT:-15}"
     tmux send-keys -t "$w" -l "Read $brief and run it."; tmux send-keys -t "$w" Enter
-    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep "${WBQ_POLL:-30}"; done ;;
+    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep "${BOSUN_POLL:-30}"; done ;;
   run-plan) # the job of a planner round, run by tsp: its window is held by id, never by name
     n=$2; p=$3
     if tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$n"; then
-      echo "wbq: a window $n is already open; close it first" >&2; exit 1
+      echo "bosun: a window $n is already open; close it first" >&2; exit 1
     fi
-    w=$(tmux new-window -d -P -F '#{window_id}' -e "WBQ_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
+    w=$(tmux new-window -d -P -F '#{window_id}' -e "BOSUN_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
     tmux send-keys -t "$w" -l "wb start planner $p"; tmux send-keys -t "$w" Enter
     while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep 30; done ;;
   plan) shift; plan "$@" ;;
   delegate) shift; delegate "$@" ;;
   enqueue) shift; dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
-         n=${1:?wbq enqueue [-n] <issue>}; case $n in *[!0-9]*) echo "wbq enqueue: an issue's number" >&2; exit 2 ;; esac
-         t=$HOME/.config/wbq/enqueue.md; f=/var/tmp/wb-$n-brief.md
+         n=${1:?bosun enqueue [-n] <issue>}; case $n in *[!0-9]*) echo "bosun enqueue: an issue's number" >&2; exit 2 ;; esac
+         t=$HOME/.config/bosun/enqueue.md; f=/var/tmp/wb-$n-brief.md
          [ $dry = 1 ] && { sed "s/{n}/$n/g" "$t"; exit 0; }
-         active "issue-$n" && { echo "wbq enqueue: issue-$n is already queued or running" >&2; exit 1; }
+         active "issue-$n" && { echo "bosun enqueue: issue-$n is already queued or running" >&2; exit 1; }
          sed "s/{n}/$n/g" "$t" > "$f" && id=$("$0" session "issue-$n" "$f") || exit 1
          echo "$id"
          gh issue view "$n" -R "$R" --json assignees -q '.assignees[].login' | grep -qx "$BOT" ||
            gh issue edit "$n" -R "$R" --add-assignee "$BOT" > /dev/null
-         bot issue comment "$n" -R "$R" --body "[enqueued] issue-$n is queued on $(hostname -s) as session s$id. Where it stands in the queue: \`wbq issue-$n\`." > /dev/null ;;
+         bot issue comment "$n" -R "$R" --body "[enqueued] issue-$n is queued on $(hostname -s) as session s$id. Where it stands in the queue: \`bosun issue-$n\`." > /dev/null ;;
   out) shift; follow=0; [ "${1:-}" = -f ] && { follow=1; shift; }
-       j=${1:?wbq out [-f] b<id>|s<id>|p<id>}; id=${j#?}
+       j=${1:?bosun out [-f] b<id>|s<id>|p<id>}; id=${j#?}
        case $j in
-         b*) case $id in ''|*[!0-9]*) echo "wbq out: b<id>, s<id> or p<id>" >&2; exit 2 ;; esac
+         b*) case $id in ''|*[!0-9]*) echo "bosun out: b<id>, s<id> or p<id>" >&2; exit 2 ;; esac
              f=$ROOT/logs/b$id.log
-             if [ ! -f "$f" ]; then   # a build queued before wbq kept logs: the file it wrote, else tsp's output file
+             if [ ! -f "$f" ]; then   # a build queued before bosun kept logs: the file it wrote, else tsp's output file
                f=$(redirect_of "$(info "$B" "$id" | sed -n 's/^Command: //p')")
                [ -n "$f" ] && [ -f "$f" ] || f=$(q "$B" -o "$id")
              fi
              if [ $follow = 1 ]; then exec tail -n 30 -F "$f"; else tail -n 30 "$f"; fi ;;
          s*|p*) [ "${j%"$id"}" = s ] && sock=$S || sock=$P
-             find_job "$sock" "$id" && [ -n "$job_label" ] || { echo "wbq out: no job $j" >&2; exit 1; }
+             find_job "$sock" "$id" && [ -n "$job_label" ] || { echo "bosun out: no job $j" >&2; exit 1; }
+             case $job_label in run:*) echo "bosun out: $j runs in its caller's terminal (bosun run); it has no window" >&2; exit 1 ;; esac
              n=$job_label; job_host=""; [ "$sock" = "$S" ] && where "$j"
              if [ $follow = 1 ] && [ -n "$job_host" ]; then exec ssh -t "$job_host" tmux attach -r -t "watchbill:$n"
              elif [ $follow = 1 ]; then exec tmux attach -r -t "watchbill:$n"
              else on_host "$job_host" tmux capture-pane -p -t "watchbill:$n" | grep -v '^[[:space:]]*$' | tail -n 30; fi ;;
-         *) echo "wbq out: b<id>, s<id> or p<id>" >&2; exit 2 ;;
+         *) echo "bosun out: b<id>, s<id> or p<id>" >&2; exit 2 ;;
        esac ;;
   attach) shift; ro=""; [ "${1:-}" = -r ] && { ro=-r; shift; }
-          n=${1:?wbq attach [-r] <name>}
+          n=${1:?bosun attach [-r] <name>}
+          case $n in run:*) echo "bosun attach: $n runs in its caller's terminal (bosun run); it has no window" >&2; exit 1 ;; esac
           # a session placed on a backend over ssh (#126) is attached there
           i=$(jobs "$S" 2>/dev/null | awk -v n="[$n]" '$2 == "running" && index($0, n) { print $1; exit }')
           [ -n "$i" ] && where "s$i" && [ -n "$job_host" ] && exec ssh -t "$job_host" tmux attach $ro -t "watchbill:$n"
@@ -958,20 +1098,20 @@ case "${1:-show}" in
   stop) shift; stop "$@" ;;
   backend) shift
            case ${1:-list} in list|add|set|drain|check|remove) bk "$@" ;;
-             *) echo "wbq backend [add <name> <user@host>|set <name> <key=value>...|drain <name>|check <name>|remove <name>]" >&2; exit 2 ;;
+             *) echo "bosun backend [add <name> <user@host>|set <name> <key=value>...|drain <name>|check <name>|remove <name>]" >&2; exit 2 ;;
            esac ;;
   clear) q "$B" -C; q "$S" -C; q "$P" -C; prune_logs ;;
-  move) shift; usage='wbq move <name> [before|after <name>]'
+  move) shift; usage='bosun move <name> [before|after <name>]'
         case $# in 1) move "$1" "" before ;;
           3) case $2 in before|after) move "$1" "$3" "$2" ;; *) echo "$usage" >&2; exit 2 ;; esac ;;
           *) echo "$usage" >&2; exit 2 ;; esac ;;
   watch) shift; dry=0; [ "${1:-}" = -n ] && dry=1; watch ;;
-  web) WBQ_BIN=$0; export WBQ_BIN; exec python3 "$WEB/server.py" ;;   # the page's Stop runs wbq stop
+  web) BOSUN_BIN=$0; export BOSUN_BIN; exec python3 "$WEB/server.py" ;;   # the page's Stop runs bosun stop
   statusline) exec python3 "$WEB/resources.py" statusline "$ROOT/claude-limits.json" ;;
   show) [ $# -gt 0 ] && shift; show "$@" ;;
   -f) shift; while :; do out=$(show "$@"); clear; date '+%H:%M:%S'; printf '%s\n' "$out"; sleep 5; done ;;
   -v|builds|sessions|plans|running|queued|done) show "$@" ;;
-  --version|version) echo "wbq $VERSION" ;;
+  --version|version) echo "bosun $VERSION" ;;
   -h|--help|help) sed -n '2,/^set -u/{/^#/s/^# \{0,1\}//p}' "$0" ;;
   *) show "$@" ;;
 esac

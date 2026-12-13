@@ -37,7 +37,7 @@ class Settings(unittest.TestCase):
 
     def test_written_and_read_back(self):
         with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, 'wbq', 'resources')
+            path = os.path.join(d, 'bosun', 'resources')
             c = res.parse('')
             c.update(builds_memory_gb=5, sessions_slots=3)
             res.write(path, c)
@@ -85,10 +85,10 @@ class Slots(unittest.TestCase):
 
 class Token(unittest.TestCase):
     def test_the_token_of_web_env(self):
-        self.assertEqual(res.read_token('WBQ_WEB_BIND=0.0.0.0\n# WBQ_WEB_TOKEN=old\nWBQ_WEB_TOKEN="s3cret"\n'), 's3cret')
-        self.assertEqual(res.read_token("WBQ_WEB_TOKEN='a b'\n"), 'a b')
-        self.assertEqual(res.read_token('WBQ_WEB_BIND=0.0.0.0\n'), None)
-        self.assertEqual(res.read_token('WBQ_WEB_TOKEN=\n'), None)
+        self.assertEqual(res.read_token('BOSUN_WEB_BIND=0.0.0.0\n# BOSUN_WEB_TOKEN=old\nBOSUN_WEB_TOKEN="s3cret"\n'), 's3cret')
+        self.assertEqual(res.read_token("BOSUN_WEB_TOKEN='a b'\n"), 'a b')
+        self.assertEqual(res.read_token('BOSUN_WEB_BIND=0.0.0.0\n'), None)
+        self.assertEqual(res.read_token('BOSUN_WEB_TOKEN=\n'), None)
 
     def test_only_the_same_token_passes(self):
         self.assertTrue(res.token_ok('s3cret', 's3cret'))

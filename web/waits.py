@@ -3,7 +3,7 @@
 
 A report waits where one of its first 5 lines begins with "waits for the owner", case ignored, after any marks of
 Markdown (#, *, >, _, backticks, spaces): the form every brief asks for. "nothing waits for the owner" does not. The
-watcher (wbq's finished(), through `waits.py head`) and the page (server.py) read it from LINE, here alone.
+watcher (bosun's finished(), through `waits.py head`) and the page (server.py) read it from LINE, here alone.
 
 A session whose label names no issue (bosun-89, vsc-101) leaves Waits for you when the pull request its report names is
 merged or closed. Its report names it with its first link https://github.com/<owner>/<repo>/pull/<n>, else its first
@@ -105,7 +105,7 @@ def fetch(w, refs, dry=False, gh=run_gh):
         try:
             v = json.loads(gh('pr', 'view', str(n), '-R', repo, '--json', 'state,mergedAt,closedAt'))
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
-            print(f'wbq waits: {repo}#{n} was not read ({e}); the last state is kept', file=sys.stderr)
+            print(f'bosun waits: {repo}#{n} was not read ({e}); the last state is kept', file=sys.stderr)
             continue
         kept[(repo, n)] = [str(v.get('state') or ''), v.get('mergedAt') or '', v.get('closedAt') or '']
         said.append(f'{repo}#{n} {kept[(repo, n)][0]}')

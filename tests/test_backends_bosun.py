@@ -1,5 +1,5 @@
-"""Backends in wbq (#126): wbq backend and its words, the options of a session and a build, where run-session and
-run-build place a job and how they run it on a backend reached over ssh, wbq stop and attach of a job placed there, and
+"""Backends in bosun (#126): bosun backend and its words, the options of a session and a build, where run-session and
+run-build place a job and how they run it on a backend reached over ssh, bosun stop and attach of a job placed there, and
 the watcher's checks and slots. task-spooler, tmux, ssh, wb and gh are stand-ins that write what they were asked to a
 file; ssh answers as a host awake or asleep (exit 255), from the test's own files; no host is reached."""
 import json
@@ -13,34 +13,34 @@ from datetime import datetime, timezone
 
 from helpers import NO_PROC, NOW, REPO, SAMPLES, WEB
 
-WBQ = os.path.join(REPO, 'wbq')
+BOSUN = os.path.join(REPO, 'bosun')
 FAKES = {
     'tsp': '''#!/bin/sh
-q=$(basename "$TS_SOCKET" .sock); s=${WBQ_TEST_TSP:-$WBQ_TEST_SAMPLES/tsp}
+q=$(basename "$TS_SOCKET" .sock); s=${BOSUN_TEST_TSP:-$BOSUN_TEST_SAMPLES/tsp}
 case $1 in
   -l) cat "$s/$q-l.txt" 2>/dev/null || echo 'ID   State      Output               E-Level  Times(r/u/s)   Command [run=0/2]' ;;
   -i) cat "$s/$q-i-$2.txt" 2>/dev/null ;;
   -S) [ $# = 1 ] && { cat "$s/$q-S.txt" 2>/dev/null || echo 2; } ;;
-  -L) shift 2; printf '%s\\n' "$@" > "$WBQ_ROOT/queued"; echo 9 ;;
-  -p) [ "$q $2" = "${WBQ_TEST_ME:-}" ] && echo "$WBQ_TEST_PID" || echo 1 ;;
-  -k|-r) echo "tsp $q $*" >> "$WBQ_ROOT/acts" ;;
+  -L) shift 2; printf '%s\\n' "$@" > "$BOSUN_ROOT/queued"; echo 9 ;;
+  -p) [ "$q $2" = "${BOSUN_TEST_ME:-}" ] && echo "$BOSUN_TEST_PID" || echo 1 ;;
+  -k|-r) echo "tsp $q $*" >> "$BOSUN_ROOT/acts" ;;
   *) ;;
 esac
 ''',
     'tmux': '''#!/bin/sh
-echo "tmux $*" >> "$WBQ_ROOT/acts"
+echo "tmux $*" >> "$BOSUN_ROOT/acts"
 case $1 in new-window) echo @3 ;; display-message) echo bash ;; capture-pane) echo "a window" ;; esac
 ''',
     'ssh': '''#!/bin/sh
-printf 'ssh %s\\n' "$*" | head -n 1 >> "$WBQ_ROOT/acts"
+printf 'ssh %s\\n' "$*" | head -n 1 >> "$BOSUN_ROOT/acts"
 while :; do case $1 in -o) shift 2 ;; -t) shift ;; *) break ;; esac; done
 h=$1; shift; c="$*"
-[ "$(cat "$WBQ_TEST_HOSTS/$h" 2>/dev/null)" = awake ] || { echo "ssh: connect to host ${h#*@} port 22: No route to host" >&2; exit 255; }
+[ "$(cat "$BOSUN_TEST_HOSTS/$h" 2>/dev/null)" = awake ] || { echo "ssh: connect to host ${h#*@} port 22: No route to host" >&2; exit 255; }
 case $c in
-  *wbq-check*) printf '%s\\n' "$c" > "$WBQ_ROOT/check-script"; cat "$WBQ_TEST_HOSTS/$h.check" ;;
-  "cat > "*) cat > "$WBQ_ROOT/copied" ;;
+  *bosun-check*) printf '%s\\n' "$c" > "$BOSUN_ROOT/check-script"; cat "$BOSUN_TEST_HOSTS/$h.check" ;;
+  "cat > "*) cat > "$BOSUN_ROOT/copied" ;;
   *new-window*) echo @7 ;;
-  *"list-windows -a"*) [ -e "$WBQ_ROOT/gone" ] || { : > "$WBQ_ROOT/gone"; echo @7; } ;;
+  *"list-windows -a"*) [ -e "$BOSUN_ROOT/gone" ] || { : > "$BOSUN_ROOT/gone"; echo @7; } ;;
   *display-message*) echo bash ;;
   *"stat -c %Y"*) sh -c "$c" ;;
   *) echo "on $h: $c" ;;
@@ -49,7 +49,7 @@ esac
     'wb': '#!/bin/sh\ncase $1 in --version) echo "wb 0.14.0" ;; check) exit 0 ;; esac\n',
     'hostname': '#!/bin/sh\necho buildhost\n',
     'systemd-run': '#!/bin/sh\nexit 0\n',
-    'gh': '#!/bin/sh\ncase "$1 $2" in "auth token") echo bot-token ;; esac\nexit "${WBQ_TEST_GH:-1}"\n',
+    'gh': '#!/bin/sh\ncase "$1 $2" in "auth token") echo bot-token ;; esac\nexit "${BOSUN_TEST_GH:-1}"\n',
     'git': '#!/bin/sh\nexit 1\n',
 }
 AWAKE = 'checked=1\nwb=wb 0.14.0\nwb_check=0\nos=fedora 45\nfound= podman claude\nload=0.20\ncores=4\n'
@@ -82,10 +82,10 @@ class Base(unittest.TestCase):
         # this machine's slots set by hand, so that they do not hang on the memory of the machine the tests run on
         self.write(os.path.join(self.config, 'resources'), 'builds_slots=1\nsessions_slots=2\nplans_slots=1\n')
         self.env = {'PATH': self.bin + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': self.root, 'TZ': 'UTC',
-                    'LC_ALL': 'C', 'WBQ_WEB_DIR': WEB, 'WBQ_TEST_SAMPLES': SAMPLES, 'WBQ_REPO': 'example/repo',
-                    'WBQ_BOT': 'the-bot', 'WBQ_CONFIG': self.config, 'WBQ_ROOT': self.root, 'WBQ_PROC': NO_PROC,
-                    'WBQ_TEST_HOSTS': self.hosts, 'WBQ_CHECKOUT': self.checkout,
-                    'WBQ_REPORTS': os.path.join(self.root, 'reports'), 'WBQ_CLAUDE_WAIT': '0', 'WBQ_POLL': '0'}
+                    'LC_ALL': 'C', 'BOSUN_WEB_DIR': WEB, 'BOSUN_TEST_SAMPLES': SAMPLES, 'BOSUN_REPO': 'example/repo',
+                    'BOSUN_BOT': 'the-bot', 'BOSUN_CONFIG': self.config, 'BOSUN_ROOT': self.root, 'BOSUN_PROC': NO_PROC,
+                    'BOSUN_TEST_HOSTS': self.hosts, 'BOSUN_CHECKOUT': self.checkout,
+                    'BOSUN_REPORTS': os.path.join(self.root, 'reports'), 'BOSUN_CLAUDE_WAIT': '0', 'BOSUN_POLL': '0'}
 
     @staticmethod
     def write(p, text):
@@ -109,8 +109,8 @@ class Base(unittest.TestCase):
     def placed(self, job, name):
         self.write(os.path.join(self.root, 'backends', 'placed', f'{job}.{NOW}'), name + '\n')
 
-    def wbq(self, *args, env=None, timeout=60, stdin=None):
-        return subprocess.run([WBQ, *args], env={**self.env, **(env or {})}, capture_output=True, text=True,
+    def bosun(self, *args, env=None, timeout=60, stdin=None):
+        return subprocess.run([BOSUN, *args], env={**self.env, **(env or {})}, capture_output=True, text=True,
                               timeout=timeout, input=stdin)
 
     def acts(self):
@@ -138,7 +138,7 @@ class Command(Base):
         return [ln.split() for ln in r.stdout.splitlines()]
 
     def test_with_no_file_one_backend_this_machine(self):
-        rows = self.rows(self.wbq('backend'))
+        rows = self.rows(self.bosun('backend'))
         self.assertEqual(rows[0], ['NAME', 'REACHED', 'BY', 'STATE', 'SESSIONS', 'BUILDS', 'HAS'])
         # the samples' two running sessions and one running build are this machine's
         self.assertEqual(rows[1:], [['buildhost', 'this', 'machine', 'unchecked', '2/2', '1/1']])
@@ -146,7 +146,7 @@ class Command(Base):
 
     def test_add_writes_this_machine_first_then_checks_the_new_one(self):
         self.host('me@laptop')
-        r = self.wbq('backend', 'add', 'laptop', 'me@laptop')
+        r = self.bosun('backend', 'add', 'laptop', 'me@laptop')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines()[0], f'added backend laptop (me@laptop) to {self.config}/backends')
         self.assertIn('laptop: online, wb 0.14.0 matches the pin, fedora 45, has podman, claude', r.stdout)
@@ -154,58 +154,58 @@ class Command(Base):
                                        'laptop.builds=0', 'laptop.available=reachable', 'laptop.checkouts=/var/tmp'])
         self.assertTrue(any(a.startswith(f'{SSH} me@laptop') for a in self.acts()))
         self.assertEqual(len(os.listdir(os.path.join(self.root, 'backends', 'laptop'))), 1)   # its check's record
-        self.assertEqual(self.wbq('backend', 'add', 'laptop', 'me@laptop').returncode, 1)
+        self.assertEqual(self.bosun('backend', 'add', 'laptop', 'me@laptop').returncode, 1)
         for bad in (('add', 'Lap Top', 'me@laptop'), ('add', 'x', 'me@lap top'), ('add', 'x')):
-            self.assertEqual(self.wbq('backend', *bad).returncode, 2, bad)
+            self.assertEqual(self.bosun('backend', *bad).returncode, 2, bad)
 
     def test_set_drain_and_their_refusals(self):
         self.backends('nuc.host=local\nlaptop.host=me@laptop\n')
-        r = self.wbq('backend', 'set', 'laptop', 'sessions=2', 'has=quiet,gpu')
+        r = self.bosun('backend', 'set', 'laptop', 'sessions=2', 'has=quiet,gpu')
         self.assertEqual((r.returncode, r.stdout), (0, f'set laptop sessions=2 has=quiet,gpu in {self.config}/backends\n'))
         self.assertEqual(self.file(), ['nuc.host=local', 'laptop.host=me@laptop', 'laptop.sessions=2', 'laptop.has=quiet,gpu'])
         for bad in (('laptop', 'colour=blue'), ('laptop', 'sessions=many'), ('laptop', 'available=sometimes'),
                     ('nowhere', 'sessions=1'), ('laptop',)):
-            r = self.wbq('backend', 'set', *bad)
+            r = self.bosun('backend', 'set', *bad)
             self.assertEqual(r.returncode, 2, bad)
-        r = self.wbq('backend', 'drain', 'laptop')
+        r = self.bosun('backend', 'drain', 'laptop')
         self.assertEqual((r.returncode, r.stdout.splitlines()[0]),
                          (0, f'drained laptop in {self.config}/backends: what runs there finishes; it takes nothing new'))
         self.assertIn('laptop.drain=1', self.file())
-        self.assertEqual(self.rows(self.wbq('backend'))[2][:4], ['laptop', 'me@laptop', 'drained', '0/2'])
-        self.assertEqual(self.wbq('backend', 'set', 'laptop', 'drain=0').returncode, 0)
+        self.assertEqual(self.rows(self.bosun('backend'))[2][:4], ['laptop', 'me@laptop', 'drained', '0/2'])
+        self.assertEqual(self.bosun('backend', 'set', 'laptop', 'drain=0').returncode, 0)
         self.assertIn('laptop.drain=0', self.file())
 
     def test_remove_is_refused_while_a_job_runs_there(self):
         self.backends('nuc.host=local\nlaptop.host=me@laptop\n')
         self.placed('s49', 'laptop')   # s49 runs in the samples
-        r = self.wbq('backend', 'remove', 'laptop')
+        r = self.bosun('backend', 'remove', 'laptop')
         self.assertEqual(r.returncode, 1)
         self.assertIn('s49', r.stderr)
         self.placed('s49', 'nuc')   # a newer record of the same id: placed on nuc
-        r = self.wbq('backend', 'remove', 'laptop')
+        r = self.bosun('backend', 'remove', 'laptop')
         self.assertEqual((r.returncode, r.stdout), (0, f'removed backend laptop from {self.config}/backends\n'))
         self.assertEqual(self.file(), ['nuc.host=local'])
 
     def test_check_of_one_asleep(self):
         self.backends('nuc.host=local\nlaptop.host=me@laptop\n')
         self.host('me@laptop', 'asleep')
-        r = self.wbq('backend', 'check', 'laptop')
+        r = self.bosun('backend', 'check', 'laptop')
         self.assertEqual((r.returncode, r.stdout), (1, 'laptop: asleep (me@laptop does not answer)\n'))
-        self.assertEqual(self.rows(self.wbq('backend'))[2][:3], ['laptop', 'me@laptop', 'asleep'])
+        self.assertEqual(self.rows(self.bosun('backend'))[2][:3], ['laptop', 'me@laptop', 'asleep'])
 
     def test_check_of_one_whose_wb_differs(self):
         self.backends('nuc.host=local\nlaptop.host=me@laptop\nlaptop.checkouts=/srv\n')
         self.host('me@laptop', check=AWAKE.replace('wb_check=0', 'wb_check=1').replace('0.14.0', '0.13.0'))
-        r = self.wbq('backend', 'check', 'laptop')
+        r = self.bosun('backend', 'check', 'laptop')
         self.assertEqual(r.returncode, 1)
         self.assertIn('laptop: wb differs, wb 0.13.0 does not match the pin', r.stdout)
-        self.assertEqual([a for a in self.acts() if a.startswith(SSH)], [f'{SSH} me@laptop : wbq-check'])
+        self.assertEqual([a for a in self.acts() if a.startswith(SSH)], [f'{SSH} me@laptop : bosun-check'])
         with open(os.path.join(self.root, 'check-script')) as f:
             self.assertIn("[ -d '/srv/watchbill' ]", f.read())
 
     def test_this_machine_is_checked_here_without_ssh(self):
         self.backends('nuc.host=local\n')
-        r = self.wbq('backend', 'check', 'nuc')
+        r = self.bosun('backend', 'check', 'nuc')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(r.stdout.startswith('nuc: online, wb 0.14.0 matches the pin'), r.stdout)
         self.assertEqual(self.acts(), [])
@@ -218,24 +218,24 @@ class Queue(Base):
 
     def test_a_session_keeps_its_options_in_its_command(self):
         self.backends('nuc.host=local\nlaptop.host=me@laptop\n')
-        r = self.wbq('session', 'issue-20', '/var/tmp/b.md', '--on', 'laptop', '--needs', 'podman,quiet')
+        r = self.bosun('session', 'issue-20', '/var/tmp/b.md', '--on', 'laptop', '--needs', 'podman,quiet')
         self.assertEqual((r.returncode, r.stdout), (0, '9\n'), r.stderr)
-        self.assertEqual(self.queued(), [WBQ, 'run-session', '--on', 'laptop', '--needs', 'podman,quiet', 'issue-20',
+        self.assertEqual(self.queued(), [BOSUN, 'run-session', '--on', 'laptop', '--needs', 'podman,quiet', 'issue-20',
                                          '/var/tmp/b.md'])
 
     def test_an_unknown_backend_is_refused_at_once(self):
-        r = self.wbq('session', 'issue-20', '/var/tmp/b.md', '--on', 'nowhere')
+        r = self.bosun('session', 'issue-20', '/var/tmp/b.md', '--on', 'nowhere')
         self.assertEqual(r.returncode, 2)
         self.assertIn('no backend nowhere', r.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.root, 'queued')))
-        self.assertEqual(self.wbq('build', '--on', 'nowhere', 'suite', 'make').returncode, 2)
-        self.assertEqual(self.wbq('session', 'issue-20', '/b', '--needs', 'a;b').returncode, 2)
+        self.assertEqual(self.bosun('build', '--on', 'nowhere', 'suite', 'make').returncode, 2)
+        self.assertEqual(self.bosun('session', 'issue-20', '/b', '--needs', 'a;b').returncode, 2)
 
     def test_a_build_takes_them_before_its_label(self):
         self.backends('nuc.host=local\nlaptop.host=me@laptop\n')
-        r = self.wbq('build', '--on', 'laptop', '--needs', 'podman', 'suite', 'make', 'check')
+        r = self.bosun('build', '--on', 'laptop', '--needs', 'podman', 'suite', 'make', 'check')
         self.assertEqual((r.returncode, r.stdout), (0, '9\n'), r.stderr)
-        self.assertEqual(self.queued(), [WBQ, 'run-build', '--on', 'laptop', '--needs', 'podman', 'systemd-run',
+        self.assertEqual(self.queued(), [BOSUN, 'run-build', '--on', 'laptop', '--needs', 'podman', 'systemd-run',
                                          '--user', '--scope', '-q', '-p', 'MemoryMax=6G', '-p', 'MemorySwapMax=0', '--',
                                          'make', 'check'])
 
@@ -244,8 +244,8 @@ class RunSession(Base):
     """The samples run s49 and s50; the session run here is s50, so s49 is the other running one."""
 
     def run_session(self, *args, timeout=60):
-        return subprocess.run(['sh', '-c', 'WBQ_TEST_PID=$$; export WBQ_TEST_PID; exec "$0" run-session "$@"', WBQ, *args],
-                              env={**self.env, 'WBQ_TEST_ME': 'sessions 50'}, capture_output=True, text=True,
+        return subprocess.run(['sh', '-c', 'BOSUN_TEST_PID=$$; export BOSUN_TEST_PID; exec "$0" run-session "$@"', BOSUN, *args],
+                              env={**self.env, 'BOSUN_TEST_ME': 'sessions 50'}, capture_output=True, text=True,
                               timeout=timeout)
 
     def placement(self, job):
@@ -270,7 +270,7 @@ class RunSession(Base):
         remote = [a for a in acts if a.startswith(f'{SSH} me@laptop ')]
         self.assertTrue(remote[0].endswith(f"cat > {brief}"), remote)
         opened = [a for a in remote if 'new-window' in a][0]
-        for part in ('new-session -d -s watchbill', '-n issue-12', '-c /srv/watchbill', 'WBQ_SESSION=issue-12'):
+        for part in ('new-session -d -s watchbill', '-n issue-12', '-c /srv/watchbill', 'BOSUN_SESSION=issue-12'):
             self.assertIn(part, opened)
         self.assertTrue(any('claude --model opus' in a and '--settings' not in a for a in remote), remote)
         self.assertTrue(any(f'Read {brief} and run it.' in a for a in remote), remote)
@@ -302,12 +302,12 @@ class RunBuild(Base):
         self.backends('nuc.host=local\nnuc.builds=0\nlaptop.host=me@laptop\nlaptop.builds=1\nlaptop.build_memory_gb=5\n')
         self.host('me@laptop')
         self.checked('laptop')
-        r = subprocess.run(['sh', '-c', 'WBQ_TEST_PID=$$; export WBQ_TEST_PID; exec "$0" run-build "$@"', WBQ,
+        r = subprocess.run(['sh', '-c', 'BOSUN_TEST_PID=$$; export BOSUN_TEST_PID; exec "$0" run-build "$@"', BOSUN,
                             'systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=6G', '-p', 'MemorySwapMax=0', '--',
                             'sh', '-c', "make 'check'"],
-                           env={**self.env, 'WBQ_TEST_ME': 'builds 7'}, capture_output=True, text=True, timeout=60)
+                           env={**self.env, 'BOSUN_TEST_ME': 'builds 7'}, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
-        want = (f"{SSH} me@laptop cd /var/tmp/watchbill && systemd-run --user --scope -q --unit=wbq-b7 -p MemoryMax=5G "
+        want = (f"{SSH} me@laptop cd /var/tmp/watchbill && systemd-run --user --scope -q --unit=bosun-b7 -p MemoryMax=5G "
                 f"-p MemorySwapMax=0 -- sh -c 'make '\\''check'\\'''")
         self.assertEqual([a for a in self.acts() if a.startswith('ssh')], [want])
         with open(os.path.join(self.root, 'logs', 'b7.log')) as f:
@@ -322,7 +322,7 @@ class StopAndAttach(Base):
 
     def test_a_session_there_is_stopped_there(self):
         self.placed('s49', 'laptop')
-        r = self.wbq('stop', 's49', env={'WBQ_STOP_WAIT': '0'})
+        r = self.bosun('stop', 's49', env={'BOSUN_STOP_WAIT': '0'})
         self.assertEqual(r.returncode, 0, r.stderr)
         acts = self.acts()
         self.assertFalse([a for a in acts if a.startswith('tmux')], acts)
@@ -335,16 +335,16 @@ class StopAndAttach(Base):
 
     def test_a_build_there_is_stopped_there(self):
         self.placed('b7', 'laptop')
-        r = self.wbq('stop', 'b7')
+        r = self.bosun('stop', 'b7')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.acts(), [f'{SSH} me@laptop systemctl --user stop wbq-b7.scope', 'tsp builds -k 7'])
+        self.assertEqual(self.acts(), [f'{SSH} me@laptop systemctl --user stop bosun-b7.scope', 'tsp builds -k 7'])
 
     def test_attach_goes_there(self):
         self.placed('s49', 'laptop')
-        r = self.wbq('attach', 'issue-11')
+        r = self.bosun('attach', 'issue-11')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.acts(), ['ssh -t me@laptop tmux attach -t watchbill:issue-11'])
-        self.wbq('attach', 'issue-12')   # s50, not placed: here
+        self.bosun('attach', 'issue-12')   # s50, not placed: here
         self.assertEqual(self.acts()[-1], 'tmux attach -t watchbill:issue-12')
 
 
@@ -354,23 +354,23 @@ class Watch(Base):
                       'laptop.builds=1\n')
         self.checked('nuc')
         self.checked('laptop')
-        r = self.wbq('watch', '-n')
+        r = self.bosun('watch', '-n')
         self.assertIn('would: sessions: 3 slots (were 2)', r.stdout.splitlines())
         self.assertIn('would: builds: 3 slots (were 2)', r.stdout.splitlines())
         self.checked('laptop', t=int(datetime.now(timezone.utc).timestamp()) + 1, reachable=False)
-        r = self.wbq('watch', '-n')
+        r = self.bosun('watch', '-n')
         self.assertNotIn('would: sessions: 3 slots (were 2)', r.stdout.splitlines())
 
     def test_a_dry_pass_says_which_checks_are_due(self):
         self.backends('nuc.host=local\nlaptop.host=me@laptop\n')
         self.checked('nuc')
-        r = self.wbq('watch', '-n')
+        r = self.bosun('watch', '-n')
         self.assertIn('would: check backend laptop', r.stdout.splitlines())
         self.assertNotIn('would: check backend nuc', r.stdout.splitlines())
         self.assertEqual([a for a in self.acts() if a.startswith('ssh')], [])
 
     def test_with_no_file_no_check(self):
-        self.wbq('watch')
+        self.bosun('watch')
         self.assertFalse(os.path.exists(os.path.join(self.root, 'backends')))
         self.assertEqual([a for a in self.acts() if a.startswith('ssh')], [])
 
@@ -379,7 +379,7 @@ class Watch(Base):
         self.checked('nuc')
         self.host('me@big', 'asleep')
         self.host('me@laptop', 'asleep')
-        self.wbq('watch')
+        self.bosun('watch')
         self.assertEqual([x for x in self.logged() if 'backend' in x],
                          ['backend big: cannot be reached (me@big); it takes no work until it answers'])
         old = int(datetime.now(timezone.utc).timestamp()) - 3600   # its record is old: checked again, still away
@@ -391,7 +391,7 @@ class Watch(Base):
                     rec = json.load(h)
                 rec['t'] = old
                 self.write(os.path.join(d, f'check-{old}.json'), json.dumps(rec))
-        self.wbq('watch')
+        self.bosun('watch')
         self.assertEqual(len([x for x in self.logged() if 'backend' in x]), 1)
         self.assertEqual(len(os.listdir(os.path.join(self.root, 'backends', 'big'))), 2)
 
@@ -406,7 +406,7 @@ class Watch(Base):
         self.write(p, '# The report\n\nDone.\n')
         when = int(datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc).timestamp())   # after s49 began, at 9:00
         os.utime(p, (when, when))
-        self.wbq('watch', env={'WBQ_TEST_GH': '0'})
+        self.bosun('watch', env={'BOSUN_TEST_GH': '0'})
         self.assertIn('issue-11: finished (report); closed its window', self.logged())
         acts = self.acts()
         self.assertIn(f'{SSH} me@laptop tmux kill-window -t watchbill:issue-11', acts)

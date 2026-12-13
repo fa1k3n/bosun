@@ -1,4 +1,4 @@
-"""wbq itself, the shell, on the samples: its reading of tsp -l and tsp -i, its filters, and the ETA column it asks of
+"""bosun itself, the shell, on the samples: its reading of tsp -l and tsp -i, its filters, and the ETA column it asks of
 eta.py, at a fixed now. task-spooler, tmux and date are stand-ins that read the samples; nothing real is asked."""
 import json
 import os
@@ -11,28 +11,28 @@ from helpers import NO_PROC, NOW, REPO, SAMPLES, WEB
 
 FAKES = {
     'tsp': '''#!/bin/sh
-q=$(basename "$TS_SOCKET" .sock); s=$WBQ_TEST_SAMPLES/tsp
+q=$(basename "$TS_SOCKET" .sock); s=$BOSUN_TEST_SAMPLES/tsp
 case $1 in
-  -l) [ -n "${WBQ_TEST_TSP_DOWN:-}" ] && exit 1; cat "$s/$q-l.txt" ;;
+  -l) [ -n "${BOSUN_TEST_TSP_DOWN:-}" ] && exit 1; cat "$s/$q-l.txt" ;;
   -i) cat "$s/$q-i-$2.txt" 2>/dev/null ;;
   -S) [ $# = 1 ] && cat "$s/$q-S.txt" ;;
-  -L) shift 2; printf '%s\n' "$@" > "$WBQ_ROOT/queued"; echo 9 ;;
-  -p) if [ -n "${WBQ_TEST_PIDS:-}" ]; then sed -n "s/^$q $2 //p" "$WBQ_TEST_PIDS"
-      else [ "$2" = 7 ] && echo "${WBQ_TEST_PID:-0}" || echo 1; fi ;;
+  -L) shift 2; printf '%s\n' "$@" > "$BOSUN_ROOT/queued"; echo 9 ;;
+  -p) if [ -n "${BOSUN_TEST_PIDS:-}" ]; then sed -n "s/^$q $2 //p" "$BOSUN_TEST_PIDS"
+      else [ "$2" = 7 ] && echo "${BOSUN_TEST_PID:-0}" || echo 1; fi ;;
   -w|-C) ;;
   *) echo "the stand-in tsp is not asked $*" >&2; exit 1 ;;
 esac
 ''',
     'date': '''#!/bin/sh
-[ "$*" = +%s ] && { echo "$WBQ_TEST_NOW"; exit 0; }
+[ "$*" = +%s ] && { echo "$BOSUN_TEST_NOW"; exit 0; }
 exec /usr/bin/date "$@"
 ''',
-    'tmux': '#!/bin/sh\n[ "$1" = list-panes ] && [ -n "${WBQ_TEST_PANES:-}" ] && exec cat "$WBQ_TEST_PANES"\nexit 1\n',
+    'tmux': '#!/bin/sh\n[ "$1" = list-panes ] && [ -n "${BOSUN_TEST_PANES:-}" ] && exec cat "$BOSUN_TEST_PANES"\nexit 1\n',
     'gh': '#!/bin/sh\nexit 1\n',
-    'systemd-run': '#!/bin/sh\nexit "${WBQ_TEST_NO_SCOPE:-0}"\n',
+    'systemd-run': '#!/bin/sh\nexit "${BOSUN_TEST_NO_SCOPE:-0}"\n',
 }
 
-WBQ = os.path.join(REPO, 'wbq')
+BOSUN = os.path.join(REPO, 'bosun')
 HEAD = 'QUEUE    ID   STATE      LABEL                    TIME    ETA'
 S49 = 'sessions 49   running    issue-11                 1h00m   ~10:30'
 S50 = 'sessions 50   running    issue-12                 3h00m   over its median'
@@ -58,94 +58,94 @@ class Base(unittest.TestCase):
             os.chmod(os.path.join(bin_, name), 0o755)
         shutil.copytree(os.path.join(SAMPLES, 'watch'), os.path.join(cls.dir, 'root', 'watch'))
         cls.env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': cls.dir, 'TZ': 'UTC',
-                   'LC_ALL': 'C', 'WBQ_ROOT': os.path.join(cls.dir, 'root'), 'WBQ_WEB_DIR': WEB,
-                   'WBQ_TEST_SAMPLES': SAMPLES, 'WBQ_TEST_NOW': str(NOW), 'WBQ_CONFIG': os.path.join(cls.dir, 'config'),
-                   'WBQ_PROC': NO_PROC}
+                   'LC_ALL': 'C', 'BOSUN_ROOT': os.path.join(cls.dir, 'root'), 'BOSUN_WEB_DIR': WEB,
+                   'BOSUN_TEST_SAMPLES': SAMPLES, 'BOSUN_TEST_NOW': str(NOW), 'BOSUN_CONFIG': os.path.join(cls.dir, 'config'),
+                   'BOSUN_PROC': NO_PROC}
         os.makedirs(os.path.join(cls.dir, 'config'))
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.dir)
 
-    def wbq(self, *args, env=None):
-        r = subprocess.run([os.path.join(REPO, 'wbq'), *args], env={**self.env, **(env or {})}, capture_output=True,
+    def bosun(self, *args, env=None):
+        r = subprocess.run([os.path.join(REPO, 'bosun'), *args], env={**self.env, **(env or {})}, capture_output=True,
                            text=True, timeout=60)
         self.assertEqual((r.returncode, r.stderr), (0, ''))
         return [line.rstrip() for line in r.stdout.splitlines()]
 
 
 
-class Wbq(Base):
+class Bosun(Base):
     def test_sessions(self):
-        self.assertEqual(self.wbq('sessions'), [HEAD, S49, S50, S51, H14, H15, '', 'windows:'])
+        self.assertEqual(self.bosun('sessions'), [HEAD, S49, S50, S51, H14, H15, '', 'windows:'])
 
     def test_verbose_gives_the_commands_and_the_medians(self):
-        self.assertEqual(self.wbq('-v', 'sessions', 'running'), [
-            HEAD, S49, '         /home/user/.local/bin/wbq run-session issue-11 /var/tmp/wb-11-brief.md',
-            S50, '         /home/user/.local/bin/wbq run-session issue-12 /var/tmp/wb-12-brief.md', '',
+        self.assertEqual(self.bosun('-v', 'sessions', 'running'), [
+            HEAD, S49, '         /home/user/.local/bin/bosun run-session issue-11 /var/tmp/wb-11-brief.md',
+            S50, '         /home/user/.local/bin/bosun run-session issue-12 /var/tmp/wb-12-brief.md', '',
             'medians: feature 1h30m (3), defect 1h00m (2), all 1h00m (5 sessions)',
             'The ETA leaves out the time a person takes to answer or merge.'])
 
-    def test_the_sizes_are_wbqs(self):
-        self.assertEqual(self.wbq('-v', 'sessions', 'running', env={'WBQ_SIZES': 'defect feature'}), [
+    def test_the_sizes_are_bosuns(self):
+        self.assertEqual(self.bosun('-v', 'sessions', 'running', env={'BOSUN_SIZES': 'defect feature'}), [
             HEAD, S49[:57] + ' over its median',
-            '         /home/user/.local/bin/wbq run-session issue-11 /var/tmp/wb-11-brief.md',
-            S50, '         /home/user/.local/bin/wbq run-session issue-12 /var/tmp/wb-12-brief.md', '',
+            '         /home/user/.local/bin/bosun run-session issue-11 /var/tmp/wb-11-brief.md',
+            S50, '         /home/user/.local/bin/bosun run-session issue-12 /var/tmp/wb-12-brief.md', '',
             'medians: defect 0h40m (3), feature 1h00m (2), all 1h00m (5 sessions)',
             'The ETA leaves out the time a person takes to answer or merge.'])
 
     def test_every_queue(self):
-        self.assertEqual(self.wbq(), [HEAD, B7.rstrip(), S49, S50, S51, P3.rstrip(), H14, H15, '', 'windows:'])
+        self.assertEqual(self.bosun(), [HEAD, B7.rstrip(), S49, S50, S51, P3.rstrip(), H14, H15, '', 'windows:'])
 
     def test_filters(self):
-        self.assertEqual(self.wbq('done'), [HEAD, B6.rstrip(), 'builds   5    exit 0     tidy                     0h00m',
+        self.assertEqual(self.bosun('done'), [HEAD, B6.rstrip(), 'builds   5    exit 0     tidy                     0h00m',
                                             S48.rstrip(), S47.rstrip()])
-        self.assertEqual(self.wbq('queued'), [HEAD, S51, H14, H15])
-        self.assertEqual(self.wbq('issue-11'), [HEAD, B7.rstrip(), S49])
-        self.assertEqual(self.wbq('builds', 'running'), [HEAD, B7.rstrip()])
+        self.assertEqual(self.bosun('queued'), [HEAD, S51, H14, H15])
+        self.assertEqual(self.bosun('issue-11'), [HEAD, B7.rstrip(), S49])
+        self.assertEqual(self.bosun('builds', 'running'), [HEAD, B7.rstrip()])
 
 
 
 class Resources(Base):
     """A build's cap, the slots the watcher sets, and the status line that keeps Claude's usage."""
 
-    def run_wbq(self, *args, env=None, stdin=None):
-        return subprocess.run([os.path.join(REPO, 'wbq'), *args], env={**self.env, **(env or {})}, capture_output=True,
+    def run_bosun(self, *args, env=None, stdin=None):
+        return subprocess.run([os.path.join(REPO, 'bosun'), *args], env={**self.env, **(env or {})}, capture_output=True,
                               text=True, timeout=60, input=stdin)
 
     def settings(self, text):
-        with open(os.path.join(self.env['WBQ_CONFIG'], 'resources'), 'w') as f:
+        with open(os.path.join(self.env['BOSUN_CONFIG'], 'resources'), 'w') as f:
             f.write(text)
 
     def queued(self, *command, env=None):
-        r = self.run_wbq('build', 'suite', *command, env=env)
+        r = self.run_bosun('build', 'suite', *command, env=env)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '9\n', ''))
-        with open(os.path.join(self.env['WBQ_ROOT'], 'queued')) as f:
+        with open(os.path.join(self.env['BOSUN_ROOT'], 'queued')) as f:
             return f.read().splitlines()
 
     def test_a_build_is_capped_at_its_need(self):
         self.settings('builds_memory_gb=5\n')
         self.assertEqual(self.queued('sh', '-c', 'make check'),
-                         [WBQ, 'run-build', 'systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=5G', '-p', 'MemorySwapMax=0', '--',
+                         [BOSUN, 'run-build', 'systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=5G', '-p', 'MemorySwapMax=0', '--',
                           'sh', '-c', 'make check'])
 
     def test_a_build_with_a_cap_of_its_own_is_not_wrapped_twice(self):
         self.settings('')
         own = 'cd /x && systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=0 cargo test'
-        self.assertEqual(self.queued('sh', '-c', own), [WBQ, 'run-build', 'sh', '-c', own])
+        self.assertEqual(self.queued('sh', '-c', own), [BOSUN, 'run-build', 'sh', '-c', own])
         self.assertEqual(self.queued('podman', 'run', '--memory=2g', 'img'),
-                         [WBQ, 'run-build', 'podman', 'run', '--memory=2g', 'img'])
+                         [BOSUN, 'run-build', 'podman', 'run', '--memory=2g', 'img'])
 
     def test_without_user_systemd_a_build_runs_as_it_is(self):
-        self.assertEqual(self.queued('make', env={'WBQ_TEST_NO_SCOPE': '1'}), [WBQ, 'run-build', 'make'])
+        self.assertEqual(self.queued('make', env={'BOSUN_TEST_NO_SCOPE': '1'}), [BOSUN, 'run-build', 'make'])
 
     def test_the_watcher_sets_the_slots(self):
         self.settings('builds_slots=3\nsessions_slots=2\nplans_slots=1\n')
-        r = self.run_wbq('watch', '-n')
+        r = self.run_bosun('watch', '-n')
         self.assertEqual(r.stdout.splitlines(), ['would: builds: 3 slots (were 2)'])
 
     def watch_files(self):
-        w = os.path.join(self.env['WBQ_ROOT'], 'watch')
+        w = os.path.join(self.env['BOSUN_ROOT'], 'watch')
         out = {}
         for d, _, fs in os.walk(w):
             for f in fs:
@@ -161,18 +161,18 @@ class Resources(Base):
             f.write('#!/bin/sh\ncase "$1 $2" in "pr list") printf \'99\\tissue-99-new\\tabc\\tOPEN\\t\\t\\n\' ;; esac\nexit 0\n')
         os.chmod(os.path.join(gh, 'gh'), 0o755)
         before = self.watch_files()
-        self.run_wbq('watch', '-n', env={'PATH': gh + ':' + self.env['PATH']})
+        self.run_bosun('watch', '-n', env={'PATH': gh + ':' + self.env['PATH']})
         self.assertEqual(self.watch_files(), before)
 
     def test_a_failed_read_of_the_pull_requests_keeps_the_last_list(self):
         root = os.path.join(self.dir, 'root-failed-read')   # a copy: a real pass writes its log
-        shutil.copytree(self.env['WBQ_ROOT'], root)
+        shutil.copytree(self.env['BOSUN_ROOT'], root)
         self.addCleanup(shutil.rmtree, root)
         p = os.path.join(root, 'watch', 'prs.tsv')
         with open(p) as f:
             before = f.read()
         self.assertNotEqual(before, '')
-        self.run_wbq('watch', env={'WBQ_ROOT': root})   # the stand-in gh fails every call
+        self.run_bosun('watch', env={'BOSUN_ROOT': root})   # the stand-in gh fails every call
         with open(p) as f:
             self.assertEqual(f.read(), before)
 
@@ -180,9 +180,9 @@ class Resources(Base):
         line = json.dumps({'session_id': 'a1b2', 'cwd': '/home/user', 'transcript_path': '/home/user/t.jsonl',
                            'rate_limits': {'five_hour': {'used_percentage': 35, 'resets_at': NOW + 1200},
                                            'seven_day': {'used_percentage': 46, 'resets_at': NOW + 360000}}})
-        r = self.run_wbq('statusline', stdin=line)
+        r = self.run_bosun('statusline', stdin=line)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'Claude 5h 35% · 7d 46%\n', ''))
-        with open(os.path.join(self.env['WBQ_ROOT'], 'claude-limits.json')) as f:
+        with open(os.path.join(self.env['BOSUN_ROOT'], 'claude-limits.json')) as f:
             kept = json.load(f)
         self.assertEqual(sorted(kept), ['five_hour', 'seven_day', 't'])
         self.assertEqual(kept['five_hour'], {'used_percentage': 35, 'resets_at': NOW + 1200})
@@ -193,11 +193,11 @@ class Logs(Base):
     log goes when task-spooler forgets the job."""
 
     def logs(self):
-        return os.path.join(self.env['WBQ_ROOT'], 'logs')
+        return os.path.join(self.env['BOSUN_ROOT'], 'logs')
 
     def run_build(self, command, env=None):
         # the job as task-spooler runs it: build 7 of the stand-in, whose pid is the job's
-        return subprocess.run(['sh', '-c', 'WBQ_TEST_PID=$$; export WBQ_TEST_PID; exec "$0" run-build "$@"', WBQ, *command],
+        return subprocess.run(['sh', '-c', 'BOSUN_TEST_PID=$$; export BOSUN_TEST_PID; exec "$0" run-build "$@"', BOSUN, *command],
                               env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=60)
 
     def read(self, name):
@@ -214,7 +214,7 @@ class Logs(Base):
         f = os.path.join(self.dir, 'wb-11-test.txt')
         r = self.run_build(['sh', '-c', f'echo before; echo inside > {f} 2>&1'])
         self.assertEqual(r.returncode, 0)
-        self.assertEqual(self.read('b7.log'), f'before\nwbq: the output the command wrote to {f}:\ninside\n')
+        self.assertEqual(self.read('b7.log'), f'before\nbosun: the output the command wrote to {f}:\ninside\n')
         # a file the command did not write this time is not copied
         r = self.run_build(['sh', '-c', f'true || echo x > {f}; echo again'])
         self.assertEqual(self.read('b7.log'), 'again\n')
@@ -223,20 +223,20 @@ class Logs(Base):
         os.makedirs(self.logs(), exist_ok=True)
         with open(os.path.join(self.logs(), 'b6.log'), 'w') as f:
             f.write(''.join(f'line {i}\n' for i in range(1, 41)))
-        self.assertEqual(self.wbq('out', 'b6'), [f'line {i}' for i in range(11, 41)])
+        self.assertEqual(self.bosun('out', 'b6'), [f'line {i}' for i in range(11, 41)])
 
     def test_buildwait_says_where_the_log_is(self):
-        r = subprocess.run([WBQ, 'buildwait', 'suite', 'true'], env=self.env, capture_output=True, text=True, timeout=60)
-        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '', 'wbq: build b9; its log: wbq out b9\n'))
+        r = subprocess.run([BOSUN, 'buildwait', 'suite', 'true'], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '', 'bosun: build b9; its log: bosun out b9\n'))
 
     def test_the_log_goes_with_its_job(self):
         os.makedirs(self.logs(), exist_ok=True)
         for n in ('b5.log', 'b6.log', 'b7.log', 'b99.log', 'notes.txt'):
             open(os.path.join(self.logs(), n), 'w').close()
         # a queue that does not answer removes nothing
-        subprocess.run([WBQ, 'watch'], env={**self.env, 'WBQ_TEST_TSP_DOWN': '1'}, capture_output=True, timeout=60)
+        subprocess.run([BOSUN, 'watch'], env={**self.env, 'BOSUN_TEST_TSP_DOWN': '1'}, capture_output=True, timeout=60)
         self.assertIn('b99.log', os.listdir(self.logs()))
-        subprocess.run([WBQ, 'watch'], env=self.env, capture_output=True, timeout=60)
+        subprocess.run([BOSUN, 'watch'], env=self.env, capture_output=True, timeout=60)
         self.assertEqual(sorted(os.listdir(self.logs())), ['b5.log', 'b6.log', 'b7.log', 'notes.txt'])
 
 

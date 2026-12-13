@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The backends (#126): the machines Bosun sends sessions and builds to, this one or one reached over ssh. The one
-reader of their file: wbq runs it, and the dashboard (server.py) imports it. Python's standard library only; it reaches
+reader of their file: bosun runs it, and the dashboard (server.py) imports it. Python's standard library only; it reaches
 a backend only for its check, and nothing else of the network.
 
-The file is ~/.config/wbq/backends (WBQ_CONFIG for the folder), key=value lines, keyed by the backend's name
+The file is ~/.config/bosun/backends (BOSUN_CONFIG for the folder), key=value lines, keyed by the backend's name
 ([a-z0-9-]+); the order of the file is the order of the backends, the order a job is offered to them:
   <name>.host=user@host        reached over ssh; absent or local, this machine
   <name>.sessions=<n>          its slots for sessions, 0 to 16 (over ssh 1; this machine, what fits)
@@ -14,15 +14,15 @@ The file is ~/.config/wbq/backends (WBQ_CONFIG for the folder), key=value lines,
                                reachable: asleep or away, it is skipped with no error (over ssh reachable; here always)
   <name>.has=word,word         what it has, in the owner's words, beside what its check finds
   <name>.checkouts=<folder>    where its checkout of the repository is, <folder>/watchbill (over ssh /var/tmp);
-                               this machine's is WBQ_CHECKOUT
+                               this machine's is BOSUN_CHECKOUT
   <name>.drain=1               what runs there finishes; nothing new is sent
 With no file there is one backend, this machine, named by its short host name, as Bosun was before backends.
 
-What holds of a backend is its latest check, a record $WBQ_ROOT/backends/<name>/check-<epoch>.json, written once and
-never changed; where a job was placed, a record $WBQ_ROOT/backends/placed/<s|b><id>.<epoch> holding the backend's name.
+What holds of a backend is its latest check, a record $BOSUN_ROOT/backends/<name>/check-<epoch>.json, written once and
+never changed; where a job was placed, a record $BOSUN_ROOT/backends/placed/<s|b><id>.<epoch> holding the backend's name.
 The plans queue stays on this machine.
 
-Run as a program (WBQ_RUNNING: the running jobs, s<id> and b<id>, as wbq gives them):
+Run as a program (BOSUN_RUNNING: the running jobs, s<id> and b<id>, as bosun gives them):
   backends.py list                      the backends, one a line: name, reached by, state, slots in use, has
   backends.py add <name> <user@host>    add one, and check it
   backends.py set <name> <key=value>…   change one; drain <name>; check <name>; remove <name>
@@ -33,6 +33,8 @@ Run as a program (WBQ_RUNNING: the running jobs, s<id> and b<id>, as wbq gives t
                                         record; else exit 1 and why
   backends.py where <s|b><id>           "<name> <host>" where the job was placed over ssh; nothing where here
   backends.py known <name>              exit 0 where the backend is in the file (or is this machine with no file)
+  backends.py home                      the name of this machine's backend; exit 1 where the file has none
+  backends.py can <name> <needs|->      exit 0 where the backend runs sessions and has every word; else 1, and why
   backends.py needs <word>,…            exit 0 where the words are good words of has
 """
 import fcntl
@@ -57,7 +59,7 @@ KIND = {'s': 'sessions', 'b': 'builds'}
 ONE = {'sessions': 'session', 'builds': 'build'}
 # One call finds all a check needs; the first line says the shell ran there. wb check, in the checkout, exits 0 where
 # its wb matches the pin of the repository.
-SCRIPT = ''': wbq-check
+SCRIPT = ''': bosun-check
 echo checked=1
 echo "wb=$(wb --version 2>/dev/null | head -n 1)"
 if [ -d {co} ]; then (cd {co} && wb check >/dev/null 2>&1); echo "wb_check=$?"; else echo wb_check=no-checkout; fi
@@ -73,15 +75,15 @@ def path():
 
 
 def root():
-    return os.environ.get('WBQ_ROOT') or '/var/tmp/wbq'
+    return os.environ.get('BOSUN_ROOT') or '/var/tmp/bosun'
 
 
 def checkout():
-    return os.environ.get('WBQ_CHECKOUT') or os.path.expanduser('~/Documents/github/watchbill')
+    return os.environ.get('BOSUN_CHECKOUT') or os.path.expanduser('~/Documents/github/watchbill')
 
 
 def this_host():
-    """This machine's short host name, as wbq's hostname -s."""
+    """This machine's short host name, as bosun's hostname -s."""
     try:
         r = subprocess.run(['hostname', '-s'], capture_output=True, text=True, timeout=5)
         if r.returncode == 0 and r.stdout.strip():
@@ -143,8 +145,8 @@ def load(p=None, this=None):
 def write(p, entries):
     """The backends into the file, whole: written beside it and moved over it, so a reader never sees half."""
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    lines = ['# wbq: the backends, the machines sessions and builds are sent to, in the order a job is offered to them.',
-             '# Written by wbq backend; see web/backends.py for each key.']
+    lines = ['# bosun: the backends, the machines sessions and builds are sent to, in the order a job is offered to them.',
+             '# Written by bosun backend; see web/backends.py for each key.']
     for name, raw in entries:
         lines += [f'{name}.{k}={raw[k]}' for k in KEYS if k in raw]
     tmp = p + '.new'
@@ -403,7 +405,7 @@ def page(running, c, fit, rt, this=None):
 
 
 def running_env():
-    return [j for j in os.environ.get('WBQ_RUNNING', '').split() if re.fullmatch(r'[sb]\d+', j)]
+    return [j for j in os.environ.get('BOSUN_RUNNING', '').split() if re.fullmatch(r'[sb]\d+', j)]
 
 
 def said(b, rec):
@@ -435,7 +437,7 @@ def main(argv):
     rt = root()
     word = argv[0] if argv else 'list'
     args = argv[1:]
-    usage = 'wbq backend [list|add <name> <user@host>|set <name> <key=value>...|drain <name>|check <name>|remove <name>]'
+    usage = 'bosun backend [list|add <name> <user@host>|set <name> <key=value>...|drain <name>|check <name>|remove <name>]'
 
     if word == 'slots':
         c = res.read()
@@ -453,6 +455,30 @@ def main(argv):
         return 0 if any(n == args[0] for n, _ in load()[0]) else 2
     if word == 'needs' and len(args) == 1:
         return 0 if refusal('has', args[0]) is None and args[0].strip() else 2
+    if word == 'home' and not args:   # this machine's backend, where bosun run sends a job not pinned (#128)
+        bs = resolve(load()[0], res.parse(''), {'sessions': 0, 'builds': 0})
+        h = home(bs)
+        if h:
+            print(h)
+        return 0 if h else 1
+    if word == 'can' and len(args) == 2:   # whether a backend may ever take a session needing these words (#128)
+        entries, there = load()
+        if not there:   # one backend, this machine: nothing it lacks
+            return 0
+        bs = resolve(entries, res.parse(''), {'sessions': 1, 'builds': 1})
+        b = next((x for x in bs if x['name'] == args[0]), None)
+        if b is None:
+            print(f'no backend {args[0]}')
+            return 1
+        if b['sessions'] < 1 and (not b['local'] or 'sessions' in b['set']):
+            print(f'{b["name"]} runs no sessions')
+            return 1
+        needs = [] if args[1] in ('-', '') else [w.strip() for w in args[1].split(',') if w.strip()]
+        lacks = [w for w in needs if w not in has(b, latest(rt, b['name']))]
+        if lacks:
+            print(f'{b["name"]} has no {", ".join(lacks)}')
+            return 1
+        return 0
     if word == 'where' and len(args) == 1:
         entries, there = load()
         if not there:
@@ -530,7 +556,7 @@ def main(argv):
                 print(f'backend {b["name"]}: online again; it takes work')
         return 0
 
-    # the words of wbq backend
+    # the words of bosun backend
     c = res.read()
     if word == 'list' and not args:
         mem, cores = res.host()
@@ -557,13 +583,13 @@ def main(argv):
             return 2
         name, host = args
         if not NAME_RE.match(name):
-            print(f'wbq backend add: a name is [a-z0-9-]+, not {name}', file=sys.stderr)
+            print(f'bosun backend add: a name is [a-z0-9-]+, not {name}', file=sys.stderr)
             return 2
         if refusal('host', host) or host == 'local':
-            print(f'wbq backend add: {host} is not user@host', file=sys.stderr)
+            print(f'bosun backend add: {host} is not user@host', file=sys.stderr)
             return 2
         if any(n == name for n, _ in entries):
-            print(f'wbq backend add: there is a backend {name} already', file=sys.stderr)
+            print(f'bosun backend add: there is a backend {name} already', file=sys.stderr)
             return 1
         entries.append((name, {'host': host, 'sessions': '1', 'builds': '0', 'available': 'reachable',
                                'checkouts': '/var/tmp'}))
@@ -578,7 +604,7 @@ def main(argv):
     name = args[0]
     i = next((k for k, (n, _) in enumerate(entries) if n == name), None)
     if i is None:
-        print(f'wbq backend {word}: no backend {name}', file=sys.stderr)
+        print(f'bosun backend {word}: no backend {name}', file=sys.stderr)
         return 2
     if word == 'set':
         new = {}
@@ -586,7 +612,7 @@ def main(argv):
             k, sep, v = kv.partition('=')
             why = refusal(k, v) if sep else f'{kv}: key=value'
             if why:
-                print(f'wbq backend set: {why}', file=sys.stderr)
+                print(f'bosun backend set: {why}', file=sys.stderr)
                 return 2
             new[k] = v.strip()
         if not new:
@@ -614,7 +640,7 @@ def main(argv):
         where = placed(rt) if there else {}
         busy = [j for j in running_env() if on_of(j, bs, where) == name]
         if busy:
-            print(f'wbq backend remove: {name} runs {" ".join(busy)}; remove it when they have ended', file=sys.stderr)
+            print(f'bosun backend remove: {name} runs {" ".join(busy)}; remove it when they have ended', file=sys.stderr)
             return 1
         del entries[i]
         write(p, entries)

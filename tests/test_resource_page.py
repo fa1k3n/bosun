@@ -95,14 +95,14 @@ class Settings(unittest.TestCase):
         self.assertFalse(os.path.exists(self.files[0]))
 
     def test_a_wrong_token_changes_nothing(self):
-        self.env('WBQ_WEB_TOKEN=s3cret\n')
+        self.env('BOSUN_WEB_TOKEN=s3cret\n')
         self.assertTrue(server.settings()['writable'])
         for auth in (None, 'Bearer s3cre', 's3cret', 'Bearer s3cret2'):
             self.assertEqual(server.change_settings(auth, '{"builds_slots": 2}')[0], 401, auth)
         self.assertFalse(os.path.exists(self.files[0]))
 
     def test_the_token_writes_the_resources_file(self):
-        self.env('WBQ_WEB_TOKEN=s3cret\n')
+        self.env('BOSUN_WEB_TOKEN=s3cret\n')
         code, got = server.change_settings('Bearer s3cret', json.dumps({'builds_slots': 2, 'builds_memory_gb': '5'}))
         self.assertEqual((code, got['values']['builds_slots'], got['values']['builds_memory_gb']), (200, 2, 5))
         with open(self.files[0]) as f:
@@ -110,7 +110,7 @@ class Settings(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(CONFIG)), ['resources', 'web.env'])
 
     def test_a_bad_value_is_refused(self):
-        self.env('WBQ_WEB_TOKEN=s3cret\n')
+        self.env('BOSUN_WEB_TOKEN=s3cret\n')
         self.assertEqual(server.change_settings('Bearer s3cret', '{"builds_memory_gb": "lots"}'),
                          (400, {'error': 'builds_memory_gb: a whole number'}))
         self.assertEqual(server.change_settings('Bearer s3cret', '[1]')[0], 400)

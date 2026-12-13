@@ -2,27 +2,27 @@
 """Agent delegation (#113): while the owner is away, a Claude session in the tmux window "delegate" of the session
 "watchbill" acts for them (the skill delegate): the Mate (#116). Bosun's watcher does its waiting: while it is on, it
 checks GitHub every n minutes, and wakes the session only on a change, with one line "[bosun] <what changed>" typed
-into its window. The interval (#115) is the one given at the start (wbq delegate start --every), else the setting
+into its window. The interval (#115) is the one given at the start (bosun delegate start --every), else the setting
 delegate_every_min of the resources file (2 to 30 minutes, 4 by default), read at each pass; the check runs at the
 watcher's passes, every 2 minutes.
 
 What the Mate may do without asking is one level, its autonomy (#120): watch, recommend (the default) or act, each
 explained in LEVELS, and at every level the line NEVER. It is kept in the state as `autonomy`, the one value in effect: a
-start and a stop keep it; wbq delegate start --autonomy and wbq delegate autonomy set it. The skill delegate reads it from
-`wbq delegate`, on its line "autonomy: <level> (...)", before each act.
+start and a stop keep it; bosun delegate start --autonomy and bosun delegate autonomy set it. The skill delegate reads it from
+`bosun delegate`, on its line "autonomy: <level> (...)", before each act.
 
-The state is one file, $WBQ_ROOT/delegate.json, and nothing else is kept: on or off, since when (and until when), the
+The state is one file, $BOSUN_ROOT/delegate.json, and nothing else is kept: on or off, since when (and until when), the
 issues awaited, the last check that read GitHub and the result of the last one tried, what it saw (to tell a change),
-and the last changes sent (for the page), and the autonomy. wbq delegate start, stop, check and autonomy, and the
+and the last changes sent (for the page), and the autonomy. bosun delegate start, stop, check and autonomy, and the
 watcher's pass, change it; the page reads it and asks no network.
 
-What a check reads, of each of the repositories (WBQ_DELEGATE_REPOS; fa1k3n/watchbill, fa1k3n/bosun and
+What a check reads, of each of the repositories (BOSUN_DELEGATE_REPOS; fa1k3n/watchbill, fa1k3n/bosun and
 fa1k3n/watchbill-vscode):
-- the open pull requests: draft or not, mergeable (CONFLICTING), the checks' state, an approval of the bot (WBQ_BOT);
+- the open pull requests: draft or not, mergeable (CONFLICTING), the checks' state, an approval of the bot (BOSUN_BOT);
 - the issues awaited (of the first repository): open or closed;
 - the issues opened since the delegation started;
 - each comment of the bot whose first line starts "[decide]", and the comments after it by the owner's account
-  (WBQ_OWNER, fa1k3n) alone: a comment by any other account is never an answer. A [decide] with no comment of the owner
+  (BOSUN_OWNER, fa1k3n) alone: a comment by any other account is never an answer. A [decide] with no comment of the owner
   after it is an open question; one the owner answered stays in the list, marked answered, until the session's reply
   (a comment of the bot after the owner's) is there. The items looked in are those the bot commented on, updated in the 7 days before the
   delegation started or since.
@@ -30,7 +30,7 @@ The first check says only what needs acting on (a pull request that does not mer
 closed, a new issue, an answer); a later one says what changed since the one before. Where the window is not there, a
 check sends nothing and keeps what it saw before, so the change is sent once the window is back.
 
-Commands (the watcher and wbq delegate run them; each line printed is a change, for wbq to type):
+Commands (the watcher and bosun delegate run them; each line printed is a change, for bosun to type):
   delegate.py start [--every <minutes>] [--autonomy <level>] <issue>...
                                  on, from now; --every: the interval for this start, over the setting; --autonomy:
                                  the level, kept after this start too. Prints "autonomy: <level>" where it changed it
@@ -53,7 +53,7 @@ import time
 
 import resources
 
-ROOT = os.environ.get('WBQ_ROOT', '/var/tmp/wbq')
+ROOT = os.environ.get('BOSUN_ROOT', '/var/tmp/bosun')
 FILE = ROOT + '/delegate.json'
 WINDOW = 'delegate'   # the tmux window of the session "watchbill" that the delegate session runs in
 EVERY = 'delegate_every_min'   # the setting of the interval, minutes (resources.py)
@@ -63,7 +63,7 @@ LOOK_BACK = 7 * 86400  # how far before the start the bot's [decide] comments ar
 RED = {'FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'}
 GREEN = {'SUCCESS', 'NEUTRAL', 'SKIPPED'}
 # The First Mate's autonomy (#120): each level, its name on the page, what it does without asking, and a short form for
-# wbq delegate; the page is given these texts with the state, so that it and wbq delegate say the same.
+# bosun delegate; the page is given these texts with the state, so that it and bosun delegate say the same.
 LEVELS = (
     ('watch', 'Watch', 'Reports and asks; decides nothing. Every change and every question goes to the owner as a '
                        '[decide] comment with its push.',
@@ -86,15 +86,15 @@ class GhError(Exception):
 
 
 def repos():
-    return os.environ.get('WBQ_DELEGATE_REPOS', 'fa1k3n/watchbill fa1k3n/bosun fa1k3n/watchbill-vscode').split()
+    return os.environ.get('BOSUN_DELEGATE_REPOS', 'fa1k3n/watchbill fa1k3n/bosun fa1k3n/watchbill-vscode').split()
 
 
 def bot():
-    return os.environ.get('WBQ_BOT', 'fa1k3n-bot')
+    return os.environ.get('BOSUN_BOT', 'fa1k3n-bot')
 
 
 def owner():
-    return os.environ.get('WBQ_OWNER', 'fa1k3n')
+    return os.environ.get('BOSUN_OWNER', 'fa1k3n')
 
 
 def short(repo):
@@ -418,7 +418,7 @@ def every_words(p):
 
 
 def level_words(st):
-    """The line of the autonomy, for wbq delegate and the skill delegate: "autonomy: <level> (<what it does>)"."""
+    """The line of the autonomy, for bosun delegate and the skill delegate: "autonomy: <level> (<what it does>)"."""
     lv = level(st)
     return f"autonomy: {lv} ({next(s for n, _, _, s in LEVELS if n == lv)})"
 
@@ -465,12 +465,12 @@ def main(argv):
         n = lv = None
         while rest[:1] in (['--every'], ['--autonomy']):   # in either order
             if len(rest) < 2:
-                print(f"wbq delegate start: {rest[0]} needs {'minutes' if rest[0] == '--every' else 'a level'}",
+                print(f"bosun delegate start: {rest[0]} needs {'minutes' if rest[0] == '--every' else 'a level'}",
                       file=sys.stderr)
                 return 2
             why = resources.refusal(EVERY, rest[1]) if rest[0] == '--every' else level_refusal(rest[1])
             if why:
-                print(f'wbq delegate start: {rest[0]}: {why}', file=sys.stderr)
+                print(f'bosun delegate start: {rest[0]}: {why}', file=sys.stderr)
                 return 2
             if rest[0] == '--every':
                 n = resources.value(EVERY, rest[1])
@@ -479,12 +479,12 @@ def main(argv):
             rest = rest[2:]
         ns = issues_of(' '.join(rest))
         if ns is None:
-            print('wbq delegate start: the issues are numbers', file=sys.stderr)
+            print('bosun delegate start: the issues are numbers', file=sys.stderr)
             return 2
         st = load()
         new, err = start(st, ns, now, n, lv)
         if err:
-            print(f'wbq delegate start: {err}', file=sys.stderr)
+            print(f'bosun delegate start: {err}', file=sys.stderr)
             return 1
         save(FILE, new)
         if level(new) != level(st):
@@ -493,7 +493,7 @@ def main(argv):
     if cmd == 'autonomy':
         why = level_refusal(rest[0]) if len(rest) == 1 else 'autonomy: one level (watch, recommend or act)'
         if why:
-            print(f'wbq delegate autonomy: {why}', file=sys.stderr)
+            print(f'bosun delegate autonomy: {why}', file=sys.stderr)
             return 2
         with open(FILE + '.lock', 'a') as lk:   # taken in turn with a check, which writes the state too
             fcntl.flock(lk, fcntl.LOCK_EX)
@@ -505,7 +505,7 @@ def main(argv):
     if cmd == 'stop':
         st = load()
         if not st.get('on'):
-            print('wbq delegate stop: Agent delegation is off', file=sys.stderr)
+            print('bosun delegate stop: Agent delegation is off', file=sys.stderr)
             return 1
         save(FILE, stop(st, now))
         return 0
@@ -514,7 +514,7 @@ def main(argv):
         st = load()
         if not st.get('on'):
             if cmd == 'check':
-                print('wbq delegate check: Agent delegation is off', file=sys.stderr)
+                print('bosun delegate check: Agent delegation is off', file=sys.stderr)
                 return 1
             return 0
         if cmd == 'pass' and not due(st, now):

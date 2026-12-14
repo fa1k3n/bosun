@@ -6,9 +6,9 @@ What an IT organisation runs so its teams can work with AI agents, and what thei
 Bosun calls `wb` and holds no rule of its own about the work: who may
 start what, and what passes, stays in `wb`; Bosun decides only when and where. Its command is `bosun`.
 
-## Its purpose, beside wb and the extension
+## Its purpose, beside wb, the extension and the First Mate
 
-Each of the three has one purpose. An idea that fails the test of the tool it is meant for belongs to another of them, or to none. The owner decided these on 2026-12-13; only the owner changes them.
+Each of the four has one purpose. An idea that fails the test of the tool it is meant for belongs to another of them, or to none. The owner decided these on 2026-12-13; only the owner changes them.
 
 - **`wb` ([fa1k3n/watchbill](https://github.com/fa1k3n/watchbill)), for the team: the rules of the work, on this machine.**
   AI agents can work under a standard because roles, confidentiality and assessment are enforced by a program and recorded in git, in the repository on this machine.
@@ -21,11 +21,16 @@ Each of the three has one purpose. An idea that fails the test of the tool it is
   It decides nothing, reads nothing of `wb` but its JSON forms, and knows nothing beyond this machine: a host's launcher it knows only through `wb`.
   *Test: does `wb` already say it here, and does the extension only show it or run `wb`?*
 - **Bosun ([fa1k3n/bosun](https://github.com/fa1k3n/bosun)), run by the IT organisation and used by its teams' people.**
-  It decides where and when jobs run on the organisation's machines (queues, slots, backends, resources); connects the services the work comes from and goes to (trackers, the forge, notifications); gives each person a view of their own jobs across every repository and machine (progress, place in the queue, what waits for them); and provides a First Mate that acts for a person while they are away, within the limits the organisation allows.
+  It decides where and when jobs run on the organisation's machines (queues, slots, backends, resources, and a pool for each person's long-running jobs); connects the services the work comes from and goes to (trackers, the forge, notifications); and gives each person a view of their own jobs across every repository and machine (progress, place in the queue, what waits for them).
+  It runs commands, and never starts a model itself: an agent runs only as `wb start` (whose runner the organisation's policy decides) or as a person's own command.
   It holds no rule of the work, and never decides what a person must: an acceptance, a signature, a merge.
-  *Test: is it something the IT organisation provides, or a person's view of their own jobs in it, and does it leave every rule to `wb`?*
+  *Test: is it something the IT organisation provides, or a person's view of their own jobs in it, and does it leave every rule to `wb` and every model to `wb` or the person?*
+- **The First Mate ([fa1k3n/first-mate](https://github.com/fa1k3n/first-mate)), for one person: their watch while they are away.**
+  It watches the person's own pull requests, asks them by comment where a decision is theirs, and acts within the limits they set. It never merges, signs or accepts.
+  On Bosun it is one of the person's long-running jobs, and Bosun knows nothing of what it does.
+  *Test: does it act for one person, across their work, while they are away?*
 
-`wb` never needs the extension or Bosun: every command works and says the same without them.
+`wb` never needs the extension, Bosun or the First Mate: every command works and says the same without them.
 
 Its queues: three queues of
 [task-spooler](https://viric.name/soft/ts/), and a watcher of GitHub.

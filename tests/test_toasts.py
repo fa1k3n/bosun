@@ -200,11 +200,10 @@ class Text(unittest.TestCase):
     def setUpClass(cls):
         cls.js, cls.html, cls.css = read('app.js'), read('index.html'), read('app.css')
 
-    def test_the_bell_is_in_the_header_beside_agent_delegation(self):
+    def test_the_bell_is_in_the_header(self):
         m = re.search(r'<span class="ml-auto[^"]*">(.*?)</span>\n</header>', self.html, re.S)
         self.assertIsNotNone(m)
         self.assertIn('id="bell"', m.group(1))
-        self.assertLess(m.group(1).index('id="bell"'), m.group(1).index('id="delegate"'))
         tag = re.search(r'<button[^>]*id="bell"[^>]*>', self.html).group(0)
         for c in ('h-11', 'w-11'):
             self.assertIn(c, re.search(r'class="([^"]*)"', tag).group(1).split())

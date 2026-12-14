@@ -19,15 +19,14 @@ a key that is missing takes its default:
                                        over each of the last two samples, so that one spike does not warn (100)
   warn_claude_pct                      a warning when the 5-hour window or the week is over this per cent (80)
   warn_wait_min                        a warning when a job has waited longer than this for a slot, minutes (30)
-  delegate_every_min                   Agent delegation: minutes between two checks of GitHub, 2 to 30 (4); the
-                                       watcher reads it at its next pass (web/delegate.py, #115)
 
 A warning only shows: it starts and stops nothing. It is yellow over its threshold, and red at or past 100 % (the
 load at or over the cores, memory under 5 % available, Claude's limit reached). The amount of swap in use does not warn:
 on zram it holds idle pages, harmless where they sit; what slows the host is pages swapped back in because they are
 needed now (pswpin of /proc/vmstat).
 
-A key the file has that is not one of these, as warn_memory_pct and warn_swap_gb of before, is ignored.
+A key the file has that is not one of these, as warn_memory_pct and warn_swap_gb of before, or the First Mate's
+interval (#143), is ignored.
 
 What fits: each queue has one slot, or its count set by hand; then a slot more is given to each queue in turn (builds,
 sessions, plans) while every slot's need still fits in the host less its reserve, in memory and in cores. A queue is
@@ -64,10 +63,9 @@ KEYS = {
     'claude_budget_5h': (None, 1, True), 'claude_budget_7d': (None, 1, True),
     'warn_load_pct': (90, 1, False), 'warn_available_pct': (15, 1, False), 'warn_swapin_per_s': (100, 0, False),
     'warn_claude_pct': (80, 1, False), 'warn_wait_min': (30, 1, False),
-    'delegate_every_min': (4, 2, False),
 }
-MOST = {'warn_available_pct': 100, 'delegate_every_min': 30}   # a key's most allowed, where it has one
-UNIT = {'delegate_every_min': ' minutes'}   # the unit a refusal names with the range, where it has one
+MOST = {'warn_available_pct': 100}   # a key's most allowed, where it has one
+UNIT = {}   # the unit a refusal names with the range, where it has one
 RED_AVAILABLE_PCT = 5
 WINDOWS = ('five_hour', 'seven_day')
 
@@ -156,8 +154,7 @@ def change(c, new):
 def write(p, c):
     """The settings into the file, whole: written beside it and moved over it, so a reader never sees half."""
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    lines = ['# bosun: what each kind of job needs, what the host keeps back, the slots, Claude\'s budget, the warnings,',
-             '# the check of Agent delegation.',
+    lines = ['# bosun: what each kind of job needs, what the host keeps back, the slots, Claude\'s budget, the warnings.',
              '# Written by the settings of bosun web; see web/resources.py for each key. Empty: the default or none.']
     lines += [f'{k}={"" if c.get(k) is None else c[k]}' for k in KEYS]
     tmp = p + '.new'

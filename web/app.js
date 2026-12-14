@@ -1257,7 +1257,6 @@ document.addEventListener('input', (e) => { if (e.target.id === 'filter-q') setF
 // The times and bars move every second between pushes.
 function tick() {
   const t = now();
-  renderDelegate();
   document.querySelectorAll('[data-since]').forEach((e) => { const s = +e.dataset.since; e.textContent = s ? dur(t - s) : ''; });
   document.querySelectorAll('[data-bar]').forEach((e) => {
     const f = (t - e.dataset.bar) / e.dataset.median;
@@ -1365,72 +1364,11 @@ const SETTING_GROUPS = [
   ['Claude\'s budget', 'Tokens a window, used only while no session has given the plan\'s own usage; empty, none.', ['claude_budget_5h', 'claude_budget_7d']],
   ['Warnings', 'A resource over its threshold gets a yellow "!" (red past 100 %). A warning only shows; it starts and stops nothing.',
     ['warn_load_pct', 'warn_available_pct', 'warn_swapin_per_s', 'warn_claude_pct', 'warn_wait_min']],
-  ['Agent delegation', everyNote, ['delegate_every_min']],
 ];
-// A note may be a function of the settings: here the calls one check of Agent delegation asks of GitHub (delegate.py's
-// snapshot), so that the rate limit is in sight (#115).
-function everyNote(d) {
-  const n = (d && d.delegate_repos) || 3;
-  return `How often the Mate's check asks GitHub what changed, 2 to 30 minutes; --every of bosun delegate start holds over it for that start. ` +
-    `One check asks GitHub 2 calls a repository (${2 * n} for the ${n}), 1 for each issue awaited, 1 search, and 1 for each item the bot commented on ` +
-    `(more where one has over 100 comments); GitHub allows 5,000 an hour. ` +
-    'The check runs at the watcher\'s passes, every 2 minutes.';
-}
-// The First Mate's autonomy (#120): one level, chosen from a dropdown beside "Check every", saved at once with the token
-// (bosun delegate autonomy, on the server). Its texts are delegate.py's, given with the state and the settings (a): under
-// the dropdown, the chosen level's explanation and the line of what it never does, following the dropdown as it changes.
-function autonomyHelp(a, level) {
-  const x = ((a && a.levels) || []).find((l) => l.level === level);
-  return [x ? x.text : '', (a && a.never) || ''];
-}
-function autonomyField(a, ro) {
-  if (!a || !a.levels) return '';
-  return `<label class="flex items-center justify-between gap-3 py-1"><span class="text-slate-400">${esc("First Mate's autonomy")}</span>
-    <select data-autonomy data-was="${esc(a.level)}" ${ro ? 'disabled' : ''} class="w-40 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 focus:border-slate-500 focus:outline-none disabled:opacity-60">${a.levels.map((l) =>
-    `<option value="${esc(l.level)}"${l.level === a.level ? ' selected' : ''}>${esc(l.label + (l.level === a.default ? ' (default)' : ''))}</option>`).join('')}</select></label>
-    <div id="autonomy-help" class="mb-1 space-y-1 text-[11px]">${autonomyHelpHtml(a, a.level)}</div>
-    <p id="autonomy-note" class="text-[11px] text-slate-300"></p>`;
-}
-function autonomyHelpHtml(a, level) {
-  const [t, n] = autonomyHelp(a, level);
-  return `<p class="text-slate-300">${esc(t)}</p><p class="text-slate-500">${esc(n)}</p>`;
-}
-// The level in effect: the live state's, else what the settings were given.
-const autonomyNow = (d) => (state && state.delegate && state.delegate.autonomy) || (d && d.autonomy);
-async function setAutonomy(sel) {
-  const level = sel.value, was = sel.dataset.was, a = autonomyNow(settingsData);
-  const say = (t) => { if ($('autonomy-note')) $('autonomy-note').textContent = t; };
-  const back = (t) => { sel.value = was; if ($('autonomy-help')) $('autonomy-help').innerHTML = autonomyHelpHtml(a, was); say(t); };
-  const t = $('token') ? $('token').value.trim() : storedToken();
-  if (!t) { back('The token is needed to change the autonomy.'); return; }
-  say('Saving…');
-  try {
-    const r = await fetch('/api/delegate/autonomy', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify({ level }) });
-    const ans = await r.json();
-    if (r.ok) {
-      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
-      if (ans.autonomy) {
-        if (settingsData) settingsData.autonomy = ans.autonomy;
-        if (state && state.delegate) state.delegate.autonomy = ans.autonomy;
-      }
-      sel.dataset.was = level;
-      say(ans.message || 'Saved.');
-    } else {
-      back('Not saved: ' + (ans.error || r.status));
-      if (r.status === 401) forgetToken();
-    }
-  } catch (e) { back('Not saved: the server did not answer.'); }
-}
-document.addEventListener('change', (e) => {
-  const sel = e.target.closest('[data-autonomy]');
-  if (!sel) return;
-  if ($('autonomy-help')) $('autonomy-help').innerHTML = autonomyHelpHtml(autonomyNow(settingsData), sel.value);
-  setAutonomy(sel);
-});
 const WARN_LABEL = { warn_load_pct: 'the 5-minute load, % of the cores', warn_available_pct: 'memory available under, % (red under 5)',
   warn_swapin_per_s: 'pages swapped in a second, two samples running',
   warn_claude_pct: 'Claude, 5 hours or 7 days, %', warn_wait_min: 'a job waiting for a slot (minutes)' };
-const SETTING_LABEL = (k) => WARN_LABEL[k] || (k === 'delegate_every_min' ? 'Check every (minutes)' : '') || k.replace(/_gb$/, ' (GiB)').replace(/_5h$/, ', 5 hours').replace(/_7d$/, ', 7 days').replace(/_/g, ' ');
+const SETTING_LABEL = (k) => WARN_LABEL[k] || k.replace(/_gb$/, ' (GiB)').replace(/_5h$/, ', 5 hours').replace(/_7d$/, ', 7 days').replace(/_/g, ' ');
 function renderSettings() {
   if (view !== 'settings') return;
   // its sections in a list on the left, as the mock-up of the backends (#126); on a phone, a row over the section
@@ -1458,7 +1396,7 @@ function renderSettings() {
       <a href="#resources" data-view="resources" class="text-xs text-sky-400 hover:underline">Resources</a></div>
     <p class="text-[11px] text-slate-500">In <code>${esc(d.path)}</code>. This host: ${fmtNum(d.host.memory_gb)} GiB, ${d.host.cores} cores. The watcher sets the slots with tsp -S on its next pass (every 2 minutes); a running job is never stopped.</p>
     ${SETTING_GROUPS.map(([title, note, keys]) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">${esc(title)}</div>
-      <div class="mb-1 text-[11px] text-slate-500">${esc(typeof note === 'function' ? note(d) : note)}</div>${keys.map(field).join('')}${title === 'Agent delegation' ? autonomyField(autonomyNow(d), ro) : ''}</div>`).join('')}
+      <div class="mb-1 text-[11px] text-slate-500">${esc(note)}</div>${keys.map(field).join('')}</div>`).join('')}
     ${tokenRow}
     ${ro ? '' : '<button type="button" id="settings-save" class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Save</button>'}
     <p id="settings-note" class="text-[11px] text-slate-400">${esc(settingsNote)}</p></div>`);
@@ -1766,7 +1704,7 @@ function trackerCard(t, chosen) {
   return `<div role="button" tabindex="0" data-tracker="${esc(t.name)}" data-key="tracker-${esc(t.name)}" aria-pressed="${chosen}" class="cursor-pointer rounded-lg border bg-slate-900 p-3 ${chosen ? 'border-sky-400 ring-1 ring-sky-400' : 'border-slate-800 hover:border-slate-600'}">
     <div class="flex flex-wrap items-center justify-between gap-2"><span class="font-semibold text-slate-100">${esc(t.name)}</span><span class="flex items-center gap-1.5 text-[11px] text-slate-300">${GITHUB_MARK}GitHub</span></div>
     <div class="mt-1 truncate font-mono text-[11px] text-slate-400">${esc(t.tracker)}${t.builds_in.join(',') !== t.tracker ? ' → ' + esc(t.builds_in.join(', ')) : ''}</div>
-    <div class="mt-1 text-[11px] text-slate-500">${acc} · queues ${queues} · the First Mate ${t.mate ? 'watches it' : 'does not watch it'}</div></div>`;
+    <div class="mt-1 text-[11px] text-slate-500">${acc} · queues ${queues}${t.command ? '' : ' · <span class="text-rose-300">no command: nothing is queued</span>'}</div></div>`;
 }
 // The chosen tracker's settings, a row each, a key of web/trackers.py each; read-only where no token is set.
 function trackerSettings(t) {
@@ -1791,12 +1729,12 @@ function trackerSettings(t) {
     ${row('name', 'Name', `<input value="${n}" readonly aria-label="Name" title="A tracker is not renamed: remove it and add it again" class="w-64 ${field} text-slate-400">`)}
     ${row('kind', 'Kind', `<span class="inline-flex items-center gap-1.5 text-slate-200">${GITHUB_MARK}GitHub</span> <span class="font-mono text-slate-300">${esc(t.tracker)}</span>`)}
     ${row('queues', 'Queues', trackerToggle(t, 'issues', `Issues assigned to ${esc(t.bot)}`, ro) + trackerToggle(t, 'reviews', `Reviews requested from ${esc(t.bot)}`, ro))}
-    ${row('mate', 'First Mate', trackerToggle(t, 'mate', 'Watches the pull requests of where its work is built', ro))}
     ${row('bot', 'Bot', text('bot', t.bot, 'the bot\'s account', 'w-48') + '<p class="mt-1 text-[11px] text-slate-500">The account issues are assigned to and reviews requested from.</p>')}
     ${row('account', 'Account', `<div data-key="account-${esc(a.login)}-${a.connected}-${disconnecting === a.login}">${account}</div>${active}`)}
     ${row('builds_in', 'Built in', text('builds_in', t.builds_in.join(','), 'owner/name,…') + '<p class="mt-1 text-[11px] text-slate-500">The repositories its work is built in, between commas.</p>')}
     ${row('needs', 'Needs', text('needs', t.needs, 'podman,…', 'w-48') + '<p class="mt-1 text-[11px] text-slate-500">Where its sessions may run: words of the backends\' Has.</p>')}
     ${row('label', 'Label', text('label', t.label, t.name, 'w-48') + `<p class="mt-1 text-[11px] text-slate-500">Its sessions are ${esc(t.label)}-&lt;n&gt;.</p>`)}
+    ${row('command', 'Command', text('command', t.command, 'your-agent {brief}', 'w-full') + `<p class="mt-1 text-[11px] text-slate-500">The command its sessions run, a line of sh: <code>{brief}</code> is the path of the brief written for the issue, <code>{n}</code> its number, <code>{repo}</code> ${esc(t.tracker)}. Bosun gives none${t.command ? '' : ': until one is set, nothing is queued from this tracker'}.</p>`)}
     <div data-key="tbuttons-${trackerRemoving === t.name}" class="mt-4 flex flex-wrap items-center gap-2">${buttons}</div>`;
 }
 // The chosen tracker's brief, in an editor: the text a queued issue's session gets.
@@ -2026,124 +1964,6 @@ document.addEventListener('change', (e) => {
   trackerAct('set', { name: t.name, set: { [k]: v } });
 });
 
-// ---- Agent delegation (#113): its state in the header; its pane with Check now, Stop and Start. The watcher does the
-// checking (web/delegate.py); the buttons run the fixed `bosun delegate …` on the server, with the token, as Stop does. ----
-// The header shows it as a small agent symbol beside the live dot, as the dot shows the stream (the owner, on #114):
-// green when on, grey and ghosted (an outline, low opacity) when off, amber where the last check is more than two
-// intervals old (the interval in effect, #115), red where the window delegate is gone while it is on (nothing can be
-// sent; #108). The words are its tooltip and aria-label, so a reader who does not see colour reads the same; they name
-// the Mate, the session that acts for the owner (#116). The open questions are a badge on it.
-function delegateMark(d, t) {
-  if (!d || !d.on) return { label: 'Mate: off', state: 'off', count: 0 };
-  const q = (d.questions || []).filter((x) => !x.answered).length;   // an answered one waits for the session's reply
-  const late = t - (d.last_check || d.since) > 2 * d.period;
-  const st = !d.window ? 'gone' : late ? 'late' : 'on';
-  const parts = [st === 'gone' ? 'Mate: its window is gone' : st === 'late' ? 'Mate: a check is late'
-    : 'Mate: on · ' + (d.last_check ? `checked ${dur(t - d.last_check)} ago` : 'not checked yet')];
-  if (q) parts.push(`${q} question${q === 1 ? '' : 's'} open`);
-  return { label: parts.join(' · '), state: st, count: q };
-}
-// The interval in effect, for the pane: "4 minutes", and where --every of the start set it, that it did.
-function everyText(d) {
-  if (!d || !d.every) return '';
-  return `${d.every} minute${d.every === 1 ? '' : 's'}` + (d.every_from === 'start' ? ', set at the start' : '');
-}
-const DELEGATE_COLOUR = { on: '#34d399', late: '#f59e0b', gone: '#f43f5e', off: '#64748b' };
-// The symbol, 16 px: an agent's head with its antenna, filled when on (its eyes and mouth cut out of it), an outline when
-// off; and the badge of the open questions, in the red of what waits for the owner (#108).
-function delegateIcon(st, n) {
-  const c = DELEGATE_COLOUR[st] || DELEGATE_COLOUR.off, off = !(st in DELEGATE_COLOUR) || st === 'off';
-  const ink = off ? 'currentColor' : '#0f172a';
-  const badge = n > 0 ? `<span data-badge style="position:absolute;top:5px;left:23px;min-width:14px;height:14px;padding:0 3px;border-radius:7px;background:#e11d48;color:#fff;font-size:9px;font-weight:600;line-height:14px;text-align:center">${n > 9 ? '9+' : n}</span>` : '';
-  return `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" style="color:${c}${off ? ';opacity:0.5' : ''}">` +
-    '<path d="M8 1.6V4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="1.6" r="1.2" fill="currentColor"/>' +
-    `<rect data-head fill="${off ? 'none' : 'currentColor'}" x="2" y="4.7" width="12" height="9.6" rx="2.6" stroke="currentColor" stroke-width="1.4"/>` +
-    `<circle cx="5.7" cy="8.9" r="1.3" fill="${ink}"/><circle cx="10.3" cy="8.9" r="1.3" fill="${ink}"/>` +
-    `<path d="M6.2 11.7h3.6" stroke="${ink}" stroke-width="1.2" stroke-linecap="round"/></svg>` + badge;
-}
-// The field of issues takes digits and spaces only; the server refuses anything else too.
-function issuesOk(s) { return /^[0-9 ]*$/.test(s); }
-let delegateOpen = false;   // the pane shows Agent delegation
-let delegateNote = '', delegateBusy = false;
-function renderDelegate() {
-  const el = $('delegate');
-  if (!el || !state) return;
-  const m = delegateMark(state.delegate, now());
-  morph(el, delegateIcon(m.state, m.count));
-  if (el.title !== m.label) { el.title = m.label; el.setAttribute('aria-label', m.label); }
-}
-function ghLink(where, url) {
-  const [r, n] = where.split('#'), owner = ((state && state.repo) || '').split('/')[0];
-  return `<a href="${esc(url || `https://github.com/${owner}/${r}/issues/${n}`)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">${esc(where)}</a>`;
-}
-function renderDelegatePane() {
-  if (!state) return;
-  const d = state.delegate || { on: false }, m = delegateMark(d, now()), can = !!state.stop;
-  const colour = m.state === 'gone' ? 'text-rose-300' : m.state === 'late' ? 'text-amber-300' : 'text-slate-300';
-  const rows = d.on ? [['Since', esc(at(d.since))],
-    ['Window', d.window ? 'delegate' : '<span class="text-rose-300">gone: no change is sent until it is back</span>'],
-    ['Last check', d.last_check ? `<span data-since="${d.last_check}"></span> ago, at ${esc(at(d.last_check))}` : 'not yet'],
-    ['Result', esc(d.result || '')],
-    ['Next check', d.last_check ? '~' + esc(at(d.last_check + d.period)) : "at the watcher's next pass"],
-    ['Every', esc(everyText(d))]]
-    : [['Last on', d.until ? `${esc(at(d.since))} to ${esc(at(d.until))}` : 'never'], ['Every', esc(everyText(d))]];
-  const issues = d.issues || [], qs = d.questions || [], sent = (d.sent || []).slice().reverse();
-  const li = (x) => `<li class="flex gap-2">${x}</li>`;
-  // the autonomy (#120): a small label, its explanation and the line of what it never does as its tooltip
-  const a = d.autonomy, ax = a && (a.levels || []).find((l) => l.level === a.level);
-  const level = ax ? ` <span data-autonomy-pill="${esc(a.level)}" title="${esc(ax.text + ' ' + a.never)}" class="rounded px-1.5 py-0.5 text-[11px] bg-slate-800 text-slate-300">autonomy: ${esc(a.level)}</span>` : '';
-  let html = closeBar(`<span class="text-base font-semibold text-slate-100">Agent delegation</span> <span class="${colour}">${esc(m.label.replace(/^Mate: /, ''))}</span>${level}` +
-    '<div class="mt-0.5 text-[11px] text-slate-400">The Mate acts for you within your limits while you are away.</div>') + dl(rows);
-  if (d.on) {
-    html += h3(`Issues awaited (${issues.length})`) + (issues.length ? `<ul class="space-y-1">${issues.map((i) =>
-      li(ghLink(i.where) + ' ' + pill(i.state === 'CLOSED' ? 'closed' : 'open', i.state === 'CLOSED' ? 'bg-slate-800 text-slate-400' : 'bg-slate-800 text-slate-300'))).join('')}</ul>`
-      : '<p class="text-slate-500">None: no build waits on an issue.</p>');
-    html += h3(`Questions (${qs.length})`) + (qs.length ? `<ul class="space-y-1">${qs.map((q) =>
-      li(ghLink(q.where, q.url) + `<span class="min-w-0 break-words text-slate-200">${esc(q.title || '')}</span>` +
-        (q.answered ? ' ' + pill('answered; waits for the reply', 'bg-slate-800 text-slate-400') : ''))).join('')}</ul>`
-      : '<p class="text-slate-500">No [decide] waits for an answer.</p>');
-  }
-  html += h3('Last changes sent') + (sent.length ? `<ul class="space-y-1">${sent.map((x) =>
-    li(`<span class="w-14 shrink-0 tabular-nums text-slate-500">${esc(at(x.t))}</span><span class="min-w-0 break-words text-slate-200">${esc(x.line)}</span>`)).join('')}</ul>`
-    : '<p class="text-slate-500">None yet.</p>');
-  const btn = (act, label, cls) => `<button type="button" data-delegate-act="${act}"${delegateBusy ? ' disabled' : ''} class="min-h-11 rounded border px-3 text-xs disabled:opacity-60 ${cls}">${label}</button>`;
-  if (can) {
-    const token = storedToken() ? '' : `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="delegate-token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>`;
-    html += `<div class="mt-5 flex flex-wrap items-center gap-2">` + (d.on
-      ? btn('check', 'Check now', 'border-slate-700 text-slate-300 hover:bg-slate-800') + btn('stop', 'Stop', 'border-rose-900 text-rose-300 hover:bg-rose-950')
-      : `<input id="delegate-issues" inputmode="numeric" autocomplete="off" placeholder="issues awaited: 757 758" class="w-48 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none">` +
-        btn('start', 'Start', 'border-slate-700 text-slate-300 hover:bg-slate-800')) + `</div>${token}`;
-  } else {
-    html += '<p class="mt-5 text-[11px] text-slate-500">Start, Stop and Check now need a <code class="text-xs">BOSUN_WEB_TOKEN</code> in <code class="text-xs">~/.config/bosun/web.env</code>; from the command line: <code class="text-xs">bosun delegate</code>.</p>';
-  }
-  html += `<p class="mt-3 min-h-[1rem] text-[11px] text-slate-300">${esc(delegateNote)}</p>`;
-  morph($('pane'), html);
-  tick();
-}
-async function delegateAct(act) {
-  const t = $('delegate-token') ? $('delegate-token').value.trim() : storedToken();
-  if (!t) { delegateNote = 'The token is needed.'; renderDelegatePane(); return; }
-  let body = '';
-  if (act === 'start') {
-    const v = $('delegate-issues') ? $('delegate-issues').value.trim() : '';
-    if (!issuesOk(v)) { delegateNote = 'The issues are numbers, with spaces between them.'; renderDelegatePane(); return; }
-    body = JSON.stringify({ issues: v });
-  }
-  delegateBusy = true; delegateNote = ''; renderDelegatePane();
-  try {
-    const r = await fetch('/api/delegate/' + act, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body });
-    const a = await r.json();
-    if (r.ok) {
-      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
-      delegateNote = a.message || 'Done.';
-    } else {
-      if (r.status === 401) forgetToken();
-      delegateNote = 'Not done: ' + (a.error || r.status);
-    }
-  } catch (e) { delegateNote = 'Not done: the server did not answer.'; }
-  delegateBusy = false;
-  if (delegateOpen) renderDelegatePane();
-}
 // ---- the right pane ----
 function dl(rows) {
   return `<dl class="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1">${rows.filter((r) => r[1] !== '' && r[1] != null).map(([k, v]) =>
@@ -2550,7 +2370,7 @@ function showPane(open) {
 // The address's hash: the page in the middle and the pane, as "#<view>;<pane>": #resources, #settings (#settings/backends),
 // #job/<queue>/<id>, #resource/<name>, or both, as #resources;resource/memory.
 const VIEWS = ['resources', 'settings'];
-const paneKey = () => detailKey ? 'job/' + detailKey : resourceKey ? 'resource/' + resourceKey : kpiKey ? 'kpi/' + kpiKey : delegateOpen ? 'delegate' : null;
+const paneKey = () => detailKey ? 'job/' + detailKey : resourceKey ? 'resource/' + resourceKey : kpiKey ? 'kpi/' + kpiKey : null;
 function setHash(v, pane) {
   const h = [VIEWS.includes(v) ? v + (v === 'settings' && settingsSection !== 'general' ? '/' + settingsSection : '') : '', pane || ''].filter(Boolean).join(';');
   history.replaceState(null, '', location.pathname + location.search + (h ? '#' + h : ''));
@@ -2563,14 +2383,13 @@ function fromHash() {
   const was = view, wasSection = settingsSection, [v0, sub] = parts[0].split('/');
   view = VIEWS.includes(v0) ? v0 : 'main';
   settingsSection = view === 'settings' && ['backends', 'trackers'].includes(sub) ? sub : 'general';   // #settings/backends (#126), #settings/trackers (#132)
-  const pane = parts.find((p) => /^(job|resource|kpi)\//.test(p) || p === 'delegate') || '';
+  const pane = parts.find((p) => /^(job|resource|kpi)\//.test(p)) || '';
   const m = pane.match(/^job\/((?:builds|sessions|plans|held)\/\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
   detailKey = m ? m[1] : null;
   resourceKey = r ? r[1] : null;
   const kk = pane.match(/^kpi\/((?:defects|stops)\/[^/]+\/[a-z]+|pieces\/[^/]+)$/);
   kpiKey = kk ? kk[1] : null;
-  delegateOpen = pane === 'delegate';
-  showPane(!!(detailKey || resourceKey || kpiKey || delegateOpen));
+  showPane(!!(detailKey || resourceKey || kpiKey));
   if (paneKey()) setCharts(chartsAfter(chartsOpen, 'pane'));   // on a phone the pane opens over the page, the charts shut
   for (const v of ['main', ...VIEWS]) $('view-' + v).hidden = v !== view;
   document.querySelectorAll('[data-view]').forEach((a) => a.classList.toggle('text-slate-100', a.dataset.view === view));
@@ -2581,7 +2400,6 @@ function fromHash() {
   if (detailKey) { if (!logView || logView.key !== detailKey) $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; loadDetail(); }
   else if (resourceKey) renderResourcePane();
   else if (kpiKey) { if (state) renderKpiPane(); else $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; }
-  else if (delegateOpen) { if (state) renderDelegatePane(); else $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; }
 }
 window.addEventListener('hashchange', fromHash);
 document.addEventListener('click', (e) => {
@@ -2600,9 +2418,6 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('#move-go')) { answerMove(true); return; }
   if (e.target.closest('#move-cancel')) { answerMove(false); return; }
   if (e.target.closest('#stop-dialog')) return;
-  const da = e.target.closest('[data-delegate-act]');
-  if (da) { delegateAct(da.dataset.delegateAct); return; }
-  if (e.target.closest('#delegate')) { if (delegateOpen) closePane(); else openPane('delegate'); return; }
   if (e.target.closest('#bell')) { setBell(!bellOpen); return; }
   const no = e.target.closest('[data-notice-open]');
   if (no) { setBell(false); if (no.dataset.noticeOpen) openPane('job/' + no.dataset.noticeOpen); return; }
@@ -2974,8 +2789,6 @@ function connect() {
     if (detailKey) loadDetail();
     else if (resourceKey) renderResourcePane();
     else if (kpiKey) renderKpiPane();
-    else if (delegateOpen) renderDelegatePane();
-    renderDelegate();
   };
   es.onerror = () => {
     away = true;

@@ -21,7 +21,7 @@ call, and since when, where that is longer than a few minutes. It does nothing t
 It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py) and -S, and a
 queue whose socket is not there is not asked at all (tsp would start a server for it). It shows its own version, which
 `bosun --version` gives, read once at its start (an install restarts it), and the watchbill package installed, which
-`rpm -q` gives, read again only when the rpm database has changed (#122). A Stop runs `bosun stop`, which does the stopping, and a drop `bosun move`. Agent delegation's Start, Stop and Check now, and the Settings page's autonomy, run `bosun delegate` (#113, #120); its state, /var/tmp/bosun/delegate.json, is read as the watcher keeps it. It writes its samples, to /var/tmp/bosun/web/samples.jsonl,
+`rpm -q` gives, read again only when the rpm database has changed (#122). A Stop runs `bosun stop`, which does the stopping, and a drop `bosun move`. It writes its samples, to /var/tmp/bosun/web/samples.jsonl,
 keeping 7 days, and, from its settings page with the token, ~/.config/bosun/resources; the watcher applies the slots
 with tsp -S on its next pass. Settings → Trackers (#132) runs `bosun tracker`, writes a tracker's brief (only inside the
 config folder), and runs gh for Connect with GitHub (github.py), which never holds a token. Python's standard library
@@ -50,7 +50,6 @@ import kpi  # noqa: E402  the charts of quality: defects by the release found in
 import buildlog  # noqa: E402  a build's log: where it may be read from, what failed, its sections (#59)
 import outside  # noqa: E402  the sessions running on the host outside the queues, from /proc (#66)
 import waits as wait_rule  # noqa: E402  a report that waits for the owner, and the pull request it names (#99)
-import delegate  # noqa: E402  Agent delegation: its state, which the watcher keeps (#113)
 import question  # noqa: E402  Claude Code's question dialog in a session's window (#124)
 import backends  # noqa: E402  the backends sessions and builds are sent to, their checks and placements (#126)
 import runs  # noqa: E402  the jobs of bosun run, which run in their caller's terminal (#128)
@@ -62,7 +61,6 @@ BIND = os.environ.get('BOSUN_WEB_BIND', '127.0.0.1')
 ROOT = os.environ.get('BOSUN_ROOT', '/var/tmp/bosun')   # as bosun's
 W = ROOT + '/watch'
 REPORTS = os.environ.get('BOSUN_REPORTS', '/var/tmp')   # where the sessions write their reports, as bosun's
-DELEGATE = ROOT + '/delegate.json'   # Agent delegation's state, as bosun delegate and the watcher keep it (#113)
 BACKENDS_ROOT = ROOT   # where the backends' checks and the jobs' placements are recorded, under backends/ (#126)
 LOGS = ROOT + '/logs'   # each build's own log, b<id>.log, as `bosun run-build` writes it (#59)
 STATE_DIR = os.environ.get('BOSUN_WEB_STATE', ROOT + '/web')  # a trial may point it elsewhere
@@ -659,8 +657,8 @@ TOKENS = Tokens(TRANSCRIPTS)
 
 def match_sessions(jobs, sessions):
     """A transcript is a job's when its first timestamp is within 2 minutes of the job's start. A session's
-    transcript begins about 15 seconds after its job (bosun waits that long before it sends the brief), so where
-    two could match, the pair nearest that is taken; a transcript is one job's at most."""
+    transcript begins some seconds after its job (its command starts, then is given its first words), so where two
+    could match, the pair nearest 15 seconds after is taken; a transcript is one job's at most."""
     pairs = []
     for key, start in jobs:
         if start is None:
@@ -1514,7 +1512,6 @@ def collect():
         'about': about(),   # which Bosun runs, and the wb it watches (#122)
         'stop': res.token() is not None,   # the Stop buttons show only where a token is set
         'waits_for_you': for_you_,
-        'delegate': delegate.page(delegate.load(DELEGATE), delegate.WINDOW in wins),
         'backends': backends_,
         'running': running, 'queued': queued, 'held': held, 'history': done, 'nest': nest(running, queued, done),
         'history_from': {'keep': KEEP, 'rows': HISTORY_ROWS, 'oldest': oldest,
@@ -1728,9 +1725,7 @@ def settings():
     mem_total, cpus = host()
     return {'values': conf, 'defaults': {k: d for k, (d, _, _) in res.KEYS.items()}, 'keys': list(res.KEYS),
             'fits': res.fits(conf, mem_total, cpus), 'host': {'memory_gb': round(mem_total / res.GIB, 1), 'cores': cpus},
-            'writable': res.token() is not None, 'path': res.path(),
-            'delegate_repos': len(delegate.repos()),   # the repositories a check of Agent delegation reads (#115)
-            'autonomy': delegate.autonomy_of(delegate.load(DELEGATE))}   # the Mate's autonomy and its texts (#120)
+            'writable': res.token() is not None, 'path': res.path()}
 
 
 def change_settings(auth, body):
@@ -1892,64 +1887,6 @@ def move_job(auth, queue, ident, where, other, addr):
     return (409 if r.returncode == 1 else 400), {'error': r.stderr.strip() or f'bosun move ended with {r.returncode}'}
 
 
-# ---- Agent delegation (#113): the page's Start, Stop and Check now, and the autonomy (#120), run `bosun delegate …`, the same code as the command line ----
-
-DELEGATE_ACTS = ('start', 'stop', 'check', 'autonomy')
-
-
-def delegate_action(auth, action, body, addr):
-    """Run bosun delegate start, stop, check or autonomy: (HTTP status, answer). It needs the token, as Stop does. Start
-    takes the issues as a text of digits and spaces only, in JSON ({"issues": "757 758"}); autonomy, one of the levels
-    ({"level": "watch"}), the Settings page's dropdown (#120), and its answer carries the autonomy in effect after it;
-    nothing else given is passed on. Start waits for its window's claude before it types the brief, and a check asks
-    GitHub: past STOP_ANSWER seconds, the page is told it is under way, and bosun goes on."""
-    expected = res.token()
-    if expected is None:
-        return 403, {'error': 'Agent delegation needs the token: no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env'}
-    given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
-    if not res.token_ok(given, expected):
-        return 401, {'error': 'the token is not right'}
-    if action not in DELEGATE_ACTS:
-        return 404, {'error': 'no such action'}
-    args = []
-    if action == 'start':
-        try:
-            given = json.loads(body or b'{}')
-        except ValueError:
-            return 400, {'error': 'not JSON'}
-        ns = delegate.issues_of(given.get('issues', '') if isinstance(given, dict) else None)
-        if ns is None:
-            return 400, {'error': 'the issues are numbers, with spaces between them'}
-        args = [str(n) for n in ns]
-    if action == 'autonomy':
-        try:
-            given = json.loads(body or b'{}')
-        except ValueError:
-            return 400, {'error': 'not JSON'}
-        lv = given.get('level') if isinstance(given, dict) else None
-        if not isinstance(lv, str) or delegate.level_refusal(lv):
-            return 400, {'error': delegate.level_refusal(str(lv))}
-        args = [lv]
-    try:
-        p = subprocess.Popen([BOSUN, 'delegate', action, *args],
-                             env={**os.environ, 'BOSUN_DELEGATE_FROM': f'the page at {addr}'},
-                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             errors='replace', start_new_session=True)
-    except OSError as e:
-        return 500, {'error': f'bosun delegate could not run: {e}'}
-    try:
-        out, _ = p.communicate(timeout=STOP_ANSWER)
-    except subprocess.TimeoutExpired:
-        threading.Thread(target=p.communicate, daemon=True).start()
-        return 202, {'message': f'bosun delegate {action} is under way.'}
-    out = (out or '').strip()
-    if p.returncode == 0 and action == 'autonomy':
-        return 200, {'message': out, 'autonomy': delegate.autonomy_of(delegate.load(DELEGATE))}
-    if p.returncode == 0:
-        return 200, {'message': out}
-    return (409 if p.returncode == 1 else 400), {'error': out or f'bosun delegate {action} ended with {p.returncode}'}
-
-
 # ---- backends (#126): the page's changes run `bosun backend …`, the same code as the command line ----
 
 BACKEND_ACTS = ('add', 'set', 'drain', 'check', 'remove')
@@ -2012,7 +1949,7 @@ def backend_action(auth, action, body):
 TRACKER_ACTS = ('add', 'set', 'remove')
 # The keys the page sets. The kind, the tracker and the brief's file are set with bosun tracker on the command line:
 # a brief the page writes is the file the tracker names, and the page never names another.
-TRACKER_PAGE_KEYS = ('builds_in', 'bot', 'account', 'issues', 'reviews', 'mate', 'needs', 'label')
+TRACKER_PAGE_KEYS = ('builds_in', 'bot', 'account', 'issues', 'reviews', 'needs', 'label', 'command')
 BRIEF_MAX = 64 * 1024   # bytes of a brief
 
 
@@ -2449,17 +2386,6 @@ class Handler(BaseHTTPRequestHandler):
                 code, obj = brief_write(auth, data)
             else:
                 code, obj = tracker_action(auth, m.group(2), data)
-            return self.json(obj, code)
-        m = re.fullmatch(r'/api/delegate/(start|stop|check|autonomy)', urlparse(self.path).path)
-        if m:
-            try:
-                n = int(self.headers.get('Content-Length') or 0)
-            except ValueError:
-                n = -1
-            if not 0 <= n <= 1024:
-                return self.json({'error': 'too long'}, 413)
-            code, obj = delegate_action(self.headers.get('Authorization'), m.group(1), self.rfile.read(n),
-                                        self.client_address[0])
             return self.json(obj, code)
         if urlparse(self.path).path != '/api/settings':
             return self.send(404, b'not found', 'text/plain')

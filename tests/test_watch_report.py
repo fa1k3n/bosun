@@ -201,7 +201,7 @@ class Watch(unittest.TestCase):
 
     def test_a_session_with_a_label_that_is_not_a_plain_name_is_refused(self):
         for bad in ('a/b', '.x', '', 'a b', 'issue-1;x'):
-            r = subprocess.run([BOSUN, 'session', bad, '/var/tmp/brief.md'],
+            r = subprocess.run([BOSUN, 'session', bad, '--', 'echo', 'hi'],
                                env={**self.env, 'BOSUN_ROOT': self.root, 'BOSUN_TEST_TSP': os.path.join(self.root, 'tsp')},
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 2, bad)

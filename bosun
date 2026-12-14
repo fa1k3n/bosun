@@ -1,10 +1,11 @@
 #!/bin/sh
 # bosun: the queues of the build server. Three task-spooler queues:
 #   builds:   cargo, the containers, rpm.sh
-#   sessions: Claude sessions, each in a tmux window of the session "watchbill"
+#   sessions: a person's commands, each in a tmux window of the session "watchbill"
 #   plans:    planner rounds of wb (wb start planner), each in a window plan-<issue>
 # Each queue's slots are what fits the host, from what each kind of job needs (~/.config/bosun/resources), or a count
-# set there by hand; the watcher sets them on each pass. Sessions and builds are placed on backends (#126): this
+# set there by hand; the watcher sets them on each pass. Bosun never starts a model itself (#143): it runs commands,
+# wb start and builds and a person's own. Sessions and builds are placed on backends (#126): this
 # machine, or machines over ssh, each with its own slots (~/.config/bosun/backends); the sessions' and builds' slots are
 # the sum over the backends that may take work. The plans queue stays on this machine.
 #
@@ -46,14 +47,16 @@
 # bosun buildwait [--on ...] [--needs ...] <label> <command...>
 #                                       queue a heavy build and wait for it (for briefs); its exit status. It says the
 #                                       build's id on standard error, to read its log with bosun out b<id>
-# bosun session <name> <brief> [--on <backend>] [--needs <word>,...]
-#                                       queue a session: a window <name>, claude reading <brief>. The name is
-#                                       [A-Za-z0-9._-]+, not starting with a dot; one queued or running is refused,
-#                                       naming its job, so an issue has one session at a time; the watcher ends it when
-#                                       /var/tmp/<name>-report.md is written (for issue-<n>, /var/tmp/wb-<n>-report.md).
-#                                       It goes to the backend it is pinned to (--on; an unknown one is refused), else
-#                                       the first with a free session slot and every word of --needs; it waits while none
-#                                       can take it. On a backend over ssh, its window and its report are there
+# bosun session <name> [--on <backend>] [--needs <word>,...] -- <command...>
+#                                       queue a session: a window <name> whose shell runs the command, each word
+#                                       quoted as given (#143). The name is [A-Za-z0-9._-]+, not starting with a dot;
+#                                       one queued or running is refused, naming its job, so an issue has one session
+#                                       at a time; the watcher ends it when /var/tmp/<name>-report.md is written (for
+#                                       issue-<n>, /var/tmp/wb-<n>-report.md). It goes to the backend it is pinned to
+#                                       (--on; an unknown one is refused), else the first with a free session slot and
+#                                       every word of --needs; it waits while none can take it. On a backend over ssh,
+#                                       its window and its report are there, and the command runs in its checkout; a
+#                                       brief bosun enqueue wrote for it is copied there first, to the same path
 # bosun run [--on <backend>] [--needs <word>,...] -- <command...>
 #                                       run a command in this terminal once a session slot is its (#128): it waits in
 #                                       the sessions queue as run:<user>:<label> (the label: the command's last word),
@@ -78,52 +81,43 @@
 #                                       check: reach it now and say what holds (the watcher checks each every 10 minutes);
 #                                       remove: refused while a job runs there
 # bosun tracker                         the trackers (#132), where work is queued from, one a line: name, kind, tracker,
-#                                       the repositories its work is built in, what is queued, the First Mate, the brief;
+#                                       the repositories its work is built in, what is queued, the brief, the command;
 #                                       then any left out of the file, and why (~/.config/bosun/trackers)
 # bosun tracker add <owner/name> [<name>]
 #                                       add a GitHub tracker (its name the repository's, lowercased); refused where the
 #                                       name, the label or the repository is another's
 # bosun tracker set <name> <key=value>...
-#                                       change one: kind, tracker, builds_in, bot, account, issues, reviews, mate (on
-#                                       or off), brief, needs, label
+#                                       change one: kind, tracker, builds_in, bot, account, issues, reviews, brief,
+#                                       needs, label, command (the command its sessions run, {brief} the brief written
+#                                       for the issue, {n} its number, {repo} its owner/name; there is no default, and
+#                                       a tracker without one queues nothing)
 # bosun tracker remove <name>           refused while a session of it is queued or running
 # bosun enqueue [-n] <n>|<name>#<n>|<owner/name>#<n>
 #                                       queue a session that takes the issue from where it stands to ready, named
-#                                       <label>-<n> by its tracker (<n> alone: the tracker labelled issue, issue-<n>),
-#                                       from the tracker's brief ({n} the number, {repo} its owner/name); -n shows the
-#                                       brief, queues nothing. The tracker's bot is assigned to the issue and comments
-#                                       [enqueued], then [started]
+#                                       <label>-<n> by its tracker (<n> alone: the tracker labelled issue, issue-<n>):
+#                                       the tracker's brief ({n} the number, {repo} its owner/name) is written for it,
+#                                       and its window runs the tracker's command, sh -c with {brief}, {n} and {repo}
+#                                       replaced; a tracker with no command is refused. -n shows the brief, queues
+#                                       nothing. The tracker's bot is assigned to the issue and comments [enqueued],
+#                                       then [started]
 # bosun plan [-n] <issue> [<plan>]      queue a planner round: in the checkout, the job by wb add --from github <issue> and
 #                                       the plan by wb plan <job> -b <plan> where they are not there, then wb start planner
 #                                       <plan> in a window plan-<issue>. The plan's name is by default <issue>-<words>, the
 #                                       first three words of over 3 letters of the issue's title. -n says what it would do.
 #                                       The watcher closes the window after the round's [end] and comments [planned]
 # bosun --version                       the revision of bosun that is installed
-# bosun delegate [start [--every <minutes>] [--autonomy <level>] <issue>...|stop|check|autonomy <level>]
-#                                       Agent delegation (#113): start opens the window delegate (outside the queues' slots,
-#                                       claude --model opus), where the Mate runs (#116), and types "Read
-#                                       /var/tmp/delegate-brief.md and run it."; the brief names the issues. While it is on,
-#                                       the watcher checks GitHub every n minutes (web/delegate.py has what it reads) and
-#                                       types each change into the window, once, as "[bosun] <what changed>", and as a line
-#                                       of its log. The interval is the setting delegate_every_min (2 to 30, 4 by default),
-#                                       or --every for that start (#115); the check runs at the watcher's passes, every
-#                                       2 minutes. check checks now; stop sends /exit, closes the window and sets it off;
-#                                       with no word, the state, the autonomy on a line "autonomy: <level> (...)". The
-#                                       autonomy (#120), what the Mate may do without asking, is watch, recommend (the
-#                                       default) or act; --autonomy sets it with a start, autonomy <level> at any time, on
-#                                       or off, and a start or a stop keeps it. Each change is a line of the log and, while
-#                                       it is on, is typed into the window as "[bosun] autonomy: <level>". Its file is
-#                                       $BOSUN_ROOT/delegate.json
 # bosun watch [-n]                      once: of each tracker, start an issue assigned to its bot or a review requested
-#                                       from it, with the tracker's brief and needs,
+#                                       from it, with the tracker's brief, command and needs (a tracker without a
+#                                       command queues nothing, said once in the log),
 #                                       take a queued issue out of the queue when it is closed or the bot unassigned,
 #                                       say [started] on an issue whose session got a slot, close the window of a finished
 #                                       session, mark a stuck one stalled (one at a question waits for the owner), close a planner's window after its round's [end]
 #                                       and comment [planned], list a merged piece's leftovers (it removes nothing; it never
 #                                       runs wb accept), keep the figures of the dashboard's charts of quality, send the owner's phone one
 #                                       notification for each row coming into Waits for you (~/.config/bosun/notify.env); -n only says what it would do. A systemd user timer runs it every 2 minutes (bosun-watch.timer)
-# bosun statusline                      a status line command for Claude Code: it keeps the plan's usage that Claude Code gives
-#                                       it (the 5-hour and 7-day windows), for the dashboard; the sessions bosun starts use it
+# bosun statusline                      a status line command for Claude Code, to put in your own Claude Code settings
+#                                       ("statusLine": {"type": "command", "command": "bosun statusline"}): it keeps the
+#                                       plan's usage Claude Code gives it (the 5-hour and 7-day windows), for the dashboard
 # bosun web                             the dashboard: a live page of the queues, the load and memory, the tokens,
 #                                       each job's detail, the resources and their settings, on http://127.0.0.1:8642/
 #                                       (BOSUN_WEB_PORT); in the foreground. The service bosun-web.service runs it
@@ -229,9 +223,9 @@ load_trackers() {
   if [ -n "$m_" ]; then R=${m_%%"$TAB"*}; BOT=${m_#*"$TAB"}; else R=""; BOT=""; fi
 }
 # A tracker's line ($1) into the fields bosun reads: t_name, t_label, t_repo (its tracker), t_bot, t_issues, t_reviews
-# (on or off), t_brief, t_builds (the repositories its work is built in, between spaces); its kind, mate and needs are
-# the First Mate's and bosun enqueue's, which asks trackers.py.
-tracker_fields() { IFS="$TAB" read -r t_name t_label _ t_repo t_bot t_issues t_reviews _ t_brief _ t_builds <<EOF
+# (on or off), t_brief, t_command (- where it has none), t_builds (the repositories its work is built in, between
+# spaces); its kind and needs are bosun enqueue's, which asks trackers.py.
+tracker_fields() { IFS="$TAB" read -r t_name t_label _ t_repo t_bot t_issues t_reviews t_brief t_command _ t_builds <<EOF
 $1
 EOF
 }
@@ -638,89 +632,6 @@ run_hold() {
   return "$rc"
 }
 
-# Agent delegation (#113): the window delegate, and its state in $ROOT/delegate.json, which web/delegate.py keeps.
-# Each change a check finds is typed into the window as one line, and logged; where the window is not there, the check
-# sends nothing (delegate.py keeps the change for when it is back).
-DWIN=delegate
-dwindow() { tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$DWIN"; }
-tell_delegate() { # the lines of a check, on standard input
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    if [ "$dry" = 1 ]; then log "delegate: sent $line"; continue; fi
-    tmux send-keys -t "watchbill:$DWIN" -l "$line" && tmux send-keys -t "watchbill:$DWIN" Enter && log "delegate: sent $line"
-  done
-}
-delegate() {
-  dry=0; usage='bosun delegate [start [--every <minutes>] [--autonomy <level>] <issue>...|stop|check|autonomy <level>]'
-  who="by the owner, from ${BOSUN_DELEGATE_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
-  levels='watch, recommend or act'
-  case ${1:-} in
-    ''|show) python3 "$WEB/delegate.py" show ;;
-    start) shift; every=; level=
-      while :; do case ${1:-} in   # --every and --autonomy, in either order
-        --every)
-          [ $# -ge 2 ] || { echo "bosun delegate start: --every needs minutes; $usage" >&2; return 2; }
-          why=$(python3 "$WEB/resources.py" check delegate_every_min "$2") ||
-            { echo "bosun delegate start: --every: $why; $usage" >&2; return 2; }
-          every=$2; shift 2 ;;
-        --autonomy)
-          [ $# -ge 2 ] || { echo "bosun delegate start: --autonomy needs a level ($levels); $usage" >&2; return 2; }
-          case $2 in watch|recommend|act) ;;
-            *) echo "bosun delegate start: --autonomy: $2 is not a level ($levels); $usage" >&2; return 2 ;; esac
-          level=$2; shift 2 ;;
-        *) break ;;
-      esac; done
-      for i in "$@"; do case $i in ''|*[!0-9]*) echo "bosun delegate start: the issues are numbers; $usage" >&2; return 2 ;; esac; done
-      brief=$REPORTS/$DWIN-brief.md
-      [ -f "$brief" ] || { echo "bosun delegate start: write the brief $brief first; it names the issues" >&2; return 1; }
-      dwindow && { echo "bosun delegate start: a window $DWIN is already open; close it first" >&2; return 1; }
-      o=$(python3 "$WEB/delegate.py" start ${every:+--every "$every"} ${level:+--autonomy "$level"} "$@") || return
-      # a level the start changed is logged; the Mate reads it from bosun delegate before its first act
-      [ -z "$o" ] || log "delegate: autonomy $level, $who"
-      w=$(tmux new-window -d -P -F '#{window_id}' -t watchbill: -n "$DWIN" -c "$CHECKOUT") ||
-        { python3 "$WEB/delegate.py" stop; echo "bosun delegate start: no window could be opened in the tmux session watchbill" >&2; return 1; }
-      printf '{"statusLine":{"type":"command","command":"%s statusline"}}\n' "$0" > "$ROOT/claude-settings.json"
-      tmux send-keys -t "$w" "claude --model opus --settings $ROOT/claude-settings.json" Enter; sleep "${BOSUN_DELEGATE_WAIT:-15}"
-      tmux send-keys -t "$w" -l "Read $brief and run it."; tmux send-keys -t "$w" Enter
-      n=$(for i in "$@"; do printf ' #%s' "$i"; done)
-      log "delegate: on, window $DWIN, issues awaited:${n:- none}, $who"
-      # a level the start changed: logged; the Mate reads it from bosun delegate before its first act
-      echo "Agent delegation: on; window $DWIN; issues awaited:${n:- none}" ;;
-    stop)
-      python3 "$WEB/delegate.py" stop || return
-      log "delegate: off, $who"
-      if dwindow; then
-        win="watchbill:$DWIN"; limit=${BOSUN_STOP_WAIT:-60}; t=0
-        tmux send-keys -t "$win" Escape 2>/dev/null; sleep 1
-        tmux send-keys -t "$win" -l /exit 2>/dev/null; tmux send-keys -t "$win" Enter 2>/dev/null
-        while [ "$t" -lt "$limit" ] && dwindow; do
-          c=$(tmux display-message -p -t "$win" '#{pane_current_command}' 2>/dev/null) || break
-          case $c in bash|sh|dash|zsh|fish) break ;; esac
-          sleep 2; t=$((t + 2))
-        done
-        tmux kill-window -t "$win" 2>/dev/null
-      fi
-      echo "Agent delegation: off; the window $DWIN is closed" ;;
-    autonomy) shift   # the Mate's autonomy (#120), on or off; a change is logged and, while it is on, typed into its window
-      [ $# = 1 ] || { echo "bosun delegate autonomy: one level ($levels); $usage" >&2; return 2; }
-      case $1 in watch|recommend|act) ;;
-        *) echo "bosun delegate autonomy: $1 is not a level ($levels); $usage" >&2; return 2 ;; esac
-      o=$(python3 "$WEB/delegate.py" autonomy "$1") || return
-      [ -n "$o" ] || { echo "Agent delegation: the autonomy is $1 already; nothing changed"; return 0; }
-      log "delegate: autonomy $1, $who"
-      if python3 "$WEB/delegate.py" show | head -n 1 | grep -q '^Mate: on' && dwindow; then
-        printf '[bosun] %s\n' "$o" | tell_delegate
-        echo "Agent delegation: autonomy $1; typed into the window $DWIN"
-      else
-        echo "Agent delegation: autonomy $1"
-      fi ;;
-    check) o=$(python3 "$WEB/delegate.py" check) || return 1
-      printf '%s\n' "$o" | tell_delegate
-      python3 "$WEB/delegate.py" show | head -n 2 ;;
-    *) echo "$usage" >&2; return 2 ;;
-  esac
-}
-
 # bosun plan: the job and the plan of an issue where they are not there, then a planner round in the plans queue.
 # A job of an issue is the newest job ref, not taken out, whose job.yml says source: 'github <n>'.
 job_of() {
@@ -906,8 +817,6 @@ watch() {
   # for the ETA of the next one of its role; web/outside.py has the rule, and this log is all that is kept of it.
   if [ "$dry" = 1 ]; then python3 "$WEB/outside.py" pass -n; else python3 "$WEB/outside.py" pass; fi |
     while IFS= read -r line; do log "$line"; done
-  # Agent delegation (#113): where it is on and a check is due, the check, and each change typed into its window.
-  if [ "$dry" = 1 ]; then python3 "$WEB/delegate.py" pass -n; else python3 "$WEB/delegate.py" pass; fi | tell_delegate
   # The trackers (#132): what is left out of their file is said once in the log, until the file changes.
   load_trackers
   why=$(python3 "$WEB/trackers.py" why)
@@ -937,8 +846,9 @@ watch() {
   if [ -z "$R" ]; then :
   elif [ "$dry" = 1 ]; then python3 "$WEB/kpi.py" fetch "$W" "$R" "$BOT" "$CHECKOUT" -n
   else python3 "$WEB/kpi.py" fetch "$W" "$R" "$BOT" "$CHECKOUT"; fi
-  # Each tracker (#132) is read for what it queues, with its own bot, brief, label and needs. One whose brief is not
-  # there queues nothing ($nob), and says so once in the log; a running session of it is still told of its draft.
+  # Each tracker (#132) is read for what it queues, with its own bot, brief, command, label and needs. One whose brief
+  # is not there, or that has no command (#143: Bosun supplies none), queues nothing ($nob), and says so once in the
+  # log; a running session of it is still told of its draft.
   while IFS= read -r tl_ <&3; do
     [ -n "$tl_" ] || continue
     tracker_fields "$tl_"
@@ -949,6 +859,12 @@ watch() {
       [ -e "$W/$t_name.nobrief" ] || log "tracker $t_name: its brief $t_brief is not there; nothing is queued from $t_repo"
       [ "$dry" = 1 ] || : > "$W/$t_name.nobrief"
     elif [ "$dry" != 1 ]; then rm -f "$W/$t_name.nobrief"; fi
+    if [ "$t_command" = - ]; then
+      nob=1
+      [ -e "$W/$t_name.nocommand" ] ||
+        log "tracker $t_name: it has no command; nothing is queued from $t_repo (bosun tracker set $t_name command=...)"
+      [ "$dry" = 1 ] || : > "$W/$t_name.nocommand"
+    elif [ "$dry" != 1 ]; then rm -f "$W/$t_name.nocommand"; fi
     if [ "$t_issues" = on ]; then watch_issues; fi
     if [ "$t_reviews" = on ] && [ -z "$nob" ]; then watch_reviews; fi
   done 3<<EOF
@@ -1095,25 +1011,32 @@ case "${1:-show}" in
          case $fmt in ''|json) ;; *) echo "bosun queue: --format json, or none" >&2; exit 2 ;; esac
          f=$(facts q) || { echo "bosun queue: the sessions queue did not answer" >&2; exit 1; }
          printf '%s\n' "$f" | python3 "$WEB/runs.py" mine "$(me_user)" "$SIZES" ${fmt:+"$fmt"} ;;
-  session) shift; n=""; brief=""; o_on=""; o_needs=""
-    # the label and the brief, with --on and --needs before, between or after them
+  session) shift; n=""; o_on=""; o_needs=""; cmd=0
+    usage='bosun session <name> [--on <backend>] [--needs <word>,...] -- <command...>'
+    # the name, with --on and --needs before or after it; then --, and the command, every word after it (#143)
     while [ $# -gt 0 ]; do
       case $1 in
+        --) shift; cmd=1; break ;;
         --on|--needs) [ $# -ge 2 ] || { echo "bosun session: $1 needs a value" >&2; exit 2; }
                       placement_opts session "$1" "$2" || exit 2
                       o_on=${opt_on:-$o_on}; o_needs=${opt_needs:-$o_needs}; shift 2 ;;
-        *) if [ -z "$n" ]; then n=$1; elif [ -z "$brief" ]; then brief=$1; fi; shift ;;
+        *) [ -z "$n" ] || { echo "bosun session: the command comes after --; $usage" >&2; exit 2; }
+           n=$1; shift ;;
       esac
     done
+    [ "$cmd" = 1 ] && [ $# -gt 0 ] || { echo "bosun session: a session runs a command, given after --; $usage" >&2; exit 2; }
     plain "$n" || { echo "bosun session: a session's name is [A-Za-z0-9._-]+, not starting with a dot; its report is /var/tmp/<name>-report.md" >&2; exit 2; }
     # One session a name, so one an issue (#132): a name queued or running is refused, naming its job.
     h=$(holder "$n") || { echo "bosun session: the sessions queue did not answer; nothing was queued" >&2; exit 1; }
     [ -z "$h" ] || { echo "bosun session: $n is already $h" >&2; exit 1; }
-    q "$S" -L "$n" "$0" run-session ${o_on:+--on "$o_on"} ${o_needs:+--needs "$o_needs"} "$n" "$brief" ;;
+    q "$S" -L "$n" "$0" run-session ${o_on:+--on "$o_on"} ${o_needs:+--needs "$o_needs"} "$n" -- "$@" ;;
   run-session) # the job of a session, run by tsp: its window is held by id, never by name
     shift; on=-; needs=-
     while :; do case ${1:-} in --on) on=$2; shift 2 ;; --needs) needs=$2; shift 2 ;; *) break ;; esac; done
-    n=$1; brief=$2
+    n=$1; shift; [ "${1:-}" = -- ] && shift
+    # The line typed into the window's shell: the command, each word quoted where it needs it. Bosun starts no model of
+    # its own (#143): what runs is the command given.
+    line=$(shq "$@")
     # Its backend (#126): the one it is pinned to, else the first with a free slot and what it needs. Sessions outside
     # the queues (#66) may leave this machine no room: the queue keeps at least one slot, so the job waits here, before
     # its window, until a backend can take it; it says so once in the log, and looks again every 30 seconds.
@@ -1124,14 +1047,17 @@ case "${1:-show}" in
     done
     split_place "$pl"
     if [ "$pl_host" != - ]; then
-      # On a backend over ssh: the brief copied to the same path there, a window of the tmux session watchbill there
-      # (made where it is not), claude in its checkout, and the window watched over ssh until it is gone. A failed ssh is
-      # not the window gone: the laptop may sleep; it is said once in the log, and the job goes on waiting.
-      there="cat > $(shq "$brief")"   # the same path, written on the backend, not here
-      rsh "$pl_host" "$there" < "$brief" || { log "$n: the brief could not be copied to $pl_name ($pl_host)"; exit 1; }
+      # On a backend over ssh: the brief bosun enqueue wrote for it, where there is one, copied to the same path there; a
+      # window of the tmux session watchbill there (made where it is not), the command in its checkout, and the window
+      # watched over ssh until it is gone. A failed ssh is not the window gone: the laptop may sleep; it is said once in
+      # the log, and the job goes on waiting.
+      case $n in issue-[0-9]*) brief=$REPORTS/wb-${n#issue-}-brief.md ;; *) brief=$REPORTS/$n-brief.md ;; esac
+      if [ -f "$brief" ]; then
+        there="cat > $(shq "$brief")"   # the same path, written on the backend, not here
+        rsh "$pl_host" "$there" < "$brief" || { log "$n: the brief could not be copied to $pl_name ($pl_host)"; exit 1; }
+      fi
       w=$(rsh "$pl_host" "tmux has-session -t watchbill 2>/dev/null || tmux new-session -d -s watchbill; if tmux list-windows -t watchbill -F '#{window_name}' | grep -qx $(shq "$n"); then echo 'a window $n is already open there' >&2; exit 1; fi; tmux new-window -d -P -F '#{window_id}' -e BOSUN_SESSION=$(shq "$n") -t watchbill: -n $(shq "$n") -c $(shq "$pl_co")") || exit 1
-      rsh "$pl_host" "tmux send-keys -t $w 'claude --model opus' Enter"; sleep "${BOSUN_CLAUDE_WAIT:-15}"
-      rsh "$pl_host" "tmux send-keys -t $w -l $(shq "Read $brief and run it.") && tmux send-keys -t $w Enter"
+      rsh "$pl_host" "tmux send-keys -t $w -l $(shq "$line") && tmux send-keys -t $w Enter"
       lost=""
       while :; do
         l=$(rsh "$pl_host" "tmux list-windows -a -F '#{window_id}'" 2>/dev/null); rc=$?
@@ -1148,10 +1074,7 @@ case "${1:-show}" in
       echo "bosun: a window $n is already open; close it first" >&2; exit 1
     fi
     w=$(tmux new-window -d -P -F '#{window_id}' -e "BOSUN_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
-    # Its status line keeps the plan's usage for the dashboard (bosun statusline), from settings of its own.
-    printf '{"statusLine":{"type":"command","command":"%s statusline"}}\n' "$0" > "$ROOT/claude-settings.json"
-    tmux send-keys -t "$w" "claude --model opus --settings $ROOT/claude-settings.json" Enter; sleep "${BOSUN_CLAUDE_WAIT:-15}"
-    tmux send-keys -t "$w" -l "Read $brief and run it."; tmux send-keys -t "$w" Enter
+    tmux send-keys -t "$w" -l "$line"; tmux send-keys -t "$w" Enter
     while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep "${BOSUN_POLL:-30}"; done ;;
   run-plan) # the job of a planner round, run by tsp: its window is held by id, never by name
     n=$2; p=$3
@@ -1162,22 +1085,27 @@ case "${1:-show}" in
     tmux send-keys -t "$w" -l "wb start planner $p"; tmux send-keys -t "$w" Enter
     while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep 30; done ;;
   plan) shift; plan "$@" ;;
-  delegate) shift; delegate "$@" ;;
   enqueue) shift; dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
          # The issue's tracker (#132): <n> is the tracker labelled issue's, as before; <name>#<n> or <owner/name>#<n>
-         # another's. Its session is <label>-<n>, its brief the tracker's, {n} its number and {repo} its owner/name.
+         # another's. Its session is <label>-<n>, its brief the tracker's, {n} its number and {repo} its owner/name. Its
+         # window runs the tracker's command (#143), with sh -c, {brief} the path of the brief written for it; a tracker
+         # with no command is refused: Bosun supplies none.
          [ $# = 1 ] || { echo "bosun enqueue [-n] <n>|<name>#<n>|<owner/name>#<n>" >&2; exit 2; }
          e_=$(python3 "$WEB/trackers.py" find "$1" 2>&1) || { echo "bosun enqueue: $e_" >&2; exit 2; }
-         IFS="$TAB" read -r e_label n e_repo e_bot t e_needs e_name <<EOF
+         IFS="$TAB" read -r e_label n e_repo e_bot t e_needs e_name e_cmd <<EOF
 $e_
 EOF
          name=$e_label-$n; [ "$e_needs" != - ] || e_needs=""
          if [ "$e_label" = issue ]; then f=$REPORTS/wb-$n-brief.md; else f=$REPORTS/$name-brief.md; fi
          [ -f "$t" ] || { echo "bosun enqueue: the brief $t of tracker $e_name is not there" >&2; exit 1; }
          [ $dry = 1 ] && { sed "s/{n}/$n/g; s|{repo}|$e_repo|g" "$t"; exit 0; }
+         [ "$e_cmd" != - ] || { echo "bosun enqueue: tracker $e_name has no command; set one with bosun tracker set $e_name command=..." >&2; exit 1; }
          h=$(holder "$name") || exit 1
          [ -z "$h" ] || { echo "bosun enqueue: $name is already $h" >&2; exit 1; }
-         sed "s/{n}/$n/g; s|{repo}|$e_repo|g" "$t" > "$f" && id=$("$0" session "$name" "$f" ${e_needs:+--needs "$e_needs"}) || exit 1
+         # {brief}, {n} and {repo} in the command: a path of plain words, a number and owner/name, safe in a line of sh
+         c_=$(printf '%s\n' "$e_cmd" | sed "s|{brief}|$f|g; s/{n}/$n/g; s|{repo}|$e_repo|g")
+         sed "s/{n}/$n/g; s|{repo}|$e_repo|g" "$t" > "$f" &&
+           id=$("$0" session "$name" ${e_needs:+--needs "$e_needs"} -- sh -c "$c_") || exit 1
          [ "$e_label" = issue ] || : > "$W/$name.enqueued"   # the watcher acts on its issue (tracked)
          echo "$id"
          gh issue view "$n" -R "$e_repo" --json assignees -q '.assignees[].login' | grep -qx "$e_bot" ||

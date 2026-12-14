@@ -38,14 +38,22 @@ class Text(unittest.TestCase):
 
     def test_the_settings_of_the_chosen_one_are_the_keys_of_trackers_py(self):
         f = function(self.js, 'trackerSettings')
-        for key in ('issues', 'reviews', 'mate'):
+        for key in ('issues', 'reviews'):
             self.assertIn(f"trackerToggle(t, '{key}'", f)
+        self.assertNotIn('mate', f)   # the First Mate left Bosun (#143)
         self.assertIn('data-tracker-set="${k}"', function(self.js, 'trackerToggle'))
-        for key in ('bot', 'builds_in', 'needs', 'label'):
+        for key in ('bot', 'builds_in', 'needs', 'label', 'command'):
             self.assertIn(f"text('{key}'", f)
         self.assertIn('data-tracker-set="${k}"', f)
         for text in ('Disconnect', 'Remove', 'data-tracker-remove-go', 'scopes', 'active'):
             self.assertIn(text, f)
+
+    def test_the_command_its_sessions_run_says_what_is_replaced_and_that_none_queues_nothing(self):
+        f = function(self.js, 'trackerSettings')
+        for text in ("row('command'", '{brief}', '{n}', '{repo}', 'nothing is queued'):
+            self.assertIn(text, f)
+        self.assertIn('no command', function(self.js, 'trackerCard'))
+        self.assertNotIn('First Mate', function(self.js, 'trackerCard'))
 
     def test_the_brief_is_shown_and_saved(self):
         b = function(self.js, 'briefEditor')

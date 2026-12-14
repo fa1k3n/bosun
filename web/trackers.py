@@ -2,7 +2,7 @@
 """The trackers (#132): where work is queued from. A tracker is read for issues assigned to its bot and reviews requested
 from it; its work is built in one repository or more. With GitHub the two coincide; a Jira or a GitLab board may feed
 several repositories, read as wb's adapters read a tracker. The one reader of their file: bosun runs it, the watcher
-asks it, and the First Mate (delegate.py) and the dashboard (server.py) import it. Python's standard library only; it
+asks it, and the dashboard (server.py) imports it. Python's standard library only; it
 asks nothing of the network.
 
 The file is ~/.config/bosun/trackers (BOSUN_CONFIG for the folder), key=value lines, keyed by the tracker's name
@@ -16,38 +16,41 @@ The file is ~/.config/bosun/trackers (BOSUN_CONFIG for the folder), key=value li
                                  repositories are listed there (its bot where not set)
   <name>.issues=on|off           queue the issues assigned to the bot (on)
   <name>.reviews=on|off          queue the reviews requested from the bot on the pull requests of builds_in (on)
-  <name>.mate=on|off             the First Mate watches the pull requests of builds_in (on)
-  <name>.brief=<file>            the brief a queued issue's session gets, {n} its number and {repo} its tracker's
-                                 owner/name (<config>/briefs/<name>.md; a file not from / is in the config folder)
+  <name>.brief=<file>            the brief written for a queued issue's session, {n} its number and {repo} its
+                                 tracker's owner/name (<config>/briefs/<name>.md; a file not from / is in the config
+                                 folder)
+  <name>.command=<line>          the command its sessions run, a line of sh: {brief} the path of the brief written for
+                                 the issue, {n} its number, {repo} its owner/name. No default: Bosun never starts a
+                                 model itself (#143), and a tracker without a command queues nothing
   <name>.needs=word,...          where its sessions may run, words of the backends' has (#126)
   <name>.label=<word>            its sessions are <label>-<n> (the name). The label issue keeps the rules of
                                  issue-<n>: its report wb-<n>-report.md, its branch issue-<n>-...
 With no file there is one tracker, as Bosun was before trackers: watchbill, its tracker BOSUN_REPO (fa1k3n/watchbill),
-labelled issue, its brief <config>/enqueue.md.
+labelled issue, its brief <config>/enqueue.md, and no command.
 
 The file is read strictly: a tracker with a line that is not a known key and a good value is left out whole, and said,
 rather than watched with a switch it did not mean; so is one with no tracker, or whose label or tracker is an earlier
-one's. A line that names no tracker is said, and kept as it is.
+one's. A line that names no tracker is said, and kept as it is. The key mate was the First Mate's, which left Bosun
+(#143): a file that still has it loads, the key ignored and kept as it is written.
 
 Run as a program:
   trackers.py list                       the trackers, one a line: name, kind, tracker, builds in, what is queued,
-                                         mate, brief; then what is left out, and why
+                                         brief, command; then what is left out, and why
   trackers.py add <owner/name> [<name>]  add one (github; the name the repository's, lowercased)
   trackers.py set <name> <key=value>...  change one
   trackers.py remove <name>              remove one; refused while a session of it is queued or running
                                          (BOSUN_ACTIVE: s<id>:<label> of each, as bosun gives them)
   trackers.py watch                      for the watcher, a line a tracker, tab-separated: name, label, kind, tracker,
-                                         bot, issues, reviews, mate, brief, needs (- for none), builds_in (spaces)
+                                         bot, issues, reviews, brief, command (- for none), needs (- for none),
+                                         builds_in (spaces)
   trackers.py why                        what is left out, and why, a line each
   trackers.py find <n>|<name>#<n>|<owner/name>#<n>
-                                         for bosun enqueue: label, n, tracker, bot, brief, needs (-), name
+                                         for bosun enqueue: label, n, tracker, bot, brief, needs (-), name, command (-)
   trackers.py job <session>              the tracker of a session <label>-<n>: label, n, tracker, bot, name; exit 1
                                          where none
   trackers.py main                       the tracker labelled issue: its tracker and bot; exit 1 where none
-  trackers.py mate                       the First Mate's repositories, one a line
-  trackers.py migrate <repo> <repos>     install.sh's, once: where there is no file, one tracker for <repo> (the
-                                         label issue, its brief enqueue.md) and one for each other of <repos>, which
-                                         the First Mate watches and nothing is queued from
+  trackers.py migrate <repo>             install.sh's, once: where there is no file, one tracker for <repo> (the
+                                         label issue, its brief enqueue.md, no command)
 """
 import os
 import re
@@ -63,11 +66,13 @@ WORD_RE = re.compile(r'^[A-Za-z0-9._ -]+$')
 FILE_RE = re.compile(r'^[A-Za-z0-9._/-]+$')
 LABEL_RE = re.compile(r'^[a-z0-9][a-z0-9-]*$')
 SESSION_RE = re.compile(r'^([a-z0-9][a-z0-9-]*)-(\d+)$')
-KEYS = ('kind', 'tracker', 'builds_in', 'bot', 'account', 'issues', 'reviews', 'mate', 'brief', 'needs', 'label')
+KEYS = ('kind', 'tracker', 'builds_in', 'bot', 'account', 'issues', 'reviews', 'brief', 'needs', 'label', 'command')
+# Keys of before that a file may still have: read, ignored and kept as written, never refused. mate was the First Mate's,
+# which left Bosun (#143); `bosun tracker set` no longer takes it.
+IGNORED = ('mate',)
 KINDS = ('github',)
-# Labels whose <label>-<n> is another's: plan-<n> a planner round, wb-<n> the report of issue-<n>, the windows home and
-# delegate.
-TAKEN = ('plan', 'wb', 'home', 'delegate')
+# Labels whose <label>-<n> is another's: plan-<n> a planner round, wb-<n> the report of issue-<n>, the window home.
+TAKEN = ('plan', 'wb', 'home')
 MAIN = 'issue'   # the label of the tracker that bosun enqueue <n> and the issues of bosun's ETA are of
 USAGE = 'bosun tracker [list|add <owner/name> [<name>]|set <name> <key=value>...|remove <name>]'
 
@@ -99,7 +104,7 @@ def refusal(key, v):
             'builds_in: owner/name, between commas'
     if key in ('bot', 'account'):
         return None if ACCOUNT_RE.match(v) else f'{key}: an account, of letters, digits and dashes'
-    if key in ('issues', 'reviews', 'mate'):
+    if key in ('issues', 'reviews'):
         return None if v in ('on', 'off') else f'{key}: on or off'
     if key == 'brief':
         return None if FILE_RE.match(v) and '..' not in v.split('/') else \
@@ -111,6 +116,9 @@ def refusal(key, v):
         if not LABEL_RE.match(v):
             return 'label: [a-z0-9-]+, starting with a letter or digit'
         return f'label: {v} is taken ({", ".join(TAKEN)})' if v in TAKEN else None
+    if key == 'command':
+        return None if v and v != '-' and v.isprintable() else \
+            'command: one line, the command its sessions run ({brief}, {n} and {repo} replaced)'
     return f'no key {key} ({", ".join(KEYS)})'
 
 
@@ -130,7 +138,7 @@ def parse(text):
             continue
         v = v.strip()
         out.setdefault(name, {})[key] = v
-        why = refusal(key, v)
+        why = None if key in IGNORED else refusal(key, v)
         if why and name not in bad:
             bad[name] = f'line {i}: {why}' + (f', not {v}' if key in KEYS else '')
     return list(out.items()), bad, stray
@@ -163,9 +171,9 @@ def one(name, raw):
             'builds_in': [r.strip() for r in (raw.get('builds_in') or tracker).split(',') if r.strip()],
             'bot': raw.get('bot') or default_bot(), 'account': raw.get('account') or raw.get('bot') or default_bot(),
             'issues': raw.get('issues', 'on') == 'on', 'reviews': raw.get('reviews', 'on') == 'on',
-            'mate': raw.get('mate', 'on') == 'on', 'brief': brief_of(name, raw.get('brief')),
+            'brief': brief_of(name, raw.get('brief')),
             'needs': ','.join(w.strip() for w in (raw.get('needs') or '').split(',') if w.strip()),
-            'label': raw.get('label') or name}
+            'label': raw.get('label') or name, 'command': raw.get('command') or ''}
 
 
 def clash(ts, t):
@@ -219,7 +227,7 @@ def write(p, entries, stray=()):
     os.replace(tmp, p)
 
 
-# ---- what bosun, the watcher, the First Mate and the page ask ----
+# ---- what bosun, the watcher and the page ask ----
 
 def by_label(ts, label):
     return next((t for t in ts if t['label'] == label), None)
@@ -255,20 +263,6 @@ def find(ts, word):
     return None, 'an issue is <n>, <name>#<n> or <owner/name>#<n>'
 
 
-def mate(ts):
-    """The First Mate's repositories, with the bot each is watched by: the builds_in of the trackers with mate on, in
-    order, each once."""
-    out, seen = [], set()
-    for t in ts:
-        if not t['mate']:
-            continue
-        for r in t['builds_in']:
-            if r.lower() not in seen:
-                seen.add(r.lower())
-                out.append((r, t['bot']))
-    return out
-
-
 def queues(t):
     return ','.join(w for w in ('issues', 'reviews') if t[w]) or 'nothing'
 
@@ -288,39 +282,18 @@ def busy(name, raw):
     return [f'{j} {lb}' for j, lb in active() if (SESSION_RE.match(lb) or [None, None])[1] == label]
 
 
-def migrate(repo, repos):
-    """install.sh's, once: the file from the settings Bosun had before trackers (BOSUN_REPO, BOSUN_DELEGATE_REPOS).
-    The line to say, or None where the file is there."""
+def migrate(repo):
+    """install.sh's, once: the file from the setting Bosun had before trackers, BOSUN_REPO. The line to say, or None where
+    the file is there. BOSUN_DELEGATE_REPOS was the First Mate's, which left Bosun (#143): it makes no tracker."""
     p = path()
     if os.path.exists(p):
         return None
-    names = set()
-
-    def unique(r):
-        n, k = name_of(r), 2
-        while n in names or n in TAKEN:
-            n, k = f'{name_of(r)}-{k}', k + 1
-        names.add(n)
-        return n
-
-    main = unique(repo)
-    on = any(r.lower() == repo.lower() for r in repos)
-    entries = [(main, {'kind': 'github', 'tracker': repo, 'issues': 'on', 'reviews': 'on', 'mate': 'on' if on else 'off',
-                       'brief': os.path.join(res.config_dir(), 'enqueue.md'), 'label': MAIN})]
-    others = []
-    for r in repos:
-        if r.lower() == repo.lower() or any(raw['tracker'].lower() == r.lower() for _, raw in entries):
-            continue
-        n = unique(r)
-        others.append(n)
-        entries.append((n, {'kind': 'github', 'tracker': r, 'issues': 'off', 'reviews': 'off', 'mate': 'on'}))
-    write(p, entries)
-    line = f'wrote {p}: {main} (queues issues and reviews)'
-    if others:
-        names_ = others[0] if len(others) == 1 else ', '.join(others[:-1]) + ' and ' + others[-1]
-        them = 'it' if len(others) == 1 else 'them'
-        line += f', {names_} (the First Mate watches {them}; nothing is queued from {them})'
-    return line
+    main = name_of(repo)
+    while main in TAKEN:
+        main += '-2'
+    write(p, [(main, {'kind': 'github', 'tracker': repo, 'issues': 'on', 'reviews': 'on',
+                      'brief': os.path.join(res.config_dir(), 'enqueue.md'), 'label': MAIN})])
+    return f'wrote {p}: {main} (queues issues and reviews once it has a command: bosun tracker set {main} command=...)'
 
 
 # ---- the program ----
@@ -334,21 +307,17 @@ def main(argv):
     word = argv[0] if argv else 'list'
     args = argv[1:]
     err = sys.stderr
-    if word in ('watch', 'why', 'mate', 'main', 'find', 'job'):
+    if word in ('watch', 'why', 'main', 'find', 'job'):
         ts, problems = read()
         if word == 'watch' and not args:
             for t in ts:
                 print('\t'.join([t['name'], t['label'], t['kind'], t['tracker'], t['bot'],
-                                 *('on' if t[k] else 'off' for k in ('issues', 'reviews', 'mate')),
-                                 t['brief'], t['needs'] or '-', ' '.join(t['builds_in'])]))
+                                 *('on' if t[k] else 'off' for k in ('issues', 'reviews')),
+                                 t['brief'], t['command'] or '-', t['needs'] or '-', ' '.join(t['builds_in'])]))
             return 0
         if word == 'why' and not args:
             for x in problems:
                 print(x)
-            return 0
-        if word == 'mate' and not args:
-            for r, _ in mate(ts):
-                print(r)
             return 0
         if word == 'main' and not args:
             t = main_of(ts)
@@ -360,7 +329,8 @@ def main(argv):
             if t is None:
                 print(n, file=err)
                 return 2
-            print('\t'.join([t['label'], str(n), t['tracker'], t['bot'], t['brief'], t['needs'] or '-', t['name']]))
+            print('\t'.join([t['label'], str(n), t['tracker'], t['bot'], t['brief'], t['needs'] or '-', t['name'],
+                             t['command'] or '-']))
             return 0
         if word == 'job' and len(args) == 1:
             t, n = of_session(ts, args[0])
@@ -370,11 +340,11 @@ def main(argv):
             return 0
         print(USAGE, file=err)
         return 2
-    if word == 'migrate' and len(args) == 2:
-        if not REPO_RE.match(args[0]) or not all(REPO_RE.match(r) for r in args[1].split()):
-            print(f'trackers.py migrate: owner/name, not {args[0]} {args[1]}', file=err)
+    if word == 'migrate' and len(args) == 1:
+        if not REPO_RE.match(args[0]):
+            print(f'trackers.py migrate: owner/name, not {args[0]}', file=err)
             return 2
-        line = migrate(args[0], args[1].split())
+        line = migrate(args[0])
         if line:
             print(line)
         return 0
@@ -382,9 +352,9 @@ def main(argv):
     # the words of bosun tracker
     if word == 'list' and not args:
         ts, problems = read()
-        rows = [('NAME', 'KIND', 'TRACKER', 'BUILDS IN', 'QUEUES', 'MATE', 'BRIEF')]
-        rows += [(t['name'], t['kind'], t['tracker'], ','.join(t['builds_in']), queues(t), 'on' if t['mate'] else 'off',
-                  t['brief']) for t in ts]
+        rows = [('NAME', 'KIND', 'TRACKER', 'BUILDS IN', 'QUEUES', 'BRIEF', 'COMMAND')]
+        rows += [(t['name'], t['kind'], t['tracker'], ','.join(t['builds_in']), queues(t), t['brief'],
+                  t['command'] or f"(none: bosun tracker set {t['name']} command=...)") for t in ts]
         for line in table(rows):
             print(line.rstrip())
         if problems:
@@ -424,6 +394,7 @@ def main(argv):
         t = one(name, entries[-1][1])
         if not os.path.isfile(t['brief']):
             print(f"its brief {t['brief']} is not there: nothing is queued from it until it is")
+        print(f'it has no command: nothing is queued from it until it has one (bosun tracker set {name} command=...)')
         return 0
     if not args:
         print(USAGE, file=err)

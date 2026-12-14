@@ -7,8 +7,8 @@
 # The command was called wbq before (#128). An install of wbq is moved once: its config (~/.config/wbq, its WBQ_ names
 # made BOSUN_), its state (/var/tmp/wbq: the queues' sockets, the watcher's files, the logs), its units (stopped and
 # removed, and the bosun ones enabled or started where the old ones were) and its command, completion and page
-# (removed). While a job runs or waits in an old queue, or the First Mate is on, nothing is changed: their commands and
-# files are under the old names. The new root is BOSUN_ROOT, as bosun's; the old, BOSUN_OLD_ROOT (/var/tmp/wbq), for the tests.
+# (removed). While a job runs or waits in an old queue, nothing is changed: its commands and files are under the old
+# names. The new root is BOSUN_ROOT, as bosun's; the old, BOSUN_OLD_ROOT (/var/tmp/wbq), for the tests.
 set -eu
 cd "$(dirname "$0")"
 v=$(git describe --tags --always --dirty 2>/dev/null || echo unknown)
@@ -31,11 +31,6 @@ if [ -d "$OLD_ROOT" ] && [ ! -e "$NEW_ROOT" ]; then
   if [ -n "$busy" ]; then
     echo "install.sh: jobs run or wait in the old queues of wbq:$busy; nothing was changed." >&2
     echo "install.sh: run it again when those queues are empty (wbq shows them)." >&2
-    exit 1
-  fi
-  if [ -f "$OLD_ROOT/delegate.json" ] && grep -q '"on": *true' "$OLD_ROOT/delegate.json"; then
-    echo "install.sh: the First Mate is on (wbq delegate); nothing was changed." >&2
-    echo "install.sh: run it again after wbq delegate stop." >&2
     exit 1
   fi
 fi
@@ -86,24 +81,22 @@ install -D -m 0644 enqueue.md "$NEW_CONFIG/enqueue.md"
 
 # ---- the trackers (#132), once ----
 # Before trackers, the watcher's repository was BOSUN_REPO and the First Mate's were BOSUN_DELEGATE_REPOS, set in an env
-# file of the config folder or not at all. Where there is no file of trackers, their values (else their defaults) become
-# one: a tracker for BOSUN_REPO, labelled issue, that queues as before, and one for each other repository of the First
-# Mate's, which it watches and which queues nothing until the owner turns it on (bosun tracker set). The two lines then
-# leave the env files, each file kept first as it was in a dated copy.
+# file of the config folder or not at all. Where there is no file of trackers, BOSUN_REPO's value (else its default)
+# becomes one: a tracker labelled issue, that queues as before once the owner gives it a command (bosun tracker set
+# <name> command=...; Bosun supplies none, #143). The First Mate left Bosun (#143), so BOSUN_DELEGATE_REPOS makes no
+# tracker. The two lines then leave the env files, each file kept first as it was in a dated copy.
 SETTING='^[[:space:]]*(export[[:space:]]+)?BOSUN_(REPO|DELEGATE_REPOS)='
 setting_of() { # $1 the name, $2 an env file: its last value there, without quotes
   sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}$1=//p" "$2" | tail -n 1 |
     sed "s/^[\"']//; s/[\"'][[:space:]]*\$//"
 }
 if [ ! -e "$NEW_CONFIG/trackers" ]; then
-  repo=""; repos=""
+  repo=""
   for f in "$NEW_CONFIG"/*.env; do
     [ -f "$f" ] || continue
     v=$(setting_of BOSUN_REPO "$f"); [ -z "$v" ] || repo=$v
-    v=$(setting_of BOSUN_DELEGATE_REPOS "$f"); [ -z "$v" ] || repos=$v
   done
-  BOSUN_CONFIG=$NEW_CONFIG python3 web/trackers.py migrate "${repo:-fa1k3n/watchbill}" \
-    "${repos:-fa1k3n/watchbill fa1k3n/bosun fa1k3n/watchbill-vscode}"
+  BOSUN_CONFIG=$NEW_CONFIG python3 web/trackers.py migrate "${repo:-fa1k3n/watchbill}"
   stamp=$(date +%Y%m%d%H%M%S)
   for f in "$NEW_CONFIG"/*.env; do
     if [ ! -f "$f" ] || ! grep -Eq "$SETTING" "$f"; then continue; fi
@@ -114,7 +107,7 @@ if [ ! -e "$NEW_CONFIG/trackers" ]; then
 fi
 install -D -m 0644 bosun-watch.service "$UNITS/bosun-watch.service"
 install -D -m 0644 bosun-watch.timer "$UNITS/bosun-watch.timer"
-for f in server.py eta.py resources.py kpi.py buildlog.py outside.py notify.py waits.py question.py delegate.py backends.py runs.py trackers.py github.py index.html app.js app.css icon-180.png icon-512.png manifest.webmanifest; do install -D -m 0644 "web/$f" "$HOME/.local/share/bosun/web/$f"; done
+for f in server.py eta.py resources.py kpi.py buildlog.py outside.py notify.py waits.py question.py backends.py runs.py trackers.py github.py index.html app.js app.css icon-180.png icon-512.png manifest.webmanifest; do install -D -m 0644 "web/$f" "$HOME/.local/share/bosun/web/$f"; done
 install -D -m 0644 bosun-web.service "$UNITS/bosun-web.service"
 systemctl --user daemon-reload
 if systemctl --user -q is-active bosun-web.service; then

@@ -36,7 +36,11 @@ Its queues: three queues of
 [task-spooler](https://viric.name/soft/ts/), and a watcher of GitHub.
 
 - **builds**: the heavy builds, cargo, containers, packaging.
-- **sessions**: Claude sessions, each in a window of the tmux session `watchbill`.
+- **sessions**: a person's commands, each in a window of the tmux session `watchbill`.
+
+**Bosun never starts a model itself** (#143). It runs commands: `wb start`, whose runner the organisation's policy
+decides, builds, and a person's own commands. A session runs the command it was given; a tracker's sessions run the
+tracker's command. No line of Bosun's code starts `claude` or another model.
 - **plans**: planner rounds of `wb` (`wb start planner`), each in a window `plan-<issue>`, so a
   planner never takes a slot from a piece being built.
 
@@ -58,7 +62,7 @@ bosun                        what runs and waits, one line a job; bosun help for
 bosun -f                     the same, kept up to date
 bosun enqueue 681            a session that takes issue 681 from where it stands to ready
 bosun enqueue bosun#12       the same for issue 12 of the tracker bosun (or fa1k3n/bosun#12): a session bosun-12
-bosun tracker                the trackers: where work is queued from, what is queued, its brief (add, set, remove)
+bosun tracker                the trackers: where work is queued from, what is queued, its brief and command (add, set, remove)
 bosun attach issue-681       go into its window (Ctrl-b d to leave)
 bosun out b12                the last lines of build 12's log
 bosun out -f b12             follow a build's log
@@ -67,10 +71,10 @@ bosun move issue-415         a waiting job to the front (or: before issue-520, a
 bosun stop s55               stop session 55 (b12 a build), running or queued
 bosun plan -n 712            what bosun plan 712 would do: the job, the plan, the planner round
 bosun plan 712               queue a planner round for issue 712 (window plan-712)
-bosun delegate start 757 758 Agent delegation: the window delegate, awaiting #757 and #758 (stop, check, or the state)
 bosun backend                the backends: where each is reached, its state, its slots in use, what it has
 bosun backend add laptop me@laptop   a backend over ssh, checked at once
-bosun session x /var/tmp/x-brief.md --on laptop   a session pinned to a backend (--needs podman: one that has podman)
+bosun session x --on laptop -- my-agent /var/tmp/x-brief.md
+                             a session whose window runs my-agent, pinned to a backend (--needs podman: one that has podman)
 bosun run -- wb start coder ring-clear   run it in this terminal once a session slot is free
 bosun queue --mine           your run jobs, with their place in the queue (--format json for a script)
 ```
@@ -151,9 +155,9 @@ more. `python3 web/resources.py slots` says what fits here.
 
 **Claude.** Claude Code gives a status line command the plan's own usage: `rate_limits.five_hour` and
 `rate_limits.seven_day`, each its `used_percentage` and `resets_at` (seen in Claude Code 2.1.340). `bosun statusline` is
-such a command: it keeps only those fields, in `/var/tmp/bosun/claude-limits.json`, and prints them. The sessions Bosun
-starts use it (`claude --settings /var/tmp/bosun/claude-settings.json`); any other session can, with `"statusLine":
-{"type": "command", "command": "bosun statusline"}` in its settings. Until one has, the dashboard counts the tokens of
+such a command: it keeps only those fields, in `/var/tmp/bosun/claude-limits.json`, and prints them. A person puts it in
+their own Claude Code settings, `"statusLine": {"type": "command", "command": "bosun statusline"}`; Bosun writes no
+settings of Claude's. Until a session has, the dashboard counts the tokens of
 the last 5 hours and 7 days from the transcripts against a budget (`claude_budget_5h`, `claude_budget_7d`).
 
 **Warnings.** A resource over its threshold is marked on the dashboard with a "!" in a yellow badge, red at or past
@@ -176,10 +180,8 @@ resident memory of its tree), its terminal (its tmux `session:window`, "an ssh t
 state, running or **suspended** (state `T`, as after Ctrl-Z), with since when where the dashboard saw it stop. There is
 no Stop for them: they are not Bosun's to stop. `bosun` lists them too, under "outside the queues".
 
-The First Mate's own session (#123) is not outside the queues: the `claude` in the window `delegate` that `bosun delegate
-start` opened, or one with `BOSUN_SESSION=delegate` in its environment. Its state is the Mate's symbol and its pane, and it
-takes no slot. What it runs is not its: a `wb start` or a `claude` under it is a session outside, as any other, and a
-session it queued is the queue's.
+A `claude` in a window named `delegate`, or with `BOSUN_SESSION=delegate`, is outside the queues as any other: the First
+Mate left Bosun (#143), and Bosun no longer marks its session.
 
 An outside `wb start <role> …` has the bar "of its median" and an ETA, as a session has (#109), from the median length
 of that role's earlier runs as Bosun has seen them. The watcher's pass logs a line when it first sees one, `outside: wb
@@ -245,9 +247,9 @@ backend's `wb` differs.
 **The queues' slots.** The watcher sets the slots of the sessions and builds queues (`tsp -S`) to the sum, over the
 backends that may take work now, of their slots of that kind, one at least. A running job is never stopped.
 
-**Placement.** `bosun session <label> <brief> [--on <backend>] [--needs <word>,…]`, and `bosun build` and `buildwait` with
-the same two options before the label, keep them in the job's command, where `bosun -v` and the page read them back. An
-unknown backend is refused at once, exit 2. `bosun enqueue` passes none. When task-spooler gives the job a slot,
+**Placement.** `bosun session <label> [--on <backend>] [--needs <word>,…] -- <command…>`, and `bosun build` and `buildwait`
+with the same two options before the label, keep them in the job's command, where `bosun -v` and the page read them back. An
+unknown backend is refused at once, exit 2. `bosun enqueue` passes the tracker's needs. When task-spooler gives the job a slot,
 `run-session` or `run-build` chooses its backend: the one it is pinned to, else the first in the file's order with a free
 slot of its kind and every word needed; a slot in use is a running job placed there, or, for a job from before
 backends, this machine's. Where none can take it now (its backend full, drained or away), the job waits, says so once in
@@ -256,12 +258,12 @@ record, `/var/tmp/bosun/backends/placed/<s|b><id>.<epoch>`, holding the backend'
 queue started anew gives its ids again: the newest record of an id is its job's). With no file nothing is recorded,
 and `--needs` asks nothing of the one backend. A running session is never moved.
 
-**A session on a backend over ssh** runs in a window of the tmux session `watchbill` there: its brief is copied to the
+**A session on a backend over ssh** runs in a window of the tmux session `watchbill` there: the brief `bosun enqueue`
+wrote for it, where there is one (`<reports>/<label>-brief.md`, `wb-<n>-brief.md` for `issue-<n>`), is copied to the
 same path there (`ssh <host> 'cat > <path>'`; a brief is no secret), the window is opened over ssh as one is opened here
-(the tmux session made where it is not), in `<checkouts>/watchbill`, with `claude --model opus` and "Read <brief> and
-run it.", and the job waits until the window is gone, asking over ssh every 30 seconds. An ssh that fails while it waits
-is not the window gone: the laptop may sleep; it is said once in the log, and the job goes on waiting. Claude there has
-no status line of Bosun's: Claude's usage is read here. The watcher reads its report there, `stat` and the first lines
+(the tmux session made where it is not), in `<checkouts>/watchbill`, its command typed into its shell, and the job waits
+until the window is gone, asking over ssh every 30 seconds. An ssh that fails while it waits is not the window gone: the
+laptop may sleep; it is said once in the log, and the job goes on waiting. The watcher reads its report there, `stat` and the first lines
 of `<reports>/<label>-report.md` over ssh, reads its pane there for a stall or a question, and closes its window there.
 `bosun stop` sends `/exit` to it there; `bosun attach <label>` runs `ssh -t <host> tmux attach -t watchbill:<label>`; `bosun
 out s<id>` reads its pane there.
@@ -314,40 +316,51 @@ watchbill.kind=github                  the only kind now
 watchbill.tracker=fa1k3n/watchbill     the repository whose issues are read
 watchbill.label=issue                  its sessions are issue-<n> (the tracker's name where not set)
 watchbill.brief=/home/me/.config/bosun/enqueue.md
-                                       the brief a queued issue's session gets ({n} its number, {repo} its owner/name;
-                                       <config>/briefs/<name>.md where not set; a file not from / is in the config folder)
+                                       the brief written for a queued issue's session ({n} its number, {repo} its
+                                       owner/name; <config>/briefs/<name>.md where not set; a file not from / is in the
+                                       config folder)
+watchbill.command=my-agent --brief {brief}
+                                       the command its sessions run, a line of sh: {brief} the path of the brief written
+                                       for the issue, {n} its number, {repo} its owner/name (no default)
 bosun.tracker=fa1k3n/bosun
 bosun.builds_in=fa1k3n/bosun           the repositories its work is built in, between commas (the tracker's own)
 bosun.bot=fa1k3n-bot                   the account issues are assigned to and reviews requested from (BOSUN_BOT)
 bosun.account=fa1k3n-bot               the GitHub account connected for it on the page (its bot where not set)
 bosun.issues=on                        queue the issues assigned to the bot (on)
 bosun.reviews=on                       queue the reviews requested from the bot on the pull requests of builds_in (on)
-bosun.mate=on                          the First Mate watches the pull requests of builds_in (on)
 bosun.needs=podman                     where its sessions may run, words of the backends' has (#126)
 ```
 
 A tracker's sessions are named `<label>-<n>`. The label `issue` keeps the rules `issue-<n>` had: its report is
 `wb-<n>-report.md`, its branch `issue-<n>-…`, and its pull request finishes its session; another label's report is
-`<label>-<n>-report.md`, and its session ends on its report. A label is a tracker's alone, and `plan`, `wb`, `home` and
-`delegate` are taken. `bosun enqueue <n>` is the tracker labelled `issue`'s, so nothing typed before changes; the issues
+`<label>-<n>-report.md`, and its session ends on its report. A label is a tracker's alone, and `plan`, `wb` and `home`
+are taken. `bosun enqueue <n>` is the tracker labelled `issue`'s, so nothing typed before changes; the issues
 `bosun`'s ETA reads, the pull requests the watcher keeps, and the issues of planner rounds are that tracker's too.
 
 With no file there is one tracker, as Bosun was before: `watchbill`, its tracker `fa1k3n/watchbill`, labelled `issue`,
 its brief `~/.config/bosun/enqueue.md`. `install.sh` writes the file once, from the settings Bosun had before (see
 Install). The file is read strictly: a tracker with a line that is no known key or no good value is left out whole,
 rather than watched with a switch it did not mean, and so is one with no tracker, or whose label or tracker is an
-earlier one's; `bosun tracker` lists what is left out and why, and the watcher says it once in its log.
-`web/trackers.py` is the one reader of the file; `bosun`, the watcher, the First Mate and the page ask it.
+earlier one's; `bosun tracker` lists what is left out and why, and the watcher says it once in its log. A line `mate=`
+of before, the First Mate's, is ignored and kept as it is (#143). `web/trackers.py` is the one reader of the file;
+`bosun`, the watcher and the page ask it.
+
+**The command** (#143). A tracker's sessions run its command, the person's or the team's: Bosun supplies none, and has no
+default. `bosun enqueue` writes the tracker's brief for the issue, then queues `bosun session <label>-<n> -- sh -c
+'<command>'`, with `{brief}` the path of that brief, `{n}` the issue's number and `{repo}` the tracker's `owner/name`.
+A tracker with no command is refused by `bosun enqueue` (exit 1, saying `bosun tracker set <name> command=...`), and the
+watcher queues nothing from it, saying so once in its log.
 
 ```
-bosun tracker                          one a line: name, kind, tracker, builds in, what is queued, mate, brief
+bosun tracker                          one a line: name, kind, tracker, builds in, what is queued, brief, command
 bosun tracker add <owner/name> [<name>]
                                        a GitHub tracker, its name the repository's, lowercased; refused where the name,
                                        the label or the repository is another tracker's (exit 1). The first write of
                                        the file keeps the tracker there by default first. It says where its brief is to
-                                       be written: until it is, nothing is queued from it
-bosun tracker set <name> key=value…    kind, tracker, builds_in, bot, account, issues, reviews, mate, brief, needs,
-                                       label; an unknown key, value or tracker is refused (exit 2); a label is not
+                                       be written, and that it has no command: until both are there, nothing is queued
+                                       from it
+bosun tracker set <name> key=value…    kind, tracker, builds_in, bot, account, issues, reviews, brief, needs, label,
+                                       command; an unknown key, value or tracker is refused (exit 2); a label is not
                                        changed while a session of it is queued or running (exit 1)
 bosun tracker remove <name>            refused while a session of it is queued or running (exit 1)
 ```
@@ -359,11 +372,11 @@ the state's `repo` is the tracker labelled `issue`'s.
 
 **Settings → Trackers** (`#settings/trackers`), beside Backends and in the same form: a card for each tracker, in
 the file's order, with its name, its kind (GitHub's mark), its repository and where its work is built, the account
-connected for it (or "not connected"), what it queues and whether the First Mate watches it; what is left out of the
+connected for it (or "not connected"), what it queues, and "no command" where it has none; what is left out of the
 file is listed under them, with why. A click on a card chooses it, and its settings show beside the cards: its kind and
-repository (set with `bosun tracker set`), the issues and the reviews it queues and the First Mate as switches, its bot,
-its account with its scopes (as `gh auth status` gives them) and Disconnect, the repositories its work is built in, its
-needs and its label; Remove is asked first. Each change runs `bosun tracker` on the server (`POST
+repository (set with `bosun tracker set`), the issues and the reviews it queues as switches, its bot, its account with
+its scopes (as `gh auth status` gives them) and Disconnect, the repositories its work is built in, its needs, its label
+and its command, beside its brief; Remove is asked first. Each change runs `bosun tracker` on the server (`POST
 /api/tracker/<add|set|remove>`, with the token), checked there first; the page sets only these keys, and never a
 tracker's brief file or its repository. `GET /api/trackers` gives the trackers and what is left out.
 
@@ -409,9 +422,9 @@ queued or running, by the watcher or by hand: on 2026-12-13, #798 was queued twi
 ## The watcher
 
 `bosun watch`, run by `bosun-watch.timer` every 2 minutes, reads GitHub and the queue. Of each tracker (see Trackers),
-with its own bot, brief, label and needs; each line of the log about a job queued names its repository
-(`fa1k3n/bosun#12: assigned to fa1k3n-bot; queued bosun-12`). A tracker whose brief is not there queues nothing, and
-the log says so once:
+with its own bot, brief, command, label and needs; each line of the log about a job queued names its repository
+(`fa1k3n/bosun#12: assigned to fa1k3n-bot; queued bosun-12`). A tracker whose brief is not there, or that has no
+command, queues nothing, and the log says so once:
 
 - **An issue assigned to the bot**, of a tracker with `issues=on`, is queued with `bosun enqueue <name>#<n>` as
   `<label>-<n>`, once for each assignment; the assignment stays. An issue blocked by an open issue waits, and is queued
@@ -488,102 +501,6 @@ assigns the bot and says `[enqueued]` too, so every issue in the queue carries t
 unassigns that bot and says `[dequeued]` there.
 
 Each act is a line in `/var/tmp/bosun/watch/watch.log`.
-
-### Agent delegation
-
-While the owner is away, a Claude session, the Mate, acts for them within their limits in the tmux window `delegate`
-(the skill `delegate`; #116): as the first mate takes the ship while the captain is ashore, and hands it back on
-return. "Agent delegation" is the feature's name. The watcher does the Mate's waiting (#113), so the session spends no
-tokens on loops of its own:
-
-```
-bosun delegate start 757 758   on: opens the window delegate and types "Read /var/tmp/delegate-brief.md and run it."
-bosun delegate start --every 2 757
-                               the same, checking every 2 minutes for this start, over the setting
-bosun delegate start --autonomy watch 757
-                               the same, with the Mate's autonomy set to watch (kept after this start too)
-bosun delegate autonomy act    the Mate's autonomy, watch, recommend or act, on or off
-bosun delegate check           check now, rather than at the next pass
-bosun delegate stop            off: /exit sent to the window, and the window closed
-bosun delegate                 the state, "Mate: on" or "Mate: off": since when, the last check, the interval, the
-                               autonomy (a line "autonomy: <level> (…)"), the issues awaited, the open questions, the
-                               last changes sent
-```
-
-- **Start** opens the window as `run-session` opens one, outside the queues' slots, with `claude --model opus`, and
-  types the brief. The brief is written first, by the skill, and names the issues; start is refused without it, where a
-  window `delegate` is open already, and for issues other than numbers. The numbers are those of the first repository it
-  reads.
-- **While it is on**, the watcher's pass checks every n minutes: the setting `delegate_every_min` (2 to 30, 4 by
-  default; on the Settings page, "Check every", under Agent delegation; #115), or `--every` of the start, which holds
-  over it for as long as that delegation is on. The watcher reads the setting at each pass, so a change takes effect
-  at its next. The check runs at the watcher's passes, every 2 minutes (bosun-watch.timer): a pass checks where the last
-  check is about one interval old (30 seconds early is on time); an interval under 2 minutes is refused, as it could
-  not be kept. One check asks GitHub 2 calls a repository (6 for the 3), 1 for each issue awaited, 1 search a bot, and 1 for each
-  item the bot commented on (more where one has over 100 comments); GitHub allows 5,000 an hour. A check reads, of the repositories the work of each tracker with `mate=on` is built in, in the
-  trackers' order, each once (see Trackers): the open pull requests (draft, mergeable, the checks, an approval of its
-  tracker's bot), the awaited
-  issues (open or closed), the issues opened since the start, and, for each comment of the bot whose first line starts
-  `[decide]`, the comments after it by `fa1k3n` alone (`BOSUN_OWNER`); an answer by any other account is not read.
-- **On a change** from the check before, it types one line a change into the Mate's window, `[bosun] <what changed>`, and
-  writes the same to the log as `delegate: sent [bosun] …`. The first check says only what needs acting on: a pull
-  request that does not merge, red checks, an awaited issue closed, a new issue, an answer. The lines read:
-
-  ```
-  [bosun] watchbill#769 CONFLICTING          [bosun] watchbill#769 merges again
-  [bosun] watchbill#769 checks red           [bosun] watchbill#769 checks green
-  [bosun] watchbill#769 ready for review     [bosun] watchbill#769 back to draft
-  [bosun] watchbill#769 approved by fa1k3n-bot
-  [bosun] new pull request bosun#114         [bosun] watchbill#769 no longer open
-  [bosun] watchbill#757 closed               [bosun] new issue bosun#113
-  [bosun] answer by fa1k3n on watchbill#771: https://github.com/fa1k3n/watchbill/issues/771#issuecomment-…
-  ```
-
-  Where the window is not there, a check sends nothing and keeps what it saw before, so the change is sent once the
-  window is back; the page says so in red.
-- **The autonomy** (#120) is what the Mate may do without asking, one level:
-
-  | Level | What the Mate does without asking |
-  |---|---|
-  | **Watch** | Reports and asks; decides nothing. Every change and every question goes to the owner as a [decide] comment with its push. |
-  | **Recommend** (the default) | Takes the recommended option where it follows from something written, and writes it on the issue; has conflicting pull requests rebased; sends red checks back to their sessions; files deferred points and new defects; queues a defect that blocks the running milestone; builds the RPMs once the awaited issues are merged. |
-  | **Act** | All of Recommend, and takes up open issues of the next milestone that have no open question. |
-
-  At every level, never: merging, signing, accepting a plan, deleting, changing a JSON format, installing.
-
-  It is kept in the state as `autonomy`; where it is not there, it is recommend. A start and a stop keep it.
-  `bosun delegate start --autonomy <level>` sets it with the start, and `bosun delegate autonomy <level>`, or the dropdown
-  "First Mate's autonomy" of the Settings page (beside "Check every", saved at once, with the token; its
-  explanation and the line of what it never does under it), at any time, on or off; a word that is not a level is refused, the
-  levels named. Each change is a line of the log, `delegate: autonomy <level>, by the owner, from …`, and while it is
-  on and the window is there, it is typed into the window as `[bosun] autonomy: <level>`. A set to the level in effect
-  changes nothing and sends nothing. The texts are kept in `web/delegate.py` alone; the page is given them.
-- **The state** is one file, `/var/tmp/bosun/delegate.json`: on or off, since when, the issues awaited, the last check
-  and its result, what it saw, the last changes sent, and the autonomy. Nothing else is kept. `web/delegate.py` has the
-  rule.
-
-**The page** shows it at the top right, beside the live dot, as a small agent symbol: green when on, grey and ghosted
-(an outline) when off, amber where a check is late (more than two intervals since the last), red where the window
-`delegate` is gone while it is on. The open questions are a red badge on it. Its words, as
-`Mate: on · checked 2m ago · 1 question open`, `Mate: off`, `Mate: a check is late` or `Mate: its window is gone`,
-are its tooltip and its aria-label, so a reader who does not see colour reads the same. A click on it opens its pane,
-titled Agent delegation, with the line "The Mate acts for you within your limits while you are away." and the
-autonomy as a small label, `autonomy: recommend`, its explanation as its tooltip: since when,
-the next check and the interval in effect ("Every"), the issues
-awaited and their state, the open questions with links (one the owner answered stays, marked answered, until the
-session's reply, a comment of fa1k3n-bot after the owner's, is there; the header counts only those not answered), the
-last changes sent, and, with the token, **Check now**,
-**Stop**, and when off **Start** with a field of issue numbers (digits and spaces only, refused otherwise). A button
-runs the fixed `bosun delegate …` and nothing given as free text.
-
-**How the skill `delegate` uses it:** its start writes `/var/tmp/delegate-brief.md` (the issues awaited, the limits,
-what to do on each line), then runs `bosun delegate start <issues…>` on the NUC; it no longer starts `watch.sh` or a
-loop of its own. It reads the autonomy from `bosun delegate`, the line `autonomy: <level>`, before each act. The
-session it starts, the Mate, waits, and acts on each `[bosun] …` line typed into its window, as the skill's
-"On each change" says; it asks for a check with `bosun delegate check`, and its state with `bosun delegate`. Its stop
-writes the report first, then `bosun delegate stop` (or the owner's Stop on the page). The skill itself sends the owner's phone an ntfy push
-when it has read and understood an answer ("Done: #<n>") or could not ("Not clear: #<n>"), and replies on the issue;
-Bosun sends none of these.
 
 ## The dashboard
 
@@ -875,8 +792,9 @@ The page is plain JavaScript and Tailwind's classes, compiled into the committed
 
 ## Install
 
-Needs `tsp` (task-spooler), `tmux`, `gh` logged in as the owner and as the bot, `claude`, `jq`, `wb` for `bosun plan`, and
-`python3` for the ETA of `bosun` and for `bosun web`.
+Needs `tsp` (task-spooler), `tmux`, `gh` logged in as the owner and as the bot, `jq`, `wb` for `bosun plan`, and
+`python3` for the ETA of `bosun` and for `bosun web`. Bosun starts no model: the commands its sessions run, and what
+they need, are the person's or the team's.
 
 ```
 ./install.sh
@@ -888,16 +806,14 @@ loginctl enable-linger "$USER"     # so the timer runs with no one logged in
 The command had another name before (#128). `install.sh` moves an install under the old name once, saying each step in
 a line: its config to `~/.config/bosun` (its settings renamed `BOSUN_…`), its state to `/var/tmp/bosun`, its timer and
 service replaced by the bosun ones (enabled or started where the old ones were), and its command, completion and page
-removed. While a job runs or waits in an old queue, or the First Mate is on, it changes nothing and says to run it again
-later. A second run finds nothing old.
+removed. While a job runs or waits in an old queue, it changes nothing and says to run it again later. A second run finds nothing old.
 
 Before trackers (#132), the watcher's repository was the setting `BOSUN_REPO` and the First Mate's were
-`BOSUN_DELEGATE_REPOS`. Where there is no `~/.config/bosun/trackers`, `install.sh` writes it once from their values in
-the env files of `~/.config/bosun` (else their defaults, `fa1k3n/watchbill`, and `fa1k3n/watchbill fa1k3n/bosun
-fa1k3n/watchbill-vscode`): a tracker for `BOSUN_REPO`, labelled `issue`, its brief `enqueue.md`, that queues as before
-(the First Mate watches it where it was among its repositories), and one for each other repository of the First Mate's,
-with `issues=off` and `reviews=off`, so nothing new is queued until the owner turns it on (`bosun tracker set bosun
-issues=on`, with its brief written). The two lines then leave the env files, each kept first as it was in a dated
+`BOSUN_DELEGATE_REPOS`. Where there is no `~/.config/bosun/trackers`, `install.sh` writes it once from `BOSUN_REPO`'s
+value in the env files of `~/.config/bosun` (else `fa1k3n/watchbill`): a tracker labelled `issue`, its brief
+`enqueue.md`, that queues as before once the owner gives it a command (`bosun tracker set <name> command=...`; Bosun
+supplies none, #143). The First Mate left Bosun (#143), so `BOSUN_DELEGATE_REPOS` makes no tracker. The two lines then
+leave the env files, each kept first as it was in a dated
 copy, and it says in a line what it wrote. A second run changes nothing.
 
 ## Tests
@@ -914,7 +830,7 @@ the tokens and the matching of a transcript to a job, the groups of the page, th
 charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start and end, before and during the build,
 the lead time, per milestone, the 15-minute cache of the project), the notification to the owner's phone (sent to a
 stand-in ntfy on `127.0.0.1`, never the network), the sessions outside the queues (on a process table
-of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), Agent delegation (what a check reads, what is a change, when one is due, the page's buttons, the header's words and colours), the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
+of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list) run in node where it is installed; `bosun` itself
 runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`BOSUN_ROOT` points it at a copy of the

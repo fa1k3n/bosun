@@ -1,5 +1,5 @@
 """install.sh installs the files of web/ from a fixed list: each module and asset of the page must be on it, or it is not
-installed (delegate.py of #113 would have been left out)."""
+installed (a module added to web/ and not to the list would be left out)."""
 import os
 import re
 import unittest

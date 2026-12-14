@@ -1,5 +1,6 @@
 """bosun and the trackers (#132): the watcher queues from each tracker in ~/.config/bosun/trackers, with its own brief,
-bot, label and needs; bosun enqueue takes <n>, <name>#<n> or <owner/name>#<n>; bosun session refuses a name that is
+bot, label, needs and command (the command its sessions run, #143: Bosun supplies none, and a tracker without one queues
+nothing); bosun enqueue takes <n>, <name>#<n> or <owner/name>#<n>; bosun session refuses a name that is
 queued or running, so an issue never has two sessions (#798 was queued twice on 2026-12-13); bosun stop and the
 watcher's comments go to the issue's own tracker; bosun tracker lists, adds, sets and removes them. task-spooler,
 tmux and gh are stand-ins: tsp keeps its queue in a file of the test's own, gh answers from files and writes what it was
@@ -24,6 +25,7 @@ case $1 in
   -i) cat "$s/$q-i-$2.txt" 2>/dev/null ;;
   -S) [ $# = 1 ] && echo 2 ;;
   -L) echo "tsp $q $*" >> "$BOSUN_ROOT/acts"
+      { printf '%s' "$q"; for a in "$@"; do printf '\037%s' "$a"; done; echo; } >> "$BOSUN_ROOT/queued-words"
       [ -f "$s/$q-l.txt" ] || printf '%s\\n' 'ID   State      Output               E-Level  Times(r/u/s)   Command [run=0/2]' > "$s/$q-l.txt"
       id=$(($(cat "$s/next" 2>/dev/null || echo 0) + 1)); echo "$id" > "$s/next"
       l=$2; shift 2
@@ -58,8 +60,10 @@ exit 0
 INFO = 'Command: <the command>\nSlots required: 1\nEnqueue time: Wed Dec  9 08:50:00 2026\n' \
        'Start time: Wed Dec  9 09:00:00 2026\nTime running: 3600.250000s\n'
 TRACKERS = ('watchbill.tracker=example/watchbill\nwatchbill.label=issue\nwatchbill.brief=enqueue.md\n'
-            'bosun.tracker=example/bosun\n'
-            'watchbill-vscode.tracker=example/watchbill-vscode\nwatchbill-vscode.needs=podman\n')
+            'watchbill.command=agent-w {brief} {n}\n'
+            'bosun.tracker=example/bosun\nbosun.command=agent-b {brief}\n'
+            'watchbill-vscode.tracker=example/watchbill-vscode\nwatchbill-vscode.needs=podman\n'
+            'watchbill-vscode.command=agent-v {brief} {repo}\n')
 
 
 class Base(unittest.TestCase):
@@ -118,8 +122,8 @@ class Base(unittest.TestCase):
             return []
 
     def queued(self):
-        """The sessions queued, as tsp -L was asked: label, then the command's words."""
-        return [a.split()[3:] for a in self.lines('acts') if a.startswith('tsp sessions -L')]
+        """The sessions queued, as tsp -L was asked: label, then the command's words, each word as it was given (#145 f4)."""
+        return [a.split('\x1f')[2:] for a in self.lines('queued-words') if a.startswith('sessions\x1f-L\x1f')]
 
     def asked(self, word):
         return [a for a in self.lines('gh-asked') if word in a]
@@ -147,9 +151,10 @@ class Watcher(Base):
         b, v, w = (os.path.join(self.reports, f) for f in ('bosun-12-brief.md', 'watchbill-vscode-3-brief.md',
                                                             'wb-5-brief.md'))
         self.assertEqual(sorted(self.queued()), sorted([
-            ['issue-5', BOSUN, 'run-session', 'issue-5', w],
-            ['bosun-12', BOSUN, 'run-session', 'bosun-12', b],
-            ['watchbill-vscode-3', BOSUN, 'run-session', '--needs', 'podman', 'watchbill-vscode-3', v]]))
+            ['issue-5', BOSUN, 'run-session', 'issue-5', '--', 'sh', '-c', f'agent-w {w} 5'],
+            ['bosun-12', BOSUN, 'run-session', 'bosun-12', '--', 'sh', '-c', f'agent-b {b}'],
+            ['watchbill-vscode-3', BOSUN, 'run-session', '--needs', 'podman', 'watchbill-vscode-3', '--', 'sh', '-c',
+             f'agent-v {v} example/watchbill-vscode']]))
         self.assertEqual(self.read(b), 'Bosun: take #12 of example/bosun.\n')
         self.assertEqual(self.read(v), 'The extension: #3 of example/watchbill-vscode.\n')
         self.assertEqual(self.read(w), 'Run issue 5 of example/watchbill.\n')
@@ -189,6 +194,17 @@ class Watcher(Base):
         self.assertEqual([x for x in self.logged() if 'brief' in x],
                          [f'tracker bosun: its brief {p} is not there; nothing is queued from example/bosun'])
 
+    def test_a_tracker_with_no_command_is_not_queued_from_and_said_once(self):
+        self.write(os.path.join(self.config, 'trackers'), TRACKERS.replace('bosun.command=agent-b {brief}\n', ''))
+        self.assigned('example/bosun', 12)
+        self.write(os.path.join(self.root, 'gh', 'reviews-example_bosun'), '41 issue-13-some-words\n')
+        self.bosun('watch')
+        self.bosun('watch')
+        self.assertEqual(self.queued(), [])
+        self.assertEqual([x for x in self.logged() if 'command' in x],
+                         ['tracker bosun: it has no command; nothing is queued from example/bosun '
+                          '(bosun tracker set bosun command=...)'])
+
     def test_a_tracker_whose_brief_is_missing_still_tells_its_running_session_of_its_draft(self):
         self.bosun('enqueue', 'bosun#12')
         os.remove(os.path.join(self.config, 'briefs', 'bosun.md'))
@@ -209,7 +225,7 @@ class Watcher(Base):
         self.bosun('watch')
         self.assertEqual(self.queued(), [])
         self.assertEqual([x for x in self.logged() if 'left out' in x],
-                         ['tracker bosun is left out: line 7: issues: on or off, not maybe'])
+                         ['tracker bosun is left out: line 10: issues: on or off, not maybe'])   # the commands' 3 lines
 
     def test_a_review_requested_from_the_bot_queues_the_trackers_session(self):
         self.write(os.path.join(self.root, 'gh', 'reviews-example_bosun'), '41 issue-12-some-words\n')
@@ -240,7 +256,7 @@ class Watcher(Base):
 
     def test_a_session_a_person_named_by_hand_is_never_taken_out_nor_commented_on(self):
         # bosun-89 is a name a person chose; bosun#89 is not assigned to the bot and is closed
-        self.bosun('session', 'bosun-89', '/var/tmp/x-brief.md')
+        self.bosun('session', 'bosun-89', '--', 'echo', 'hi')
         self.write(os.path.join(self.root, 'gh', 'state-example_bosun-89'), 'CLOSED\n')
         self.bosun('watch')
         self.assertNotIn('tsp sessions -r 1', self.lines('acts'))
@@ -257,7 +273,7 @@ class Watcher(Base):
 
 class OneSessionAnIssue(Base):
     def test_798_queued_by_hand_then_assigned_is_not_queued_again(self):
-        r = self.bosun('session', 'issue-798', os.path.join(self.reports, 'mine.md'))
+        r = self.bosun('session', 'issue-798', '--', 'my-agent', os.path.join(self.reports, 'mine.md'))
         self.assertEqual((r.returncode, r.stdout), (0, '1\n'), r.stderr)
         self.assigned('example/watchbill', 798)
         self.bosun('watch')
@@ -266,17 +282,17 @@ class OneSessionAnIssue(Base):
     def test_798_assigned_and_queued_then_by_hand_is_refused_naming_the_job(self):
         self.assigned('example/watchbill', 798)
         self.bosun('watch')
-        r = self.bosun('session', 'issue-798', os.path.join(self.reports, 'mine.md'))
+        r = self.bosun('session', 'issue-798', '--', 'my-agent', os.path.join(self.reports, 'mine.md'))
         self.assertEqual((r.returncode, r.stderr), (1, 'bosun session: issue-798 is already queued as s1\n'))
         self.assertEqual([q[0] for q in self.queued()], ['issue-798'])
 
     def test_a_session_running_is_refused_too(self):
         self.running('bosun-12')
-        r = self.bosun('session', 'bosun-12', 'x.md')
+        r = self.bosun('session', 'bosun-12', '--', 'echo', 'hi')
         self.assertEqual((r.returncode, r.stderr), (1, 'bosun session: bosun-12 is already running as s60\n'))
 
     def test_enqueue_of_a_session_queued_is_refused(self):
-        self.bosun('session', 'bosun-12', 'x.md')
+        self.bosun('session', 'bosun-12', '--', 'echo', 'hi')
         r = self.bosun('enqueue', 'bosun#12')
         self.assertEqual((r.returncode, r.stderr), (1, 'bosun enqueue: bosun-12 is already queued as s1\n'))
 
@@ -292,6 +308,22 @@ class Enqueue(Base):
         r = self.bosun('enqueue', '-n', 'bosun#12')
         self.assertEqual((r.returncode, r.stdout), (0, 'Bosun: take #12 of example/bosun.\n'))
         self.assertEqual(self.queued(), [])
+
+    def test_the_session_runs_the_trackers_command_with_the_brief_written_for_the_issue(self):
+        r = self.bosun('enqueue', 'bosun#12')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        b = os.path.join(self.reports, 'bosun-12-brief.md')
+        self.assertEqual(self.queued(), [['bosun-12', BOSUN, 'run-session', 'bosun-12', '--', 'sh', '-c', f'agent-b {b}']])
+        self.assertEqual(self.read(b), 'Bosun: take #12 of example/bosun.\n')
+
+    def test_a_tracker_with_no_command_is_refused_naming_the_setting(self):
+        self.write(os.path.join(self.config, 'trackers'), TRACKERS.replace('bosun.command=agent-b {brief}\n', ''))
+        r = self.bosun('enqueue', 'bosun#12')
+        self.assertEqual((r.returncode, r.stderr),
+                         (1, 'bosun enqueue: tracker bosun has no command; set one with '
+                             'bosun tracker set bosun command=...\n'))
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(self.asked('issue edit'), [])
 
     def test_an_issue_of_no_tracker_is_refused(self):
         r = self.bosun('enqueue', 'nobody#1')
@@ -323,6 +355,7 @@ class Command(Base):
         r = self.bosun('tracker')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([x.split()[0] for x in r.stdout.splitlines()], ['NAME', 'watchbill', 'bosun', 'watchbill-vscode'])
+        self.assertIn('agent-b {brief}', r.stdout.splitlines()[2])   # its command
         r = self.bosun('tracker', 'add', 'example/other')
         self.assertEqual(r.returncode, 0, r.stderr)
         r = self.bosun('tracker', 'set', 'other', 'issues=off')

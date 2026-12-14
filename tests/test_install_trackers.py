@@ -1,7 +1,7 @@
 """install.sh and the trackers (#132): once, where there is no file of trackers, the settings Bosun had before them,
 BOSUN_REPO and BOSUN_DELEGATE_REPOS, are read from the env files of the config folder (else their defaults) and become
-the file: a tracker for BOSUN_REPO that queues as before, and one for each other repository of the First Mate's, which
-it watches and which queues nothing. The two lines leave the env files, each kept first in a dated copy. install.sh runs
+the file: a tracker for BOSUN_REPO that queues as before once it has a command. BOSUN_DELEGATE_REPOS was the First
+Mate's, which left Bosun (#143): it makes no tracker. The two lines leave the env files, each kept first in a dated copy. install.sh runs
 against a home of the tests' own, with stand-ins of systemctl and tsp; nothing real is touched."""
 import os
 import re
@@ -69,23 +69,20 @@ class Install(unittest.TestCase):
         enq = os.path.join(self.config, 'enqueue.md')
         self.assertEqual(self.trackers(), {
             'watchbill': {'kind': 'github', 'tracker': 'example/watchbill', 'issues': 'on', 'reviews': 'on',
-                          'mate': 'on', 'brief': enq, 'label': 'issue'},
-            'bosun': {'kind': 'github', 'tracker': 'example/bosun', 'issues': 'off', 'reviews': 'off', 'mate': 'on'}})
-        self.assertIn(f'wrote {p}: watchbill (queues issues and reviews), bosun (the First Mate watches it; nothing '
-                      f'is queued from it)', out)
+                          'brief': enq, 'label': 'issue'}})
+        self.assertIn(f'wrote {p}: watchbill (queues issues and reviews once it has a command: bosun tracker set '
+                      f'watchbill command=...)', out)
         self.assertEqual(self.read(self.config, 'web.env'), 'BOSUN_WEB_BIND=0.0.0.0\nBOSUN_WEB_TOKEN=s3cret\n')
         copy, = self.copies('web.env')
         self.assertEqual(self.read(self.config, copy), env)
         self.assertIn(f'moved BOSUN_REPO and BOSUN_DELEGATE_REPOS out of {self.config}/web.env (kept as it was in '
                       f'{self.config}/{copy})', out)
 
-    def test_with_no_settings_the_defaults_become_trackers(self):
+    def test_with_no_settings_the_default_becomes_the_tracker(self):
         self.install()
         t = self.trackers()
-        self.assertEqual(list(t), ['watchbill', 'bosun', 'watchbill-vscode'])
-        self.assertEqual([(x['tracker'], x.get('label'), x['issues'], x['mate']) for x in t.values()],
-                         [('fa1k3n/watchbill', 'issue', 'on', 'on'), ('fa1k3n/bosun', None, 'off', 'on'),
-                          ('fa1k3n/watchbill-vscode', None, 'off', 'on')])
+        self.assertEqual([(n, x['tracker'], x.get('label'), x['issues']) for n, x in t.items()],
+                         [('watchbill', 'fa1k3n/watchbill', 'issue', 'on')])
 
     def test_a_second_run_changes_nothing(self):
         self.write(os.path.join(self.config, 'web.env'), 'BOSUN_REPO=example/repo\nBOSUN_DELEGATE_REPOS=example/bosun\n')
@@ -95,7 +92,7 @@ class Install(unittest.TestCase):
         self.assertEqual(self.read(self.config, 'trackers'), before)
         self.assertEqual([x for x in out if 'trackers' in x or 'BOSUN_REPO' in x], [])
         self.assertEqual(len(self.copies('web.env')), 1)
-        self.assertEqual([(n, x['mate']) for n, x in self.trackers().items()], [('repo', 'off'), ('bosun', 'on')])
+        self.assertEqual(list(self.trackers()), ['repo'])
 
     def test_a_file_of_trackers_there_is_left_and_so_are_the_env_files(self):
         self.write(os.path.join(self.config, 'trackers'), 'a.tracker=x/a\n')

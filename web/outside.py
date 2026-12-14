@@ -7,13 +7,9 @@ They are found by the process table alone, /proc (BOSUN_PROC for another folder;
 process's command line, its state, start time, resident memory, CPU time, terminal and parent. Nothing of wb's records
 and no transcript is read. A process is a queue's, and so not outside, where it or one of its parents is a running job
 of a queue (tsp -p of the job), or where its terminal is a pane of a window Bosun made for a running session or planner
-round (watchbill:<label>, as tmux list-panes -a says). Of the processes found, only the top one of a tree is a session: a
+round (watchbill:<label>, as tmux list-panes -a says), or where it runs under a person's long-running job (#143), whose
+unit its cgroup names (/proc/<pid>/cgroup). Of the processes found, only the top one of a tree is a session: a
 `claude` under a `wb start` is that wb's, and its memory and CPU time count in it.
-
-The First Mate's own session (#123), the claude that bosun delegate start opened in the window watchbill:delegate, or one
-with BOSUN_SESSION=delegate in its environment, is not outside either: its state is the Mate's symbol and pane on the page.
-Only the top one of such claudes is the Mate. What it runs is not the Mate's: a wb start or a claude under it is a
-session outside, the top of its own tree.
 
 The same table tells what a session in a window of Bosun's waits on (#89): the shell its claude runs for its newest tool
 call, its command after Claude Code's preamble, and since when it runs, where that is longer than a few minutes. It is
@@ -51,8 +47,6 @@ KNOWN = 90             # a suspension's start is known where the process was las
 WAIT_SHOWN = 300       # seconds a session waits on one command before its row says so (#89)
 WAIT_WIDTH = 120       # the most characters of the command waited on that are shown
 SHELLS = ('bash', 'zsh', 'sh')
-MATE_WINDOW = 'watchbill:delegate'   # the First Mate's window, as bosun delegate start opens it (#113, #123)
-MATE_ENV = b'BOSUN_SESSION=delegate'
 JOB_RE = re.compile(r'^(\d+)\s+(running)\s+\S+\s+(?:\[([^\]]*)\])?')
 
 
@@ -112,12 +106,6 @@ def read(proc=None):
                 'argv': [a.decode('utf-8', 'replace') for a in raw.split(b'\0') if a]}
         except (ValueError, IndexError):
             continue
-        if kind_of(out[int(name)]['argv']) == 'claude':   # the Mate's mark (#123): its environment, read for a claude alone
-            try:
-                with open(os.path.join(proc, name, 'environ'), 'rb') as f:
-                    out[int(name)]['mate'] = MATE_ENV in f.read().split(b'\0')
-            except OSError:
-                pass
     return out
 
 
@@ -164,14 +152,6 @@ def ancestors(procs, pid):
     return out
 
 
-def mate_pids(procs, panes):
-    """The First Mate's own session (#123): each claude in the window delegate or with BOSUN_SESSION=delegate, but one
-    under another such claude (what the Mate runs has its window's terminal or its environment too)."""
-    marked = {p['pid'] for p in procs.values() if kind_of(p['argv']) == 'claude' and
-              (p.get('mate') or (p['tty'] and panes.get(p['tty']) == MATE_WINDOW))}
-    return {x for x in marked if not marked.intersection(ancestors(procs, x))}
-
-
 def find(procs, queue_pids=(), queue_ttys=(), panes=None):
     """The sessions outside the queues, the oldest first: each a dict of pid, kind, cmd, start, rss (of its tree), cpu
     (of its tree), state (running or suspended), terminal, and slot (whether it takes a session slot)."""
@@ -188,17 +168,16 @@ def find(procs, queue_pids=(), queue_ttys=(), panes=None):
             out.append(x)
             todo.extend(k for k in kids.get(x, []) if k not in out)
         return out
-    mates = mate_pids(procs, panes)
     found = []
     for p in procs.values():
         k = kind_of(p['argv'])
-        if not k or p['pid'] in mates:
+        if not k:
             continue
         up = ancestors(procs, p['pid'])
         if p['pid'] in queue_pids or queue_pids.intersection(up) or (p['tty'] and p['tty'] in queue_ttys):
             continue
-        if any(kind_of(procs[a]['argv']) and a not in mates for a in up):
-            continue   # a claude under a wb start is that wb's; what the Mate runs is not the Mate's
+        if any(kind_of(procs[a]['argv']) for a in up):
+            continue   # a claude under a wb start is that wb's
         t = tree(p['pid'])
         if p['tty'] in panes:
             term = panes[p['tty']]
@@ -314,11 +293,43 @@ def queue_side(tsp, panes):
     return pids, {tty for tty, w in panes.items() if w in labels}
 
 
+# A person's long-running job (#143) runs as a systemd user service of Bosun's, bosun-long-<user>:<label>: a process in
+# its cgroup is that job's, and not outside the queues (longjobs.py keeps their rules).
+LONG_UNIT_RE = re.compile(r'^bosun-long-([A-Za-z0-9._-]+):([A-Za-z0-9._-]+)\.service$')
+
+
+def long_unit(cgroup):
+    """(user, label) of the long-running job whose unit a process's cgroup (/proc/<pid>/cgroup) is in; else None."""
+    for ln in (cgroup or '').splitlines():
+        for part in ln.split(':', 2)[-1].split('/'):   # hierarchy:controllers:path; a unit's name holds a colon
+            m = LONG_UNIT_RE.match(part)
+            if m:
+                return m.group(1), m.group(2)
+    return None
+
+
+def long_pids(procs, proc=None):
+    """The pids of the commands found (wb start, claude, ollama) that run under a long-running job's unit."""
+    proc = proc or proc_dir()
+    out = set()
+    for pid, p in procs.items():
+        if not kind_of(p['argv']):
+            continue
+        try:
+            with open(os.path.join(proc, str(pid), 'cgroup'), encoding='utf-8', errors='replace') as f:
+                if long_unit(f.read()):
+                    out.add(pid)
+        except OSError:
+            continue
+    return out
+
+
 def scan(proc=None, tsp=None, panes=None):
-    """The sessions outside the queues on this host now."""
+    """The sessions outside the queues on this host now: not a queue's, and not a long-running job's."""
     pn = parse_panes((panes or panes_default)())
     pids, ttys = queue_side(tsp or tsp_default, pn)
-    return find(read(proc), pids, ttys, pn)
+    procs = read(proc)
+    return find(procs, pids | long_pids(procs, proc), ttys, pn)
 
 
 def held(entries, conf):

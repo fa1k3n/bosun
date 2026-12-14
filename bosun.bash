@@ -19,32 +19,29 @@ _bosun_labels() {
     _bosun_list "$s" | _bosun_label
   done
 }
+# The long-running jobs that run now (#143), as bosun stop takes them: l:<user>:<label>, from their units.
+_bosun_long() { systemctl --user list-units --plain --no-legend 'bosun-long-*.service' 2>/dev/null |
+  awk '{ u = $1; sub(/^bosun-long-/, "", u); sub(/\.service$/, "", u); print "l:" u }'; }
 _bosun_trackers() { sed -n 's/^\([a-z0-9-]*\)\.[a-z_]*=.*/\1/p' "${BOSUN_CONFIG:-$HOME/.config/bosun}/trackers" 2>/dev/null | awk '!s[$0]++'; }
 _bosun_backends() { sed -n 's/^\([a-z0-9-]*\)\.[a-z_]*=.*/\1/p' "${BOSUN_CONFIG:-$HOME/.config/bosun}/backends" 2>/dev/null | sort -u; }
 _bosun() {
   local cur=${COMP_WORDS[COMP_CWORD]} first=${COMP_WORDS[1]:-}
   local filters="builds sessions plans running queued done -v -f"
   if [ "$COMP_CWORD" -eq 1 ]; then
-    COMPREPLY=($(compgen -W "show out stop attach clear move enqueue plan delegate watch web statusline build --version buildwait session run queue backend tracker help $filters" -- "$cur")); return
+    COMPREPLY=($(compgen -W "show out stop attach clear move enqueue plan watch web statusline build --version buildwait session run queue backend tracker help $filters" -- "$cur")); return
   fi
   case $first in
     move) if [ "$COMP_CWORD" -eq 3 ]; then COMPREPLY=($(compgen -W "before after" -- "$cur"))
           else COMPREPLY=($(compgen -W "$(_bosun_waiting)" -- "$cur")); fi ;;
     attach) COMPREPLY=($(compgen -W "-r $(_bosun_windows)" -- "$cur")) ;;
     out) COMPREPLY=($(compgen -W "-f $(_bosun_jobs)" -- "$cur")) ;;
-    stop) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(_bosun_jobs | grep -v '^p')" -- "$cur")) ;;
-    delegate) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "start stop check" -- "$cur")) ;;
-    session) case ${COMP_WORDS[COMP_CWORD-1]} in
-               --on) COMPREPLY=($(compgen -W "$(_bosun_backends)" -- "$cur")) ;;
-               --needs) ;;
-               *) if [ "$COMP_CWORD" -eq 3 ]; then COMPREPLY=($(compgen -f -- "$cur"))
-                  elif [ "$COMP_CWORD" -ge 4 ]; then COMPREPLY=($(compgen -W "--on --needs" -- "$cur")); fi ;;
-             esac ;;
-    run) case ${COMP_WORDS[COMP_CWORD-1]} in
+    stop) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(_bosun_jobs | grep -v '^p') $(_bosun_long)" -- "$cur")) ;;
+    session|run) case ${COMP_WORDS[COMP_CWORD-1]} in
            --on) COMPREPLY=($(compgen -W "$(_bosun_backends)" -- "$cur")) ;;
-           --needs) ;;
+           --needs|--label) ;;
            *) local i; for ((i = 2; i < COMP_CWORD; i++)); do [ "${COMP_WORDS[i]}" = -- ] && { COMPREPLY=($(compgen -c -- "$cur")); return; }; done
-              COMPREPLY=($(compgen -W "--on --needs --" -- "$cur")) ;;
+              if [ "$first" = run ]; then COMPREPLY=($(compgen -W "--on --needs --detach --label --pin --" -- "$cur"))
+              else COMPREPLY=($(compgen -W "--on --needs --" -- "$cur")); fi ;;
          esac ;;
     queue) COMPREPLY=($(compgen -W "--mine --format json" -- "$cur")) ;;
     build|buildwait) case ${COMP_WORDS[COMP_CWORD-1]} in
@@ -60,7 +57,7 @@ _bosun() {
     tracker) if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W "add set remove" -- "$cur"))
              elif [ "$COMP_CWORD" -eq 3 ] && [ "${COMP_WORDS[2]}" != add ]; then COMPREPLY=($(compgen -W "$(_bosun_trackers)" -- "$cur"))
              elif [ "$COMP_CWORD" -ge 4 ] && [ "${COMP_WORDS[2]}" = set ]; then
-               COMPREPLY=($(compgen -W "kind=github tracker= builds_in= bot= issues=on issues=off reviews=on reviews=off mate=on mate=off brief= needs= label=" -- "$cur")); compopt -o nospace 2>/dev/null
+               COMPREPLY=($(compgen -W "kind=github tracker= builds_in= bot= issues=on issues=off reviews=on reviews=off brief= needs= label= command=" -- "$cur")); compopt -o nospace 2>/dev/null
              fi ;;
     enqueue|watch|plan) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "-n" -- "$cur")) ;;
     clear|help|web|statusline) ;;

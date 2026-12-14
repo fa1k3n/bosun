@@ -85,7 +85,7 @@ class Base(unittest.TestCase):
                     'LC_ALL': 'C', 'BOSUN_WEB_DIR': WEB, 'BOSUN_TEST_SAMPLES': SAMPLES, 'BOSUN_REPO': 'example/repo',
                     'BOSUN_BOT': 'the-bot', 'BOSUN_CONFIG': self.config, 'BOSUN_ROOT': self.root, 'BOSUN_PROC': NO_PROC,
                     'BOSUN_TEST_HOSTS': self.hosts, 'BOSUN_CHECKOUT': self.checkout,
-                    'BOSUN_REPORTS': os.path.join(self.root, 'reports'), 'BOSUN_CLAUDE_WAIT': '0', 'BOSUN_POLL': '0'}
+                    'BOSUN_REPORTS': os.path.join(self.root, 'reports'), 'BOSUN_POLL': '0'}
 
     @staticmethod
     def write(p, text):
@@ -218,18 +218,18 @@ class Queue(Base):
 
     def test_a_session_keeps_its_options_in_its_command(self):
         self.backends('nuc.host=local\nlaptop.host=me@laptop\n')
-        r = self.bosun('session', 'issue-20', '/var/tmp/b.md', '--on', 'laptop', '--needs', 'podman,quiet')
+        r = self.bosun('session', 'issue-20', '--on', 'laptop', '--needs', 'podman,quiet', '--', 'my-agent', '/var/tmp/b.md')
         self.assertEqual((r.returncode, r.stdout), (0, '9\n'), r.stderr)
         self.assertEqual(self.queued(), [BOSUN, 'run-session', '--on', 'laptop', '--needs', 'podman,quiet', 'issue-20',
-                                         '/var/tmp/b.md'])
+                                         '--', 'my-agent', '/var/tmp/b.md'])
 
     def test_an_unknown_backend_is_refused_at_once(self):
-        r = self.bosun('session', 'issue-20', '/var/tmp/b.md', '--on', 'nowhere')
+        r = self.bosun('session', 'issue-20', '--on', 'nowhere', '--', 'echo', 'hi')
         self.assertEqual(r.returncode, 2)
         self.assertIn('no backend nowhere', r.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.root, 'queued')))
         self.assertEqual(self.bosun('build', '--on', 'nowhere', 'suite', 'make').returncode, 2)
-        self.assertEqual(self.bosun('session', 'issue-20', '/b', '--needs', 'a;b').returncode, 2)
+        self.assertEqual(self.bosun('session', 'issue-20', '--needs', 'a;b', '--', 'echo', 'hi').returncode, 2)
 
     def test_a_build_takes_them_before_its_label(self):
         self.backends('nuc.host=local\nlaptop.host=me@laptop\n')
@@ -258,9 +258,9 @@ class RunSession(Base):
         self.backends('nuc.host=local\nnuc.sessions=1\nlaptop.host=me@laptop\nlaptop.checkouts=/srv\n')
         self.host('me@laptop')
         self.checked('laptop')
-        brief = os.path.join(self.root, 'brief.md')
+        brief = os.path.join(self.root, 'reports', 'wb-12-brief.md')   # as bosun enqueue writes it for issue-12
         self.write(brief, 'Do the thing.\n')
-        r = self.run_session('issue-12', brief)
+        r = self.run_session('issue-12', '--', 'my-agent', brief)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.placement('s50'), 'laptop')
         with open(os.path.join(self.root, 'copied')) as f:
@@ -272,15 +272,14 @@ class RunSession(Base):
         opened = [a for a in remote if 'new-window' in a][0]
         for part in ('new-session -d -s watchbill', '-n issue-12', '-c /srv/watchbill', 'BOSUN_SESSION=issue-12'):
             self.assertIn(part, opened)
-        self.assertTrue(any('claude --model opus' in a and '--settings' not in a for a in remote), remote)
-        self.assertTrue(any(f'Read {brief} and run it.' in a for a in remote), remote)
+        self.assertTrue(any(f"send-keys -t @7 -l 'my-agent {brief}'" in a for a in remote), remote)   # its command
         self.assertEqual(sum('list-windows -a' in a for a in remote), 2)   # there, then gone
 
     def test_an_asleep_laptop_is_skipped(self):
         self.backends('laptop.host=me@laptop\nnuc.host=local\n')
         self.host('me@laptop', 'asleep')
         self.checked('laptop', reachable=False)
-        r = self.run_session('issue-12', '/var/tmp/b.md')
+        r = self.run_session('issue-12', '--', 'echo', 'hi')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.placement('s50'), 'nuc')
         self.assertEqual([a for a in self.acts() if a.startswith('ssh')], [])
@@ -291,7 +290,7 @@ class RunSession(Base):
         self.backends('nuc.host=local\nlaptop.host=me@laptop\n')
         self.checked('laptop', reachable=False)
         with self.assertRaises(subprocess.TimeoutExpired):
-            self.run_session('--on', 'laptop', 'issue-12', '/var/tmp/b.md', timeout=4)
+            self.run_session('--on', 'laptop', 'issue-12', '--', 'echo', 'hi', timeout=4)
         self.assertEqual([x for x in self.logged() if 'waits for a backend' in x],
                          ['issue-12: s50 waits for a backend: laptop is asleep'])
         self.assertFalse(os.path.exists(os.path.join(self.root, 'backends', 'placed')))

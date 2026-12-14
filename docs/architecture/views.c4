@@ -7,15 +7,15 @@ views {
   view index {
     title 'Bosun in its landscape'
     description 'The people, Bosun, and the systems around it'
-    include itAdmin, teamPerson, bosun, wb, forge, ntfy, backends, runners, tmux, systemd, host, taskSpooler, gh
+    include itAdmin, teamPerson, bosun, wb, forge, ntfy, backends, runners, tmux, systemd, host, taskSpooler, gh, firstMate
   }
 
   view containers of bosun {
     title 'The containers of Bosun'
     description 'What runs, in which language, and on which machine'
     include itAdmin, teamPerson
-    include bosun.command, bosun.queues, bosun.watcher, bosun.mate, bosun.server, bosun.page, bosun.installer
-    include wb, forge, ntfy, backends, runners, tmux, systemd, host, taskSpooler, gh, wbJsonForms
+    include bosun.command, bosun.queues, bosun.watcher, bosun.server, bosun.page, bosun.installer
+    include wb, forge, ntfy, backends, runners, tmux, systemd, host, taskSpooler, gh, wbJsonForms, firstMate
     style element.tag = #difference {
       color amber
     }
@@ -35,10 +35,10 @@ views {
   view records {
     title 'The records'
     description 'Where each record is, how it is kept, who writes and who reads it'
-    include bosun.command, bosun.queues, bosun.watcher, bosun.mate, bosun.page, bosun.installer
+    include bosun.command, bosun.queues, bosun.watcher, bosun.page, bosun.installer
     include bosun.server.hub, bosun.server.acts, bosun.server.samples, bosun.server.tokens, bosun.server.wbFiles
     include bosun.server.eta, bosun.server.resources, bosun.server.backendRules, bosun.server.runs, bosun.server.kpi
-    include bosun.server.waits, bosun.server.buildlog, bosun.server.notify, bosun.server.delegateRules
+    include bosun.server.waits, bosun.server.buildlog, bosun.server.notify, bosun.server.longRules, bosun.server.trackerRules
     include element.kind = record, element.kind = secret
     include itAdmin, runners, wb, systemd, gh
     style element.tag = #once {
@@ -75,11 +75,12 @@ views {
     }
     group 'The build server, as one Unix user' {
       color slate
-      include bosun.command, bosun.queues, bosun.watcher, bosun.mate, bosun.server, bosun.installer
+      include bosun.command, bosun.queues, bosun.watcher, bosun.server, bosun.installer
       include bosun.webEnv, bosun.notifyEnv, ghStore, gh, tmux, systemd, host, taskSpooler, wb
+      include firstMate
       group 'In /var/tmp, which every local user reaches' {
         color amber
-        include bosun.briefs, bosun.reports, bosun.watchLog, bosun.buildLogs
+        include bosun.briefs, bosun.reports, bosun.watchLog, bosun.buildLogs, bosun.longRecords, bosun.longLogs
       }
     }
     group 'Backends, over ssh' {

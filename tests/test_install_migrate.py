@@ -156,16 +156,9 @@ class Install(unittest.TestCase):
         self.ok()
         self.assertEqual(self.calls('tsp'), ['plans -l'])
 
-    def test_refused_while_the_first_mate_is_on(self):
+    def test_the_first_mates_state_no_longer_holds_the_move(self):
+        # the First Mate left Bosun (#143): a delegate.json of the old state, on or off, is moved with it as any file
         self.write(os.path.join(self.old, 'delegate.json'), json.dumps({'on': True, 'since': 1}))
-        r = self.install()
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn('delegate', r.stderr)
-        self.assertTrue(os.path.exists(self.old))
-        self.assertFalse(os.path.exists(self.new))
-
-    def test_a_first_mate_that_is_off_is_moved_with_the_state(self):
-        self.write(os.path.join(self.old, 'delegate.json'), json.dumps({'on': False, 'until': 1}))
         self.ok()
         self.assertTrue(os.path.exists(os.path.join(self.new, 'delegate.json')))
 

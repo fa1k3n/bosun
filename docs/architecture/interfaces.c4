@@ -1,4 +1,4 @@
-// The interfaces of Bosun (#140), each found in the code on main at 9e912bf: the page's API (every route of
+// The interfaces of Bosun (#140), each found in the code on main at 9e912bf and brought to #143: the page's API (every route of
 // web/server.py's do_GET and do_POST, tagged #read or #act, with what guards it today), the command's words (every
 // branch of bosun's last case), and what Bosun asks of wb, the forge, tmux, task-spooler, ntfy and Claude Code.
 // The rule for wb is the extension's: its JSON forms only. Every read beyond them is a relationship tagged
@@ -61,7 +61,7 @@ model {
     settingsRead = route 'GET /api/settings' {
       #read
       technology 'JSON'
-      description 'The resources settings, defaults, what fits, the host, whether a token is set, the autonomy and its texts. Guard: none'
+      description 'The resources settings, the pool of long-running jobs among them, defaults, what fits, the host, whether a token is set. Guard: none'
     }
 
     settingsWrite = route 'POST /api/settings' {
@@ -88,10 +88,58 @@ model {
       description 'Runs bosun backend with the words checked first. Guard: the token'
     }
 
-    delegate = route 'POST /api/delegate/<start|stop|check|autonomy>' {
+    stopLong = route 'POST /api/stop/long/<user>/<label>' {
       #act
-      technology 'JSON {issues} or {level}, 1024 bytes at most'
-      description 'Runs bosun delegate with the issues (digits and spaces) or the level. Guard: the token'
+      technology 'no body'
+      description "Runs bosun stop l:<user>:<label>: a person's long-running job, its unit stopped. Guard: the token"
+    }
+
+    longPin = route 'POST /api/long/pin' {
+      #act
+      technology 'JSON {user, label}, 4096 bytes at most'
+      description "Writes a pin record of a person's long-running job, once; it shows in the header. Guard: the token"
+    }
+
+    longUnpin = route 'POST /api/long/unpin' {
+      #act
+      technology 'JSON {user, label}, 4096 bytes at most'
+      description 'Writes an unpin record, once; the newest of pin and unpin since its start wins. Guard: the token'
+    }
+
+    trackersRead = route 'GET /api/trackers' {
+      #read
+      technology 'JSON'
+      description 'The trackers, each with its command and where its brief is, and what is left out of the file, and why. Guard: none'
+    }
+
+    briefRead = route 'GET /api/tracker/brief' {
+      #read
+      technology 'JSON; ?name=<tracker>'
+      description "A tracker's brief, where it is in the config folder. Guard: none"
+    }
+
+    trackerAct = route 'POST /api/tracker/<add|set|remove>' {
+      #act
+      technology 'JSON {name, repo, set}, 4096 bytes at most'
+      description 'Runs bosun tracker with the words checked first; set may give the command. Guard: the token'
+    }
+
+    briefWrite = route 'POST /api/tracker/brief' {
+      #act
+      technology 'JSON {name, text}, a brief of 64 KiB at most'
+      description "Writes a tracker's brief in the config folder, the one before kept. Guard: the token"
+    }
+
+    githubAccounts = route 'GET /api/github/accounts' {
+      #read
+      technology 'JSON'
+      description 'The accounts gh holds for github.com, their scopes, and the active one; never a token. Guard: none'
+    }
+
+    githubConnect = route 'GET|POST /api/github/connect, POST /api/github/<cancel|repos|disconnect>' {
+      #act
+      technology 'JSON, 4096 bytes at most'
+      description "Connect with GitHub: starts gh's device flow and says how it stands, cancels it, lists an account's repositories, logs an account out. Guard: the token"
     }
   }
 
@@ -99,9 +147,9 @@ model {
     technology 'bosun <word> …; exit 0 done, 1 refused, 2 used wrongly'
     description "The words of bosun. A person's words are completed by bosun.bash; the queue runs the four job words, which no person types"
     metadata {
-      person ['show', 'out', 'attach', 'stop', 'clear', 'move', 'build', 'buildwait', 'session', 'run', 'queue', 'backend', 'enqueue', 'plan', 'delegate', 'watch', 'web', 'statusline', 'version', 'help']
+      person ['show', 'out', 'attach', 'stop', 'clear', 'move', 'build', 'buildwait', 'session', 'run', 'queue', 'backend', 'tracker', 'enqueue', 'plan', 'watch', 'web', 'statusline', 'version', 'help']
       jobs ['run-build', 'run-session', 'run-plan', 'run-hold']
-      forms ['bosun queue --mine --format json: {"format":1,"jobs":[…]}']
+      forms ['bosun queue --mine --format json: {"format":1,"jobs":[…],"long":[…]}']
     }
   }
 
@@ -117,16 +165,16 @@ model {
     technology 'gh, as the owner; gh with GH_TOKEN of the bot for its comments'
     description 'Every call of the command, the watcher and its modules'
     metadata {
-      reads ['gh issue list (all, 1000; assigned to the bot)', 'gh issue view (state, assignees, title)', 'gh pr list (all, 200; open with mergeable; review-requested:bot; open with checks and reviews, per repository)', 'gh pr view (state)', 'gh api issues/<n>/events', 'gh api issues/<n>/dependencies/blocked_by', 'gh api pulls/<pr>/reviews', 'gh api issues/<n>/comments', 'gh api search/issues', 'gh project item-list <project> --owner <owner>']
+      reads ['gh issue list (all, 1000; assigned to the bot)', 'gh issue view (state, assignees, title)', 'gh pr list (all, 200; open with mergeable; review-requested:bot)', 'gh pr view (state)', 'gh api issues/<n>/events', 'gh api issues/<n>/dependencies/blocked_by', 'gh api pulls/<pr>/reviews', 'gh api issues/<n>/comments', 'gh project item-list <project> --owner <owner>', 'gh api user/repos (Connect with GitHub)']
       writes ['gh issue edit --add-assignee / --remove-assignee <bot>', 'gh issue comment as the bot: [enqueued], [started], [dequeued], [planned]', 'gh api -X DELETE pulls/<pr>/requested_reviewers']
     }
   }
 
   tmuxUse = contract 'What Bosun asks of tmux' {
     technology 'the tmux session watchbill, here or over ssh'
-    description 'Windows by name: <label>, plan-<issue>, delegate, home (never closed)'
+    description 'Windows by name: <label>, plan-<issue>, home (never closed)'
     metadata {
-      commands ['new-window -d -P -e BOSUN_SESSION=<label> -c <checkout>', 'send-keys (claude …, the brief line, wb start planner, Escape, /exit, [bosun] lines, a note to a draft session)', 'capture-pane -p [-e]', 'list-windows', 'list-panes -a', 'display-message pane_current_command', 'kill-window', 'attach [-r]', 'has-session, new-session -d (on a backend)']
+      commands ['new-window -d -P -e BOSUN_SESSION=<label> -c <checkout>', "send-keys (a session's command, wb start planner, Escape, /exit, a note to a draft session)", 'capture-pane -p [-e]', 'list-windows', 'list-panes -a', 'display-message pane_current_command', 'kill-window', 'attach [-r]', 'has-session, new-session -d (on a backend)']
     }
   }
 
@@ -160,9 +208,14 @@ model {
   pageApi.stop -> bosun.server.acts 'is'
   pageApi.move -> bosun.server.acts 'is'
   pageApi.backend -> bosun.server.acts 'is'
-  pageApi.delegate -> bosun.server.acts 'is'
+  pageApi.stopLong -> bosun.server.acts 'is'
+  pageApi.longPin -> bosun.server.acts 'is'
+  pageApi.longUnpin -> bosun.server.acts 'is'
+  pageApi.trackerAct -> bosun.server.acts 'is'
+  pageApi.briefWrite -> bosun.server.acts 'is'
+  pageApi.githubConnect -> bosun.server.acts 'is'
   bosun.command -> commandWords 'has'
-  bosun.server.acts -> commandWords 'stop, move, backend, delegate'
+  bosun.server.acts -> commandWords 'stop, move, backend, tracker'
   wb -> wbJsonForms 'prints'
   bosun.command -> forgeCalls 'makes'
   bosun.watcher -> forgeCalls 'makes'

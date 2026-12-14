@@ -1,7 +1,8 @@
 # Bosun's architecture
 
 Bosun's architecture in C4, written in [LikeC4](https://likec4.dev) (#140, line 1 of #139). It is drawn from the code on
-`main` at 9e912bf. Where the code and an issue's words differ, the code says what is, and the difference is marked.
+`main` at 9e912bf, and brought to #143: Bosun never starts a model itself, the First Mate leaves it, and a person's
+long-running jobs come in. Where the code and an issue's words differ, the code says what is, and the difference is marked.
 Every later issue of #137 and #139 names the elements it changes.
 
 The model stands alone. It does not import fa1k3n/watchbill's model, so `wb` is a system of its own here. Joining
@@ -37,19 +38,20 @@ The view `index`.
 
 | Element | What it is |
 |---|---|
-| IT | Runs and administers Bosun for an organisation. Today the owner, alone. |
-| A team's person | Follows their own jobs, and is reached when away. Today the owner, who is IT too. |
-| Bosun | Where and when jobs run, the services the work comes from and goes to, a view of each person's jobs, and a First Mate. |
+| IT | Runs and administers Bosun for an organisation: its resources, the pool of long-running jobs, backends and trackers. Today the owner, alone. |
+| A team's person | Follows their own jobs, runs their own long-running jobs, and is reached when away. Today the owner, who is IT too. |
+| Bosun | Where and when jobs run, the services the work comes from and goes to, a pool for each person's long-running jobs, and a view of each person's jobs. It never starts a model itself. |
 | wb | The rules of the work, on the build server and on each backend. Bosun runs it as a process. |
 | GitHub: the forge and the tracker | Issues, pull requests, reviews, the project of defects. The only tracker and forge today, reached through `gh`. |
 | ntfy | A notification server, which a person's phone subscribes to. |
 | Backends over ssh | Machines that run sessions and builds. Nothing of Bosun is installed on them. |
-| Model runners | Claude Code, and the runners of the organisation's file. wb starts them for its roles; Bosun today starts `claude` itself too. |
-| tmux | The tmux session `watchbill`, here and on each backend: a window for each session, planner round and the First Mate. |
-| systemd, the user manager | The watcher's timer, the server's service, and a build's memory cap in a scope. |
+| Model runners | Claude Code, and the runners of the organisation's file. wb starts them for its roles. Bosun never starts one itself: a session runs the command a person or their tracker gives, which may start one. |
+| tmux | The tmux session `watchbill`, here and on each backend: a window for each session and planner round. |
+| systemd, the user manager | The watcher's timer, the server's service, a build's memory cap in a scope, and each long-running job as a transient user service. |
 | The host | The build server's `/proc`, `/proc/vmstat`, rpm database and `/etc/os-release`. |
 | task-spooler | One machine's queue of commands. Bosun runs three servers of it as its queues. |
 | gh | The GitHub CLI, logged in as the owner and as the bot. Every call to the forge goes through it. |
+| The First Mate | A tool of its own (fa1k3n/first-mate) that acts for one person while they are away. It left Bosun (#143). It may run as one of that person's long-running jobs, as any command does; it knows nothing of Bosun's inside, and Bosun nothing of what it does. |
 
 ## The containers
 
@@ -58,12 +60,11 @@ browser. Every container is marked `#difference`: each has at least one thing to
 
 | Element | What it does | Technology |
 |---|---|---|
-| The command | `bosun`: every word of a person or a script, and the four jobs the queues run, which place a job on a backend and open its window. | POSIX shell (`#!/bin/sh`), 1,117 lines; bash completion |
-| The queues | builds, sessions and plans, each run in order on its slots. | task-spooler: three servers on sockets in `/var/tmp/bosun` |
-| The watcher | One pass every 2 minutes: backends and slots, GitHub, finished and stalled sessions, questions, charts, notifications, the First Mate's checks. | `bosun watch` (the same shell file) with Python modules; a systemd user timer |
-| The First Mate | A Claude session that acts for a person while they are away, within its autonomy. | Claude Code in the tmux window `delegate`; its rules in `web/delegate.py` |
-| The server | `bosun web`: the page, its API, the state as Server-Sent Events, the samples, and an act run as `bosun`. | Python 3, the standard library's `http.server`; the user service `bosun-web` |
-| The page | The dashboard: Activity, the charts, a job's pane, Resources, Settings, Backends. | Plain JavaScript, HTML, Tailwind CSS compiled once and committed |
+| The command | `bosun`: every word of a person or a script, and the four jobs the queues run, which place a job on a backend and open its window. A session runs the command it is given; `bosun run --detach` starts a person's long-running job. | POSIX shell (`#!/bin/sh`), 1,244 lines; bash completion |
+| The queues | builds, sessions (a person's command in a window, and `bosun run`) and plans, each run in order on its slots. A long-running job goes through none of them. | task-spooler: three servers on sockets in `/var/tmp/bosun` |
+| The watcher | One pass every 2 minutes: backends and slots, each tracker that has a command, finished and stalled sessions, questions, charts, notifications. | `bosun watch` (the same shell file) with Python modules; a systemd user timer |
+| The server | `bosun web`: the page, its API, the state as Server-Sent Events, the samples, and an act run as `bosun` or `gh`. | Python 3, the standard library's `http.server`; the user service `bosun-web` |
+| The page | The dashboard: Activity, a person's long-running jobs under Running, a pinned job in the header, the charts, a job's pane, Resources, Settings, Trackers, Backends. | Plain JavaScript, HTML, Tailwind CSS compiled once and committed |
 | The installer | `install.sh`: puts Bosun in the user's home and moves an install of Bosun's old name. | POSIX shell |
 
 The server's modules, in `web/`, keep the rules. The server imports them; the command and the watcher run them as
@@ -78,7 +79,7 @@ programs. The view `serverComponents` shows them.
 | Token estimates | `web/server.py` | |
 | Reads of wb's files | `web/server.py`, `web/kpi.py` | |
 | ETA | `web/eta.py` | facts on standard input |
-| Resources | `web/resources.py` | slots, room, get, check, statusline |
+| Resources (the pool of long-running jobs among them) | `web/resources.py` | slots, room, get, check, statusline |
 | Backends | `web/backends.py` | list, add, set, drain, check, remove, slots, pass, place, where, known, home, can, needs |
 | Runs | `web/runs.py` | status, mine, record, get |
 | Sessions outside the queues | `web/outside.py` | list, pass |
@@ -87,10 +88,23 @@ programs. The view `serverComponents` shows them.
 | Question dialog | `web/question.py` | line |
 | Build log | `web/buildlog.py` | |
 | Notification | `web/notify.py` | pass |
-| Agent delegation | `web/delegate.py` | start, autonomy, stop, check, pass, show |
+| Long-running jobs | `web/longjobs.py` | check, record, state, list, mine |
+| Trackers | `web/trackers.py` | list, add, set, remove, watch, why, find, job, main, migrate |
+| Connect with GitHub | `web/github.py` | |
 
 `waits.py fetch` and `notify.py pass`, which the watcher runs, import the whole of `server.py` to work out the rows of
 Waits for you.
+
+**A person's long-running jobs** (#143). `bosun run --detach --label <label> [--pin] -- <command…>` starts one with
+`systemd-run --user --collect --unit=bosun-long-<user>:<label>`, `MemoryMax` the pool's cap and no swap, its output
+appended to its log. It goes through no queue and takes no slot. The pool is IT's, in the resources settings:
+`long_per_person`, `long_total`, `long_memory_gb`. Long-running jobs (`longjobs.py`) checks the pool, writes the
+records, and reads what runs now from `/proc` by each process's cgroup. `bosun stop l:[<user>:]<label>` stops the unit;
+the records stay. The state the page reads has `long` and `long_pool`.
+
+**Sessions and trackers** (#143). `bosun session <name> -- <command…>` runs the person's command in the window, here or
+on a backend. A tracker's `command` is the line of sh its sessions run (`{brief}`, `{n}`, `{repo}`); there is no
+default, and a tracker without one queues nothing. Bosun writes no settings of Claude's and starts no model.
 
 ## The records
 
@@ -108,19 +122,20 @@ place. A secret is marked so.
 | The pull requests the reports name | `/var/tmp/bosun/watch/report-prs.tsv` | changed | Waits for the owner (`waits.py fetch`) | the server |
 | The figures of the charts | `/var/tmp/bosun/watch/kpi/*.json` | changed | Charts of quality (`kpi.py fetch`) | the server |
 | The watcher's marks | `/var/tmp/bosun/watch/`: `assigned-`, `blocked-`, `started-`, `told-`, `uplift-`, `.hash`, `.stalled`, `.question`, `.unwanted`, `.planned`, `since`, `cleaned` | some once, some changed or removed | the watcher | the watcher, the server, the command |
-| Agent delegation's state | `/var/tmp/bosun/delegate.json` | changed | Agent delegation, run by the command and the watcher | the server, the command, the installer |
 | Backend checks | `/var/tmp/bosun/backends/<name>/check-<epoch>.json` | once | Backends | Backends, the server |
 | Placements | `/var/tmp/bosun/backends/placed/<s\|b><id>.<epoch>` | once | Backends | Backends, the server |
 | Run records | `/var/tmp/bosun/run/<key>.json`, `.granted`, `.done` | once | Runs, the command | Runs, `bosun stop`, the server |
+| Long-running jobs' records | `/var/tmp/bosun/long/<ns>-start-<pid>.json`, `-pin-`, `-unpin-` | once | Long-running jobs, run by the command (`run --detach`) and the server (Pin, Unpin) | Long-running jobs, the command, the server |
+| Long-running jobs' output | `/var/tmp/bosun/logs/bosun-long-<user>:<label>.log` | appended | systemd, as the job runs | a person; the page names its path |
 | Claude's usage | `/var/tmp/bosun/claude-limits.json` | changed | `bosun statusline` | the server |
-| Claude's settings for a session | `/var/tmp/bosun/claude-settings.json` | changed before each start | the command | `claude --settings` |
 | Samples of the host | `/var/tmp/bosun/web/samples.jsonl` | appended; rewritten hourly to 7 days | the server | the server |
 | The resources settings | `~/.config/bosun/resources` | changed | the Settings page, IT by hand | Resources |
 | The backends file | `~/.config/bosun/backends` | changed | `bosun backend`, the page | Backends, the completion |
+| The trackers file | `~/.config/bosun/trackers`; briefs in `~/.config/bosun/briefs/<name>.md` | changed | Trackers (`bosun tracker`, the page), the installer once | Trackers, the command, the watcher, the server |
 | web.env (secret) | `~/.config/bosun/web.env` | by hand | IT | systemd, Resources (the token, at each act) |
 | notify.env (secret) | `~/.config/bosun/notify.env` | by hand | IT | the notification, each pass |
 | The brief of a queued issue | `~/.config/bosun/enqueue.md` | changed by an install | the installer | `bosun enqueue` |
-| Session briefs | `/var/tmp/wb-<n>-brief.md`, `/var/tmp/delegate-brief.md`; copied to a backend | changed | the command; the skill `delegate` | the sessions, the First Mate |
+| Session briefs | `/var/tmp/wb-<n>-brief.md`, `/var/tmp/<label>-<n>-brief.md`; copied to a backend | changed | the command (`bosun enqueue`) | the sessions, as `{brief}` in their tracker's command |
 | Session reports | `/var/tmp/wb-<n>-report.md`, `/var/tmp/<label>-report.md`, here or on the backend | changed | the sessions | the watcher, the server |
 | The browser's storage (secret) | `localStorage`: `bosun-web.token`, `.cards`, `.nested`, `.panel`, `.groups`, `.notices`, `.notice-kinds` | changed | the page | the page |
 | The installed files | `~/.local/bin/bosun`, `~/.local/share/bosun/web/`, the completion, `~/.config/systemd/user/bosun-*` | changed by each install | the installer | systemd, the shell |
@@ -153,12 +168,20 @@ the page shows no button for it. No route checks a login, a session, an origin o
 | `GET /api/log/<queue>/<id>` | read | A build's log, failure first, or a window's last lines | none | team |
 | `GET /api/log/<queue>/<id>/events` | read | The same as it grows | none | team |
 | `GET /api/log/<queue>/<id>/raw` | read | A build's whole log, as a download | none | team |
-| `GET /api/settings` | read | The settings, what fits, whether a token is set, the autonomy | none | team |
+| `GET /api/settings` | read | The settings, the pool among them, what fits, whether a token is set | none | team |
 | `POST /api/settings` | act | Changes `~/.config/bosun/resources` | the token | IT |
 | `POST /api/stop/<queue>/<id>` | act | Runs `bosun stop` | the token | IT |
 | `POST /api/move/<queue>/<id>/<before\|after>/<id>` | act | Runs `bosun move` | the token | IT |
 | `POST /api/backend/<add\|set\|drain\|check\|remove>` | act | Runs `bosun backend` | the token | IT |
-| `POST /api/delegate/<start\|stop\|check\|autonomy>` | act | Runs `bosun delegate` | the token | IT (the limits) |
+| `POST /api/stop/long/<user>/<label>` | act | Runs `bosun stop l:<user>:<label>` | the token | the person, IT |
+| `POST /api/long/pin` | act | Writes a pin record of a long-running job, `{user, label}` | the token | the person |
+| `POST /api/long/unpin` | act | Writes an unpin record | the token | the person |
+| `GET /api/trackers` | read | The trackers, each with its command and brief, and what is left out | none | team |
+| `GET /api/tracker/brief` | read | A tracker's brief, `?name=` | none | team |
+| `POST /api/tracker/<add\|set\|remove>` | act | Runs `bosun tracker` | the token | IT |
+| `POST /api/tracker/brief` | act | Writes a tracker's brief, the one before kept | the token | IT |
+| `GET /api/github/accounts` | read | The accounts gh holds, their scopes; never a token | none | IT |
+| `GET\|POST /api/github/connect`, `POST /api/github/<cancel\|repos\|disconnect>` | act | Connect with GitHub: gh's device flow, an account's repositories, a logout | the token | IT |
 
 ### The command's words
 
@@ -170,17 +193,17 @@ wrongly. The command acts as whoever runs it; no word checks a role.
 | `show` (and no word, `-v`, `-f`, a queue, a state, a word) | What runs and waits, one line a job, with the ETA; sessions outside the queues; windows |
 | `out [-f]` | A build's log, or a window's last lines |
 | `attach [-r]` | Into a session's window, here or over ssh |
-| `stop` | Stops a build or a session; refuses a planner round |
+| `stop` | Stops a build or a session, or with `l:[<user>:]<label>` a long-running job; refuses a planner round |
 | `clear` | Forgets the finished jobs of the three queues |
 | `move` | A waiting job to the front, or before or after another |
 | `build`, `buildwait` | Queues a heavy build, with `--on` and `--needs`; `buildwait` waits for it |
-| `session` | Queues a session: a window, `claude` reading a brief |
-| `run` | Runs a command in this terminal once a session slot is its |
-| `queue --mine [--format json]` | The caller's own run jobs, with their place; JSON format 1 |
+| `session` | Queues a session: a window that runs the command given after `--` |
+| `run` | Runs a command in this terminal once a session slot is its; with `--detach`, starts a long-running job outside the slots |
+| `queue --mine [--format json]` | The caller's own run jobs, with their place, and their long-running jobs; JSON format 1 (`long` a field added) |
 | `backend [add\|set\|drain\|check\|remove]` | The backends, through `backends.py` |
-| `enqueue [-n]` | A session for an issue, from the brief; assigns the bot and comments `[enqueued]` |
+| `tracker [add\|set\|remove]` | The trackers, through `trackers.py`; `set <name> command=…` gives a tracker its command |
+| `enqueue [-n]` | A session for an issue, from its tracker's brief, running its tracker's command; refused where the tracker has none; assigns the bot and comments `[enqueued]` |
 | `plan [-n]` | A planner round of wb for an issue: `wb add`, `wb plan`, then `wb start planner` in a window |
-| `delegate [start\|stop\|check\|autonomy]` | Agent delegation: the First Mate's window and state |
 | `watch [-n]` | One pass of the watcher |
 | `web` | The server, in the foreground |
 | `statusline` | Claude Code's status line command: keeps the plan's usage |
@@ -188,8 +211,7 @@ wrongly. The command acts as whoever runs it; no word checks a role.
 | `help`, `-h`, `--help` | The words |
 | `run-build`, `run-session`, `run-plan`, `run-hold` | The jobs the queues run; no person types them |
 
-That is 24 words: 20 for a person and 4 for the queues. The completion, `bosun.bash`, offers neither
-`delegate autonomy` nor `version`.
+That is 24 words: 20 for a person and 4 for the queues. The completion, `bosun.bash`, does not offer `version`.
 
 ### What Bosun reads of wb
 
@@ -210,22 +232,23 @@ reading its exit status, is meeting wb as a process. Each read beyond is a diffe
 | Reads of wb's files | `rpm -q watchbill`: the package, not wb | a package |
 | Sessions outside the queues | the command line of a `wb start` in `/proc` | the process table |
 
-### The forge, tmux, task-spooler, ntfy and Claude Code
+### The forge, tmux, task-spooler, systemd, ntfy and Claude Code
 
 - **The forge** ("What Bosun asks of the forge"): through `gh`, as the owner; a comment of the bot through `gh` with
   `GH_TOKEN` of the bot. It reads issues, pull requests, events, dependencies, reviews, comments, a search, and the
-  project of defects. It writes the bot's comments `[enqueued]`, `[started]`, `[dequeued]` and `[planned]`, assigns
+  project of defects; Connect with GitHub lists an account's repositories. It writes the bot's comments `[enqueued]`, `[started]`, `[dequeued]` and `[planned]`, assigns
   and unassigns the bot, and clears a review requested from the bot.
 - **tmux** ("What Bosun asks of tmux"): `new-window`, `send-keys`, `capture-pane`, `list-windows`, `list-panes`,
   `display-message`, `kill-window`, `attach`; on a backend also `has-session` and `new-session`. It types into a
-  window: `claude --model opus …`, the brief's line, `wb start planner`, `/exit`, `[bosun] …`, a note to a draft's
-  session.
+  window: a session's command, `wb start planner`, Escape and `/exit`, a note to a draft's session.
 - **task-spooler** ("What Bosun asks of task-spooler"): `-L -l -i -p -S -r -k -U -w -o -C`, each listing read whole
   within 10 seconds. The server asks only `-l -i -p -S`.
+- **systemd**: `systemd-run --user --scope` for a build's cap; `systemd-run --user --collect --unit` for a
+  long-running job, and `systemctl --user stop` to stop it.
 - **ntfy** ("The notification"): `<label> waits for you`; for a question, the title `Question: <label>` and the
   question in one line. The tap opens the page's address.
-- **Claude Code** ("Claude Code's status line"): `bosun statusline` keeps `rate_limits` alone. Token estimates read
-  four fields of each transcript line.
+- **Claude Code** ("Claude Code's status line"): `bosun statusline` keeps `rate_limits` alone, where a person puts it
+  in their own settings; Bosun writes none. Token estimates read four fields of each transcript line.
 - **A session's report** ("A session's report and marks"): how the watcher knows a session is finished, and that it
   waits for the owner.
 
@@ -236,8 +259,8 @@ The view `trust` groups the elements by where they run and who reaches them.
 | Element | Boundary |
 |---|---|
 | A person's browser, wherever the port reaches | The page and the browser's storage. `127.0.0.1` by default, reached through a forwarded port; the LAN where `BOSUN_WEB_BIND` is set. |
-| The build server, as one Unix user | Every container but the page, gh and its store, tmux, systemd, wb. A session Bosun starts runs as this user too, with all its credentials. |
-| In /var/tmp, which every local user reaches | Briefs, reports, the watcher's log, build logs. Made with the default umask: other local users may read them, and a report written there ends a session. |
+| The build server, as one Unix user | Every container but the page, gh and its store, tmux, systemd, wb. A session's command and a long-running job (the First Mate, say) run as this user too, with all its credentials. |
+| In /var/tmp, which every local user reaches | Briefs, reports, the watcher's log, build logs, long-running jobs' records and output. Made with the default umask: other local users may read them, and a report written there ends a session. |
 | Backends, over ssh | Reached with `BatchMode`: never a password. Each keeps its own credentials, set up by the owner. Bosun copies briefs there, never a secret. |
 | Services on the internet | GitHub, the ntfy server, and the model services the sessions reach. |
 
@@ -246,7 +269,7 @@ The view `trust` groups the elements by where they run and who reaches them.
 | Who | Today | By #137 lines 4 and 7 |
 |---|---|---|
 | Whoever reaches the page's port | Reads everything: issue titles, report heads, a window's lines, build logs, token figures | No one without a login |
-| Whoever holds the token | Every act of the page; the log says "the page at <address>" | IT: settings, backends, the First Mate's limits, stop, hold, drain, requeue |
+| Whoever holds the token | Every act of the page; the log says "the page at <address>" | IT: settings, the pool, backends, trackers, stop, hold, drain, requeue; a person: their own long-running jobs |
 | A Unix user on the build server | Every word of `bosun`; the log says "by the owner" | `bosun` acts as that user; an IT word without the role is refused |
 | A team's person | As above, the same as IT | Every view, and their own jobs |
 
@@ -269,8 +292,7 @@ The view `trust` groups the elements by where they run and who reaches them.
 | The build server | The ntfy server | A label and "waits for you", or a question in its words; the page's address | HTTPS, as `BOSUN_NOTIFY_SERVER` says |
 | The build server | A backend | Briefs, commands, a window's lines, a report's first 5 lines, a check | ssh |
 | The build server | The checkout's origin | A fetch of `refs/watchbill/plans/*` | git |
-| A session | Its model service | Whatever the session sends | Claude Code; Bosun starts it but does not confine it |
-| The skill `delegate` | The ntfy server | Its own pushes, Done and Not clear | outside Bosun's code |
+| A session | Its model service | Whatever its command sends | the command a person or their tracker gives; Bosun does not confine it |
 | A developer | npm | Tailwind's compiler, for `web/build-css.sh` | npx |
 
 ## The differences from what it should be
@@ -293,33 +315,29 @@ Each is tagged `#difference` on its element or relationship, with its reason in 
 7. **Records changed in place, a queue in memory.** The queue of jobs and the records tagged `#changed`. wb's rule is
    that no state is kept, only records written once; Bosun keeps its checks, placements and runs that way, and the
    rest not. For the owner with #139 line 4.
-8. **Hard-wired accounts and paths.** The command, the watcher, Agent delegation: `fa1k3n/watchbill`, `fa1k3n-bot`,
-   `fa1k3n`, the three repositories of delegation, project 4, `~/Documents/github/watchbill`, the tmux session
+8. **Hard-wired accounts and paths.** The command, the watcher, Trackers: `fa1k3n/watchbill` and `fa1k3n-bot` as the
+   tracker of no file (`BOSUN_REPO`, `BOSUN_BOT`), project 4, `~/Documents/github/watchbill`, the tmux session
    `watchbill`, `<checkouts>/watchbill` on a backend. Mended by #137 line 8.
-9. **Bosun starts `claude --model opus` itself.** The command (a queued session) and the First Mate. #65 says it
-   retires when fa1k3n/watchbill#650 lands; #650 is on watchbill's `main` (2b7adb9), so its trigger has come. Mended
-   by #65 and #137 line 8.
-10. **Our own process in the product.** The brief of a queued issue (`enqueue.md`: our accounts, the build server's images, a
-    whole review outside wb), the watcher's reading of approvals, Request changes and `[session] waits for the
-    owner`, the `[decide]` habit of Agent delegation, the skill `delegate` outside the repository. Mended by #137 line
-    9; #65 retires the brief when watchbill's #649 to #651 land, and all three are closed.
-11. **Reads of wb beyond its JSON forms.** The command, the watcher, Reads of wb's files, Backends: see the table
+9. **Our own process in the product.** The brief of a queued issue (`enqueue.md`: our accounts, the build server's
+   images, a whole review outside wb), the watcher's reading of approvals, Request changes and `[session] waits for the
+   owner`. Mended by #137 line 9; #65 retires the brief when watchbill's #649 to #651 land, and all three are closed.
+10. **Reads of wb beyond its JSON forms.** The command, the watcher, Reads of wb's files, Backends: see the table
     above. Each is mended by an issue that asks wb for a JSON form, or drops the read.
-12. **Stopgaps of #65.** Token estimates (Claude Code's transcripts), a planner round's rounds (`plan_rounds`). They go
+11. **Stopgaps of #65.** Token estimates (Claude Code's transcripts), a planner round's rounds (`plan_rounds`). They go
     when wb records what a session used (watchbill#459) and the extension shows it.
-13. **A question sent in its words.** Notification: a question in a window goes to the ntfy server word for word,
+12. **A question sent in its words.** Notification: a question in a window goes to the ntfy server word for word,
     beside the label; the README's example server is the public ntfy.sh. Mended by #93 (the organisation's own
     server); what a notification may say is for the owner.
-14. **Reports and briefs in /var/tmp.** Session reports. Another local user may read them, or write a report that
-    ends a session. No issue line mends it yet: for the owner, with #137 lines 4 to 7.
-15. **The build server's name in public comments.** The command and the watcher post `[enqueued]`, `[started]` and
+13. **Reports and briefs in /var/tmp.** Session reports. Another local user may read them, or write a report that
+    ends a session. The long-running jobs' records and output are under `/var/tmp/bosun` too. No issue line mends it yet: for the owner, with #137 lines 4 to 7.
+14. **The build server's name in public comments.** The command and the watcher post `[enqueued]`, `[started]` and
     `[dequeued]` with `hostname -s` on the issue. For the owner, as #137 line 1 audits what is published.
-16. **Installed in a home, not an RPM.** The installer, the installed files. Mended by #137 lines 10 and 11.
-17. **A page with a build from npm.** The page: its CSS is compiled by Tailwind fetched from npm, and `app.js` is one
-    file of 2,647 lines building HTML with `innerHTML`. Mended by #139 line 7.
+15. **Installed in a home, not an RPM.** The installer, the installed files. Mended by #137 lines 10 and 11.
+16. **A page with a build from npm.** The page: its CSS is compiled by Tailwind fetched from npm, and `app.js` is one
+    file of 2,930 lines building HTML with `innerHTML`. Mended by #139 line 7.
 
 Not in the model, but on the same lines: CI runs on Fedora alone, not on EL9's Python 3.9 (#139 line 6); the README is
-one file of 788 lines (#139 line 5).
+one file of 886 lines (#139 line 5).
 
 ## The decisions
 
@@ -333,7 +351,7 @@ named were checked on 2026-12-13 in Fedora, and in CentOS Stream 9 and EPEL 9 fo
   the standard library has not.
 - **A framework the distribution packages: aiohttp, or Flask.** aiohttp (Fedora; EPEL 9, 3.9.5) serves streams and a
   Unix socket by itself. Flask (Fedora; EPEL 9, 2.0.3) needs gunicorn (EPEL 9) to serve, and threads for the streams.
-  It costs a rewrite of `server.py`'s 2,233 lines; the login and roles are still Bosun's to write, and any add-on
+  It costs a rewrite of `server.py`'s 2,564 lines; the login and roles are still Bosun's to write, and any add-on
   for sessions must be packaged too.
 - **Cockpit in front.** Bosun becomes a Cockpit page. Cockpit (EL9 BaseOS, Fedora) logs a person in with the host's
   accounts (PAM), serves HTTPS and keeps the session. The page reaches the server through `cockpit.http` on a Unix
@@ -355,9 +373,9 @@ Changes: the server, HTTP handler and routes, the acts, the page, the page's API
 - **Python, beside the server.** The command and the watcher become Python, one model of jobs, backends and records,
   tested once; bash stays for the completion. The standard library, and packages of the distribution where needed,
   as wb's rule for crates. It must hold to Python 3.9, EL9's `python3` (3.9.25 in CentOS Stream 9), with CI on EL9
-  too. It costs a rewrite of 1,117 lines with the same words and exit statuses; the tests that run `bosun` as a
+  too. It costs a rewrite of 1,244 lines with the same words and exit statuses; the tests that run `bosun` as a
   process hold the words through it.
-- **Rust, as wb.** One language with wb. It costs a rewrite of everything, about 6,700 lines: the command, the server and
+- **Rust, as wb.** One language with wb. It costs a rewrite of everything, about 7,800 lines: the command, the server and
   its modules; and a web framework crate packaged by the distribution.
 - **Recommended: Python, held to 3.9.** It is the language of most of Bosun already.
 
@@ -386,11 +404,11 @@ Changes: the queues, the queue of jobs, task-spooler, the command's four job wor
 | #137 line 4, 5 | The acts, HTTP handler and routes, the page, web.env, the browser's storage |
 | #137 line 6 | The server, HTTP handler and routes |
 | #137 line 7 | The command |
-| #137 line 8 | The command, the watcher, Agent delegation, The First Mate |
-| #137 line 9 | The brief of a queued issue, the watcher, Agent delegation |
+| #137 line 8 | The command, the watcher |
+| #137 line 9 | The brief of a queued issue, the watcher |
 | #137 lines 10, 11 | The installer, the installed files |
 | #139 line 2 | The server, the page, the page's API |
 | #139 line 3 | The command, the watcher, the server's components |
 | #139 line 4 | The queues, the queue of jobs, task-spooler, Placements, Run records |
 | #139 line 7 | The page |
-| #65 | Token estimates, Reads of wb's files, the brief of a queued issue, the First Mate |
+| #65 | Token estimates, Reads of wb's files, the brief of a queued issue |

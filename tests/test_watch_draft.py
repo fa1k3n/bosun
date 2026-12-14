@@ -66,6 +66,9 @@ class Draft(unittest.TestCase):
         os.makedirs(os.path.join(cls.dir, 'config'))
         with open(os.path.join(cls.dir, 'config', 'enqueue.md'), 'w') as f:   # the tracker's brief (#132): it queues
             f.write('Issue {n}.\n')
+        # the tracker as there is none, with the command its sessions run: Bosun supplies none (#143)
+        with open(os.path.join(cls.dir, 'config', 'trackers'), 'w') as f:
+            f.write('repo.tracker=example/repo\nrepo.label=issue\nrepo.brief=enqueue.md\nrepo.command=echo {brief}\n')
         cls.env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': cls.dir, 'TZ': 'UTC',
                    'LC_ALL': 'C', 'BOSUN_WEB_DIR': WEB, 'BOSUN_REPO': 'example/repo', 'BOSUN_BOT': 'the-bot',
                    'BOSUN_CONFIG': os.path.join(cls.dir, 'config'), 'BOSUN_PROC': NO_PROC,

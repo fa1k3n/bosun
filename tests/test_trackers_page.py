@@ -133,7 +133,10 @@ class Change(Server):
         self.assertEqual(self.ask('POST', '/api/tracker/set', {'name': 'bosun', 'set': {'issues': 'off', 'needs': 'podman'}}),
                          (200, {'message': 'did set bosun'}))
         self.assertEqual(self.ask('POST', '/api/tracker/remove', {'name': 'bosun'}), (200, {'message': 'did remove bosun'}))
-        self.assertEqual(self.asked_(), ['tracker set bosun issues=off needs=podman', 'tracker remove bosun'])
+        self.assertEqual(self.ask('POST', '/api/tracker/set', {'name': 'bosun', 'set': {'command': 'my-agent --brief {brief}'}}),
+                         (200, {'message': 'did set bosun'}))
+        self.assertEqual(self.asked_(), ['tracker set bosun issues=off needs=podman', 'tracker remove bosun',
+                                         'tracker set bosun command=my-agent --brief {brief}'])
 
     def test_add_from_the_repositories_picked_sets_where_it_is_built_and_its_account(self):
         self.token()
@@ -151,7 +154,8 @@ class Change(Server):
         for body in ({'name': 'Bo sun'}, {}, ['bosun'], {'name': 'bosun', 'set': {'issues': 'maybe'}},
                      {'name': 'bosun', 'set': {'needs': 'a\nb'}}, {'name': 'bosun', 'set': {}},
                      {'name': 'bosun', 'set': {'brief': '/etc/passwd'}}, {'name': 'bosun', 'set': {'tracker': 'a/b'}},
-                     {'name': 'bosun', 'set': {'colour': 'red'}}, {'name': 'bosun', 'set': {'mate': True}}):
+                     {'name': 'bosun', 'set': {'colour': 'red'}}, {'name': 'bosun', 'set': {'mate': 'on'}},
+                     {'name': 'bosun', 'set': {'command': 'a\nb'}}, {'name': 'bosun', 'set': {'command': ''}}):
             self.assertEqual(self.ask('POST', '/api/tracker/set', body)[0], 400, body)
         for body in ({'repo': 'nope'}, {'repo': 'a/b', 'name': 'B'}, {'repo': 'a/b', 'set': {'label': 'x y'}}):
             self.assertEqual(self.ask('POST', '/api/tracker/add', body)[0], 400, body)
@@ -227,6 +231,29 @@ class Brief(Server):
             self.assertIn(self.ask('POST', '/api/tracker/brief', body)[0], (400, 404), body)
         self.assertEqual(self.ask('GET', '/api/tracker/brief?name=nowhere', auth=None)[0], 404)
         self.assertFalse(os.path.exists(self.brief('briefs')))
+
+
+class JobOfATracker(unittest.TestCase):
+    """The page links a job to its own tracker (#132); kept from test_trackers_mate.py when the First Mate left (#143)."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        with open(os.path.join(self.dir, 'trackers'), 'w') as f:
+            f.write('watchbill.tracker=example/watchbill\nwatchbill.label=issue\nbosun.tracker=example/bosun\n')
+        self.env = mock.patch.dict(os.environ, {'BOSUN_CONFIG': self.dir})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        shutil.rmtree(self.dir)
+
+    def test_a_job_of_a_tracker_carries_its_tracker_and_its_issues_link(self):
+        for label, want in (('issue-5', ('example/watchbill', 'https://github.com/example/watchbill/issues/5')),
+                            ('plan-5', ('example/watchbill', 'https://github.com/example/watchbill/issues/5')),
+                            ('issue-5/suite', ('example/watchbill', 'https://github.com/example/watchbill/issues/5')),
+                            ('bosun-12', ('example/bosun', 'https://github.com/example/bosun/issues/12')),
+                            ('bosun-12/suite', ('example/bosun', 'https://github.com/example/bosun/issues/12')),
+                            ('look-727', (None, None))):
+            self.assertEqual(server.tracker_of(label), want, label)
 
 
 if __name__ == '__main__':

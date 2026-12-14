@@ -1,6 +1,7 @@
 """The trackers (#132): where work is queued from, each with its kind, what is queued, its brief, its bot and the
 repositories its work is built in. web/trackers.py is the one reader of their file, ~/.config/bosun/trackers (BOSUN_CONFIG
-for the folder); bosun, the watcher, the First Mate and the page ask it. These tests read and write a folder of their
+for the folder); bosun, the watcher and the page ask it. A tracker's command is what its sessions run (#143): Bosun
+supplies none. These tests read and write a folder of their
 own; nothing of the network is asked."""
 import os
 import shutil
@@ -50,9 +51,10 @@ class File(Base):
         self.assertEqual((t['name'], t['kind'], t['tracker'], t['label'], t['bot']),
                          ('watchbill', 'github', 'fa1k3n/watchbill', 'issue', 'the-bot'))
         self.assertEqual(t['builds_in'], ['fa1k3n/watchbill'])
-        self.assertEqual((t['issues'], t['reviews'], t['mate']), (True, True, True))
+        self.assertEqual((t['issues'], t['reviews']), (True, True))
         self.assertEqual(t['brief'], os.path.join(self.dir, 'enqueue.md'))
         self.assertEqual(t['needs'], '')
+        self.assertEqual(t['command'], '')   # no default: Bosun supplies no command
 
     def test_with_no_file_the_tracker_is_bosun_repo_where_it_is_set(self):
         with mock.patch.dict(os.environ, {'BOSUN_REPO': 'example/repo'}):
@@ -61,18 +63,19 @@ class File(Base):
     def test_each_key_and_its_defaults(self):
         self.file('bosun.kind=github\nbosun.tracker=fa1k3n/bosun\n'
                   'vsc.tracker=fa1k3n/watchbill-vscode\nvsc.builds_in=fa1k3n/watchbill-vscode,fa1k3n/watchbill\n'
-                  'vsc.bot=other-bot\nvsc.issues=off\nvsc.reviews=off\nvsc.mate=off\nvsc.brief=/srv/vsc.md\n'
-                  'vsc.needs=podman,claude\nvsc.label=vsc\n')
+                  'vsc.bot=other-bot\nvsc.issues=off\nvsc.reviews=off\nvsc.brief=/srv/vsc.md\n'
+                  'vsc.needs=podman,claude\nvsc.label=vsc\nvsc.command=my-agent --brief {brief} "#{n} of {repo}"\n')
         ts, problems = trackers.read()
         self.assertEqual(problems, [])
         b, v = ts
         self.assertEqual((b['name'], b['label'], b['bot'], b['builds_in'], b['brief']),
                          ('bosun', 'bosun', 'the-bot', ['fa1k3n/bosun'], os.path.join(self.dir, 'briefs', 'bosun.md')))
-        self.assertEqual((b['issues'], b['reviews'], b['mate']), (True, True, True))
+        self.assertEqual((b['issues'], b['reviews'], b['command']), (True, True, ''))
         self.assertEqual((v['bot'], v['builds_in'], v['brief'], v['needs'], v['label']),
                          ('other-bot', ['fa1k3n/watchbill-vscode', 'fa1k3n/watchbill'], '/srv/vsc.md', 'podman,claude',
                           'vsc'))
-        self.assertEqual((v['issues'], v['reviews'], v['mate']), (False, False, False))
+        self.assertEqual((v['issues'], v['reviews']), (False, False))
+        self.assertEqual(v['command'], 'my-agent --brief {brief} "#{n} of {repo}"')
 
     def test_a_brief_not_from_the_root_is_in_the_config_folder(self):
         self.file('bosun.tracker=fa1k3n/bosun\nbosun.brief=briefs/b.md\n')
@@ -90,11 +93,14 @@ class File(Base):
                 ('bot', 'a bot', 'bot: an account, of letters, digits and dashes'),
                 ('issues', 'yes', 'issues: on or off'),
                 ('reviews', '1', 'reviews: on or off'),
-                ('mate', '', 'mate: on or off'),
+                ('mate', 'on', 'no key mate'),
+                ('command', '', 'command: one line'),
+                ('command', '-', 'command: one line'),
+                ('command', 'a\tb', 'command: one line'),
                 ('brief', '../x.md', 'brief: a file, from / or in the config folder, with no ..'),
                 ('needs', 'a;b', 'needs: words of letters, digits, spaces, dots, dashes, between commas'),
                 ('label', 'Issue', 'label: [a-z0-9-]+, starting with a letter or digit'),
-                ('label', 'plan', 'label: plan is taken (plan, wb, home, delegate)'),
+                ('label', 'plan', 'label: plan is taken (plan, wb, home)'),
                 ('colour', 'red', 'no key colour')):
             with self.subTest(key=key, value=value):
                 self.assertTrue((trackers.refusal(key, value) or '').startswith(why), trackers.refusal(key, value))
@@ -133,7 +139,7 @@ class Queries(Base):
                   'bosun.tracker=fa1k3n/bosun\nbosun.needs=podman\n'
                   'vsc.tracker=fa1k3n/watchbill-vscode\nvsc.builds_in=fa1k3n/watchbill-vscode,fa1k3n/bosun\n'
                   'vsc.bot=vsc-bot\n'
-                  'quiet.tracker=fa1k3n/quiet\nquiet.mate=off\n')
+                  'quiet.tracker=fa1k3n/quiet\n')
         self.ts = trackers.read()[0]
 
     def test_the_tracker_of_a_session(self):
@@ -161,10 +167,6 @@ class Queries(Base):
         self.assertEqual(trackers.find(trackers.read()[0], '12'),
                          (None, 'no tracker is labelled issue; name one: <name>#12'))
 
-    def test_the_mate_watches_the_builds_in_of_the_trackers_with_mate_on_once_each_in_order(self):
-        self.assertEqual(trackers.mate(self.ts), [('fa1k3n/watchbill', 'the-bot'), ('fa1k3n/bosun', 'the-bot'),
-                                                  ('fa1k3n/watchbill-vscode', 'vsc-bot')])
-
     def test_the_main_tracker_is_the_one_labelled_issue(self):
         self.assertEqual(trackers.main_of(self.ts)['name'], 'watchbill')
         self.file('bosun.tracker=fa1k3n/bosun\n')
@@ -175,14 +177,14 @@ class Program(Base):
     def test_watch_gives_the_watcher_a_line_a_tracker(self):
         self.file('watchbill.tracker=fa1k3n/watchbill\nwatchbill.label=issue\nwatchbill.brief=/b/enqueue.md\n'
                   'vsc.tracker=fa1k3n/watchbill-vscode\nvsc.builds_in=fa1k3n/watchbill-vscode,fa1k3n/bosun\n'
-                  'vsc.reviews=off\nvsc.needs=podman,claude\n')
+                  'vsc.reviews=off\nvsc.needs=podman,claude\nvsc.command=my-agent {brief}\n')
         r = self.run_('watch')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines(), [
-            '\t'.join(['watchbill', 'issue', 'github', 'fa1k3n/watchbill', 'the-bot', 'on', 'on', 'on', '/b/enqueue.md',
-                       '-', 'fa1k3n/watchbill']),
-            '\t'.join(['vsc', 'vsc', 'github', 'fa1k3n/watchbill-vscode', 'the-bot', 'on', 'off', 'on',
-                       os.path.join(self.dir, 'briefs', 'vsc.md'), 'podman,claude',
+            '\t'.join(['watchbill', 'issue', 'github', 'fa1k3n/watchbill', 'the-bot', 'on', 'on', '/b/enqueue.md',
+                       '-', '-', 'fa1k3n/watchbill']),
+            '\t'.join(['vsc', 'vsc', 'github', 'fa1k3n/watchbill-vscode', 'the-bot', 'on', 'off',
+                       os.path.join(self.dir, 'briefs', 'vsc.md'), 'my-agent {brief}', 'podman,claude',
                        'fa1k3n/watchbill-vscode fa1k3n/bosun'])])
 
     def test_why_says_what_is_left_out(self):
@@ -192,10 +194,13 @@ class Program(Base):
 
     def test_find_and_job_and_main_for_bosun(self):
         self.file('watchbill.tracker=fa1k3n/watchbill\nwatchbill.label=issue\nwatchbill.brief=/b/enqueue.md\n'
-                  'bosun.tracker=fa1k3n/bosun\n')
+                  'bosun.tracker=fa1k3n/bosun\nbosun.command=my-agent --brief {brief}\n')
         r = self.run_('find', 'bosun#12')
         self.assertEqual(r.stdout, '\t'.join(['bosun', '12', 'fa1k3n/bosun', 'the-bot',
-                                              os.path.join(self.dir, 'briefs', 'bosun.md'), '-', 'bosun']) + '\n')
+                                              os.path.join(self.dir, 'briefs', 'bosun.md'), '-', 'bosun',
+                                              'my-agent --brief {brief}']) + '\n')
+        r = self.run_('find', 'watchbill#1')   # no command: - in its place
+        self.assertTrue(r.stdout.endswith('\twatchbill\t-\n'), r.stdout)
         r = self.run_('find', 'x#1')
         self.assertEqual((r.returncode, r.stdout, r.stderr), (2, '', 'no tracker x (bosun tracker lists them)\n'))
         r = self.run_('job', 'issue-798')
@@ -205,15 +210,17 @@ class Program(Base):
 
     def test_list_says_each_tracker_on_a_line(self):
         self.file('watchbill.tracker=fa1k3n/watchbill\nwatchbill.label=issue\nwatchbill.brief=/b/enqueue.md\n'
-                  'vsc.tracker=fa1k3n/watchbill-vscode\nvsc.issues=off\nvsc.reviews=off\nvsc.brief=/b/vsc.md\n')
+                  'vsc.tracker=fa1k3n/watchbill-vscode\nvsc.issues=off\nvsc.reviews=off\nvsc.brief=/b/vsc.md\n'
+                  'vsc.command=my-agent --brief {brief}\n')
         r = self.run_('list')
         self.assertEqual(r.returncode, 0, r.stderr)
         lines = r.stdout.splitlines()
-        self.assertEqual(lines[0].split(), ['NAME', 'KIND', 'TRACKER', 'BUILDS', 'IN', 'QUEUES', 'MATE', 'BRIEF'])
+        self.assertEqual(lines[0].split(), ['NAME', 'KIND', 'TRACKER', 'BUILDS', 'IN', 'QUEUES', 'BRIEF', 'COMMAND'])
         self.assertEqual(lines[1].split(), ['watchbill', 'github', 'fa1k3n/watchbill', 'fa1k3n/watchbill',
-                                            'issues,reviews', 'on', '/b/enqueue.md'])
+                                            'issues,reviews', '/b/enqueue.md', '(none:', 'bosun', 'tracker', 'set',
+                                            'watchbill', 'command=...)'])
         self.assertEqual(lines[2].split(), ['vsc', 'github', 'fa1k3n/watchbill-vscode', 'fa1k3n/watchbill-vscode',
-                                            'nothing', 'on', '/b/vsc.md'])
+                                            'nothing', '/b/vsc.md', 'my-agent', '--brief', '{brief}'])
 
     def test_add_writes_the_tracker_and_the_one_there_by_default(self):
         r = self.run_('add', 'fa1k3n/Watchbill-VSCode')
@@ -241,7 +248,7 @@ class Program(Base):
                                 (('other/other',), 1, 'bosun tracker add: the label other is tracker x\'s'),
                                 (('nope',), 2, 'bosun tracker add: nope is not owner/name'),
                                 (('a/b', 'Bad'), 2, 'bosun tracker add: a name is [a-z0-9-]+, not Bad'),
-                                (('a/plan',), 2, 'bosun tracker add: label: plan is taken (plan, wb, home, delegate)')):
+                                (('a/plan',), 2, 'bosun tracker add: label: plan is taken (plan, wb, home)')):
             with self.subTest(args=args):
                 r = self.run_('add', *args)
                 self.assertEqual((r.returncode, r.stderr.strip()), (code, why))
@@ -249,13 +256,14 @@ class Program(Base):
 
     def test_set_changes_a_tracker_and_refuses_a_bad_value(self):
         self.file('bosun.tracker=fa1k3n/bosun\n')
-        r = self.run_('set', 'bosun', 'issues=off', 'needs=podman')
+        r = self.run_('set', 'bosun', 'issues=off', 'needs=podman', 'command=my-agent --brief {brief}')
         p = os.path.join(self.dir, 'trackers')
-        self.assertEqual((r.returncode, r.stdout), (0, f'set bosun issues=off needs=podman in {p}\n'))
+        self.assertEqual((r.returncode, r.stdout),
+                         (0, f'set bosun issues=off needs=podman command=my-agent --brief {{brief}} in {p}\n'))
         t = trackers.read()[0][0]
-        self.assertEqual((t['issues'], t['needs']), (False, 'podman'))
+        self.assertEqual((t['issues'], t['needs'], t['command']), (False, 'podman', 'my-agent --brief {brief}'))
         before = self.text()
-        for args, code in ((('bosun', 'issues=maybe'), 2), (('bosun', 'colour=red'), 2), (('nobody', 'issues=on'), 2),
+        for args, code in ((('bosun', 'issues=maybe'), 2), (('bosun', 'colour=red'), 2), (('bosun', 'mate=on'), 2), (('nobody', 'issues=on'), 2),
                            (('bosun',), 2)):
             r = self.run_('set', *args)
             self.assertEqual(r.returncode, code, args)
@@ -278,27 +286,22 @@ class Program(Base):
 
 
 class Migrate(Base):
-    def test_the_repository_and_the_delegate_repositories_become_trackers(self):
-        r = self.run_('migrate', 'example/watchbill', 'example/watchbill example/bosun example/Watchbill.VSCode')
+    """BOSUN_DELEGATE_REPOS was the First Mate's, which left Bosun (#143): only BOSUN_REPO becomes a tracker."""
+    def test_the_repository_becomes_the_tracker_labelled_issue_and_it_needs_a_command(self):
+        r = self.run_('migrate', 'example/watchbill')
         self.assertEqual(r.returncode, 0, r.stderr)
         p = os.path.join(self.dir, 'trackers')
-        self.assertEqual(r.stdout, f'wrote {p}: watchbill (queues issues and reviews), bosun and watchbill-vscode '
-                                   f'(the First Mate watches them; nothing is queued from them)\n')
+        self.assertEqual(r.stdout, f'wrote {p}: watchbill (queues issues and reviews once it has a command: '
+                                   f'bosun tracker set watchbill command=...)\n')
         ts = trackers.read()[0]
-        self.assertEqual([(t['name'], t['tracker'], t['label'], t['issues'], t['reviews'], t['mate']) for t in ts],
-                         [('watchbill', 'example/watchbill', 'issue', True, True, True),
-                          ('bosun', 'example/bosun', 'bosun', False, False, True),
-                          ('watchbill-vscode', 'example/Watchbill.VSCode', 'watchbill-vscode', False, False, True)])
+        self.assertEqual([(t['name'], t['tracker'], t['label'], t['issues'], t['reviews'], t['command']) for t in ts],
+                         [('watchbill', 'example/watchbill', 'issue', True, True, '')])
         self.assertEqual(ts[0]['brief'], os.path.join(self.dir, 'enqueue.md'))
-
-    def test_the_repository_not_among_the_delegate_ones_has_the_mate_off(self):
-        self.run_('migrate', 'example/repo', 'example/bosun')
-        ts = trackers.read()[0]
-        self.assertEqual([(t['name'], t['mate']) for t in ts], [('repo', False), ('bosun', True)])
+        self.assertNotIn('mate', self.text())
 
     def test_a_file_there_is_left_as_it_is(self):
         self.file('a.tracker=x/a\n')
-        r = self.run_('migrate', 'example/repo', 'example/bosun')
+        r = self.run_('migrate', 'example/repo')
         self.assertEqual((r.returncode, r.stdout), (0, ''))
         self.assertEqual(self.text(), 'a.tracker=x/a\n')
 

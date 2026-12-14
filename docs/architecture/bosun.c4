@@ -1,4 +1,4 @@
-// Bosun's containers and the server's components (#140), drawn from main at 9e912bf. Each container says what it does,
+// Bosun's containers and the server's components (#140), drawn from main at 9e912bf and brought to #143. Each container says what it does,
 // its technology and on which machine it runs; each component names its files under `paths`. Where today's main
 // differs from what it should be (#137, #139, #65, CLAUDE.md), the element carries #difference and says why under
 // `difference`. The records each keeps are in records.c4, the interfaces in interfaces.c4.
@@ -6,22 +6,22 @@
 model {
 
   bosun = system 'Bosun' {
-    description 'What an IT organisation runs so its teams can work with AI agents: where and when jobs run, the services the work comes from and goes to, a view of each person their own jobs, and a First Mate. It calls wb and holds no rule of the work'
+    description "What an IT organisation runs so its teams can work with AI agents: where and when jobs run, the services the work comes from and goes to, a pool for each person's long-running jobs, and a view of each person their own jobs. It calls wb and holds no rule of the work, and never starts a model itself (#143)"
 
     command = container 'The command' {
       #difference
-      technology 'POSIX shell (#!/bin/sh), one file of 1,117 lines; bash completion; on the build server'
-      description 'bosun: every word a person or a script uses (show, out, attach, stop, move, build, session, run, queue, backend, enqueue, plan, delegate, …), and the jobs the queues run (run-build, run-session, run-plan, run-hold), which place a job on a backend and open its window. It runs the Python modules of web/ as programs for every rule it does not keep itself'
+      technology 'POSIX shell (#!/bin/sh), one file of 1,244 lines; bash completion; on the build server'
+      description "bosun: every word a person or a script uses (show, out, attach, stop, move, build, session, run, queue, backend, tracker, enqueue, plan, …), and the jobs the queues run (run-build, run-session, run-plan, run-hold), which place a job on a backend and open its window. A session runs the command it is given; bosun run --detach starts a person's long-running job outside the slots. It runs the Python modules of web/ as programs for every rule it does not keep itself"
       metadata {
         paths ['bosun', 'bosun.bash']
-        difference 'The core is shell that calls eleven Python modules (#139 line 3); it acts as whoever runs it, and logs every stop, move and delegation as "by the owner" (#137 lines 4 and 7); it hard-wires fa1k3n/watchbill, fa1k3n-bot, the checkout ~/Documents/github/watchbill and the tmux session watchbill (#137 line 8); it starts claude --model opus itself (#65; #137 line 8); its comments on an issue name the build server (hostname -s), for the owner with #137 line 1'
+        difference 'The core is shell that calls eleven Python modules (#139 line 3); it acts as whoever runs it, and logs every stop and move as "by the owner" (#137 lines 4 and 7); it hard-wires fa1k3n/watchbill, fa1k3n-bot, the checkout ~/Documents/github/watchbill and the tmux session watchbill (#137 line 8); its comments on an issue name the build server (hostname -s), for the owner with #137 line 1'
       }
     }
 
     queues = container 'The queues' {
       #difference
       technology 'task-spooler: three servers, builds.sock, sessions.sock and plans.sock in /var/tmp/bosun; on the build server'
-      description 'builds (heavy builds), sessions (Claude sessions and bosun run) and plans (planner rounds of wb). Each runs its jobs in order on its slots, which the watcher sets to what fits the host and the backends (tsp -S). Its state is in the memory of its server'
+      description "builds (heavy builds), sessions (a person's command in a window, and bosun run) and plans (planner rounds of wb). Each runs its jobs in order on its slots, which the watcher sets to what fits the host and the backends (tsp -S). Its state is in the memory of its server"
       metadata {
         paths ['bosun']
         difference "task-spooler is one machine's queue, and Bosun works around it: a placeholder job holds a slot for bosun run, a job finds its own id by its pid (tsp -p), labels are read from tsp -l's text, a reader that stops freezes a queue (2026-12-08), ids start again after a restart, and a job that waits for a backend holds a slot meanwhile (#139 line 4)"
@@ -31,27 +31,17 @@ model {
     watcher = container 'The watcher' {
       #difference
       technology 'POSIX shell, bosun watch, with Python modules; a systemd user timer every 2 minutes (bosun-watch.timer); on the build server'
-      description 'One pass: checks the backends and sets the slots, forgets old jobs, queues an issue assigned to the bot or a review requested from it, takes a closed issue out of the queue, closes the window of a finished session, marks a stalled one and finds a question, says [started] and [planned], keeps the figures of the charts, notifies a row that waits for a person, checks GitHub for the First Mate and lists leftovers. Every act is a line of its log'
+      description 'One pass: checks the backends and sets the slots, forgets old jobs, queues, from each tracker that has a command, an issue assigned to its bot or a review requested from it, takes a closed issue out of the queue, closes the window of a finished session, marks a stalled one and finds a question, says [started] and [planned], keeps the figures of the charts, notifies a row that waits for a person and lists leftovers. Every act is a line of its log'
       metadata {
         paths ['bosun', 'bosun-watch.service', 'bosun-watch.timer', 'web/kpi.py', 'web/waits.py', 'web/notify.py']
         difference "The same shell file as the command (#139 line 3); its rules of when a session is finished read our own process: the bot's approval, Request changes, [session] waits for the owner, [blocked] (#137 line 9; #65, when watchbill's #649 to #651 land); waits.py fetch and notify.py pass import the whole of server.py; its [started] and [dequeued] name the build server (hostname -s), for the owner with #137 line 1"
       }
     }
 
-    mate = container 'The First Mate' {
-      #difference
-      technology 'Claude Code (claude --model opus) in the tmux window delegate, outside the queues; on the build server'
-      description "Acts for a person while they are away, within the autonomy set (watch, recommend, act), and never merges, signs or accepts. bosun delegate start opens its window and types \"Read /var/tmp/delegate-brief.md and run it.\"; the watcher does its waiting and types each change as one line \"[bosun] …\". Its brief and habits come from the skill delegate, which is not in this repository"
-      metadata {
-        paths ['web/delegate.py']
-        difference 'Started as claude --model opus by Bosun, not through wb (#65; #137 line 8); the repositories it reads, the owner whose answers count (fa1k3n) and the [decide] habit are hard-wired defaults (#137 lines 8 and 9); its skill and brief live outside the product (#137 line 9)'
-      }
-    }
-
     server = container 'The server' {
       #difference
       technology "Python 3, the standard library's http.server (ThreadingHTTPServer); the systemd user service bosun-web; on the build server, 127.0.0.1:8642 by default"
-      description 'bosun web: serves the page and its API, pushes the state as Server-Sent Events every few seconds, keeps samples of the host, and runs bosun for each act (stop, move, settings, backends, delegation). The modules of web/ beside it hold the rules the command and the watcher run too'
+      description "bosun web: serves the page and its API, pushes the state as Server-Sent Events every few seconds, keeps samples of the host, and runs bosun for each act (stop, a long-running job's stop, move, backends, trackers). The modules of web/ beside it hold the rules the command and the watcher run too"
       metadata {
         paths ['web/server.py', 'bosun-web.service']
         difference "http.server, which Python's documents say is not for production, with one shared token and no login, roles, sessions, origin check or HTTPS (#139 line 2; #137 lines 4 to 6)"
@@ -59,7 +49,7 @@ model {
 
       handler = component 'HTTP handler and routes' {
         #difference
-        description 'Handler.do_GET and do_POST: the static files, the read routes, the two streams, and the five acts; every route of interfaces.c4'
+        description 'Handler.do_GET and do_POST: the static files, the read routes, the two streams, and the acts; every route of interfaces.c4'
         metadata {
           paths ['web/server.py']
           difference 'Every GET is open to whoever reaches the port, the windows, logs and report heads included; an act needs only the one token, over plain HTTP (#137 lines 4 and 6; #139 line 2)'
@@ -67,7 +57,7 @@ model {
       }
 
       hub = component 'The state and its stream' {
-        description 'Hub, collect, detail and job_log: the queues, the watcher files, the reports, the backends, the outside sessions, Waits for you, the charts, worked out each few seconds and pushed on change'
+        description "Hub, collect, detail and job_log: the queues, the watcher files, the reports, the backends, the outside sessions, each person's long-running jobs and the pool (long, long_pool), the trackers, Waits for you, the charts, worked out each few seconds and pushed on change"
         metadata {
           paths ['web/server.py']
         }
@@ -75,7 +65,7 @@ model {
 
       acts = component 'The acts' {
         #difference
-        description 'change_settings, stop_job, move_job, delegate_action and backend_action: each checks the token (Bearer, compared in constant time), checks its words, and runs bosun; only change_settings writes a file itself'
+        description "change_settings, stop_job, stop_long, move_job, backend_action, tracker_action, brief_write, long_action and github_action: each checks the token (Bearer, compared in constant time), checks its words, and runs bosun or gh; change_settings writes the settings, brief_write a tracker's brief, and long_action a pin or an unpin record, themselves"
         metadata {
           paths ['web/server.py']
           difference 'One shared token, BOSUN_WEB_TOKEN, stands for every person; the log names "the page at <address>", not who (#137 line 4)'
@@ -116,7 +106,7 @@ model {
       }
 
       resources = component 'Resources' {
-        description 'What each kind of job needs, what fits the host, the warnings, Claude usage from the status line, the token of web.env'
+        description 'What each kind of job needs, what fits the host, the pool of long-running jobs, the warnings, Claude usage from the status line, the token of web.env'
         metadata {
           paths ['web/resources.py']
           words ['slots', 'room', 'get', 'check', 'statusline']
@@ -140,7 +130,7 @@ model {
       }
 
       outside = component 'Sessions outside the queues' {
-        description 'Finds in /proc the wb start, claude and Ollama runners no queue started, their memory and state, and what a session in a window waits on'
+        description "Finds in /proc the wb start, claude and Ollama runners no queue started, their memory and state, and what a session in a window waits on. A process under a long-running job's unit is that job's, not outside the queues"
         metadata {
           paths ['web/outside.py']
           words ['list', 'pass']
@@ -188,21 +178,34 @@ model {
         }
       }
 
-      delegateRules = component 'Agent delegation' {
-        #difference
-        description "The First Mate's state (delegate.json), its autonomy and texts, and the check of GitHub: open pull requests, the issues awaited, new issues, and the owner's answers to the bot's [decide]"
+      longRules = component 'Long-running jobs' {
+        description "A person's long-running jobs (#143): the pool's check, their records written once (start, pin, unpin), and what runs now, its memory and CPU time, read from /proc by each process's cgroup"
         metadata {
-          paths ['web/delegate.py']
-          words ['start', 'autonomy', 'stop', 'check', 'pass', 'show']
-          difference 'BOSUN_DELEGATE_REPOS, BOSUN_OWNER (fa1k3n) and BOSUN_BOT (fa1k3n-bot) default to our own accounts, and [decide] is our habit (#137 lines 8 and 9)'
+          paths ['web/longjobs.py']
+          words ['check', 'record', 'state', 'list', 'mine']
+        }
+      }
+
+      trackerRules = component 'Trackers' {
+        description "The one reader of the trackers file (#132): each tracker's repository, bot, brief, needs, label and command, the command its sessions run. With no command a tracker queues nothing: Bosun supplies none (#143)"
+        metadata {
+          paths ['web/trackers.py']
+          words ['list', 'add', 'set', 'remove', 'watch', 'why', 'find', 'job', 'main', 'migrate']
+        }
+      }
+
+      githubConnect = component 'Connect with GitHub' {
+        description "The page's Add of a tracker (#132): gh's device flow, the accounts gh holds, the repositories one sees, a logout. gh keeps the tokens; Bosun never holds, shows or logs one"
+        metadata {
+          paths ['web/github.py']
         }
       }
     }
 
     page = container 'The page' {
       #difference
-      technology "Plain JavaScript (2,647 lines building HTML with innerHTML), HTML, Tailwind CSS compiled once and committed; in a person's browser, on a desk or a phone"
-      description 'The dashboard: Activity (Running, Queued, History, Waits for you), the charts, a job pane with its log or window, Resources, Settings and Backends; it acts by the routes of the API, asking the token once and keeping it in the browser'
+      technology "Plain JavaScript (2,930 lines building HTML with innerHTML), HTML, Tailwind CSS compiled once and committed; in a person's browser, on a desk or a phone"
+      description "The dashboard: Activity (Running, Queued, History, Waits for you), a person's long-running jobs under Running with Stop and Pin, a pinned job as an icon in the header, the charts, a job pane with its log or window, Resources, Settings, Trackers and Backends; it acts by the routes of the API, asking the token once and keeping it in the browser"
       metadata {
         paths ['web/app.js', 'web/index.html', 'web/app.css', 'web/input.css', 'web/build-css.sh', 'web/icon-180.png', 'web/icon-512.png', 'web/manifest.webmanifest']
         difference "Its CSS is compiled by Tailwind fetched from npm (build-css.sh), not a distribution package; app.js is one file building HTML with innerHTML (#139 line 7); the token is kept in localStorage (#137 lines 4 and 5)"
@@ -221,16 +224,16 @@ model {
   }
 
   // ---- the people ----
-  itAdmin -> bosun.page 'sets resources, backends and the autonomy; stops and moves jobs' {
+  itAdmin -> bosun.page 'sets resources, the pool, backends and trackers; stops and moves jobs' {
     technology 'a browser, with the token'
   }
-  teamPerson -> bosun.page 'follows Running, Queued, History and Waits for you' {
+  teamPerson -> bosun.page 'follows Running, Queued, History and Waits for you; stops and pins a long-running job' {
     technology 'a browser, on a desk or a phone'
   }
-  itAdmin -> bosun.command 'bosun backend, clear, stop, move, delegate, watch -n' {
+  itAdmin -> bosun.command 'bosun backend, tracker, clear, stop, move, watch -n' {
     technology 'a terminal on the build server'
   }
-  teamPerson -> bosun.command 'bosun, out, attach, run, queue --mine, enqueue, plan' {
+  teamPerson -> bosun.command 'bosun, out, attach, session, run, run --detach, stop l:, queue --mine, enqueue, plan' {
     technology 'a terminal on the build server, or ssh to it'
   }
   itAdmin -> bosun.installer 'runs ./install.sh'
@@ -244,18 +247,17 @@ model {
     technology 'task-spooler'
   }
   bosun.queues -> taskSpooler 'is three servers of'
-  bosun.command -> tmux 'opens windows, types the commands and the brief, sends /exit, reads, attaches' {
+  bosun.command -> tmux "opens windows, types a session's command and wb start planner, sends /exit, reads, attaches" {
     technology 'tmux new-window, send-keys, capture-pane, list-windows, display-message, kill-window, attach'
-  }
-  bosun.command -> runners 'starts claude --model opus in a window, for a queued session' {
-    #difference
-    technology 'tmux send-keys'
   }
   bosun.command -> backends 'places sessions and builds; copies a brief; opens, reads, stops and attaches there' {
     technology 'ssh'
   }
   bosun.command -> systemd 'caps a build: a scope with MemoryMax and no swap' {
     technology 'systemd-run --user --scope'
+  }
+  bosun.command -> systemd "bosun run --detach: starts a person's long-running job, a transient user service bosun-long-<user>:<label>, MemoryMax the pool's cap and no swap, its output appended to its log; bosun stop l: stops it" {
+    technology 'systemd-run --user --collect --unit; systemctl --user stop'
   }
   bosun.command -> wb 'bosun plan: wb add --from github, wb plan -b; types wb start planner in a window' {
     technology 'a process, in the checkout'
@@ -265,13 +267,13 @@ model {
     technology 'a process; git for-each-ref, git show'
   }
   bosun.command -> gh 'enqueue, stop and plan: assigns and unassigns the bot, comments as the bot, reads a title'
-  bosun.command -> bosun.mate 'bosun delegate start and stop: opens its window, types the brief, sends /exit'
   bosun.command -> bosun.server.backendRules 'runs backends.py'
   bosun.command -> bosun.server.resources 'runs resources.py'
   bosun.command -> bosun.server.eta 'runs eta.py'
   bosun.command -> bosun.server.runs 'runs runs.py'
   bosun.command -> bosun.server.outside 'runs outside.py list'
-  bosun.command -> bosun.server.delegateRules 'runs delegate.py'
+  bosun.command -> bosun.server.longRules 'runs longjobs.py'
+  bosun.command -> bosun.server.trackerRules 'runs trackers.py'
   bosun.command -> bosun.server.waits 'runs waits.py head'
   bosun.command -> bosun.server 'bosun web: execs server.py'
 
@@ -282,13 +284,10 @@ model {
   bosun.watcher -> bosun.queues 'sets the slots, forgets old jobs, takes a closed issue out, reads' {
     technology 'tsp -S -r -l -i'
   }
-  bosun.watcher -> bosun.command 'bosun enqueue <issue>'
+  bosun.watcher -> bosun.command "bosun enqueue <issue>, which runs its tracker's command"
   bosun.watcher -> gh 'reads issues, pull requests, events, reviews, comments, the project; comments as the bot; clears a review request'
-  bosun.watcher -> tmux 'reads windows, closes finished ones, types to a draft session and to the First Mate' {
+  bosun.watcher -> tmux 'reads windows, closes finished ones, types to a draft session' {
     technology 'tmux capture-pane, kill-window, list-windows, send-keys'
-  }
-  bosun.watcher -> bosun.mate 'types one line for each change, [bosun] …' {
-    technology 'tmux send-keys'
   }
   bosun.watcher -> backends 'checks each every 10 minutes; reads reports and windows there' {
     technology 'ssh'
@@ -302,7 +301,7 @@ model {
   }
   bosun.watcher -> bosun.server.backendRules 'runs backends.py pass and slots'
   bosun.watcher -> bosun.server.outside 'runs outside.py pass'
-  bosun.watcher -> bosun.server.delegateRules 'runs delegate.py pass'
+  bosun.watcher -> bosun.server.trackerRules 'runs trackers.py watch: each tracker, its bot and its command'
   bosun.watcher -> bosun.server.kpi 'runs kpi.py fetch'
   bosun.watcher -> bosun.server.waits 'runs waits.py fetch'
   bosun.watcher -> bosun.server.notify 'runs notify.py pass'
@@ -312,20 +311,17 @@ model {
   }
   bosun.server.kpi -> gh 'issue list, project item-list, comments'
   bosun.server.waits -> gh 'pr view, for the pull requests the reports name'
-  bosun.server.delegateRules -> gh 'pull requests, issues, a search, comments, of three repositories'
+  bosun.server.githubConnect -> gh "auth login --web (the device flow), auth status, auth switch, auth logout; user/repos with one account's token in a child's GH_TOKEN"
   bosun.server.backendRules -> backends 'one check: wb --version, wb check, the OS, podman, claude, ollama, load, cores' {
     technology 'ssh'
   }
   bosun.server.backendRules -> wb 'reads wb --version as text, and the exit of wb check' {
     #difference
   }
-  bosun.server.outside -> host 'reads /proc: command lines, states, memory, terminals, environments'
-
-  // ---- the First Mate ----
-  bosun.mate -> runners 'is a session of'
-  bosun.mate -> gh 'reads and writes as the bot, as its brief says'
-  bosun.mate -> bosun.command 'bosun delegate, bosun delegate check'
-  bosun.mate -> ntfy "the skill's own pushes, Done and Not clear: outside Bosun's code"
+  bosun.server.outside -> host 'reads /proc: command lines, states, memory, terminals, environments, cgroups'
+  bosun.server.longRules -> host "reads /proc: each process's cgroup, memory and CPU time, for a long-running job's"
+  bosun.server.longRules -> bosun.server.outside 'imports, for the process table and the unit of a cgroup'
+  bosun.server.longRules -> bosun.server.resources 'imports, for the pool'
 
   // ---- the server ----
   systemd -> bosun.server 'runs bosun web' {
@@ -338,9 +334,11 @@ model {
   bosun.server.handler -> bosun.server.hub 'the state, a detail, a log'
   bosun.server.handler -> bosun.server.acts 'an act'
   bosun.server.handler -> bosun.server.samples 'the samples'
-  bosun.server.acts -> bosun.command 'runs bosun stop, move, delegate and backend' {
-    technology 'a process, with BOSUN_STOP_FROM, BOSUN_MOVE_FROM or BOSUN_DELEGATE_FROM'
+  bosun.server.acts -> bosun.command 'runs bosun stop (l:<user>:<label> for a long-running job), move, backend and tracker' {
+    technology 'a process, with BOSUN_STOP_FROM or BOSUN_MOVE_FROM'
   }
+  bosun.server.acts -> bosun.server.longRules 'writes a pin or an unpin record'
+  bosun.server.acts -> bosun.server.githubConnect "Connect with GitHub's acts"
   bosun.server.acts -> bosun.server.resources 'writes the settings, checks the token'
   bosun.server.hub -> bosun.server.eta 'imports'
   bosun.server.hub -> bosun.server.resources 'imports'
@@ -348,7 +346,9 @@ model {
   bosun.server.hub -> bosun.server.buildlog 'imports'
   bosun.server.hub -> bosun.server.outside 'imports'
   bosun.server.hub -> bosun.server.waits 'imports'
-  bosun.server.hub -> bosun.server.delegateRules 'imports'
+  bosun.server.hub -> bosun.server.longRules 'imports'
+  bosun.server.hub -> bosun.server.trackerRules 'imports'
+  bosun.server.hub -> bosun.server.githubConnect 'imports'
   bosun.server.hub -> bosun.server.question 'imports'
   bosun.server.hub -> bosun.server.backendRules 'imports'
   bosun.server.hub -> bosun.server.runs 'imports'
@@ -380,7 +380,7 @@ model {
     technology "Claude Code's status line command"
   }
 
-  // ---- the sessions Bosun starts ----
+  // ---- the sessions: a person's command, or a tracker's, in a window ----
   runners -> bosun.command 'a session queues its builds: bosun buildwait, bosun out' {
     technology 'as enqueue.md asks'
   }

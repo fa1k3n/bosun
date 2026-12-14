@@ -1,4 +1,5 @@
-// Bosun in its landscape (#140): the people and the systems around it, drawn from the code on main at 9e912bf.
+// Bosun in its landscape (#140): the people and the systems around it, drawn from the code on main at 9e912bf and
+// brought to #143, where Bosun stops starting a model and the First Mate leaves it.
 // Bosun's model stands alone: it does not import fa1k3n/watchbill's model, so `wb` is a system of its own here, and
 // Bosun reads it only as the processes and files named in interfaces.c4. Joining Watchbill's whole model (its
 // docs/architecture/REPOS and whole.sh, as the extension and the adapters are joined) is a later step.
@@ -8,11 +9,11 @@
 model {
 
   itAdmin = person 'IT' {
-    description 'Runs and administers Bosun for an organisation: installs it, sets its resources, backends and the First Mate, stops and moves jobs. Today the owner, alone'
+    description 'Runs and administers Bosun for an organisation: installs it, sets its resources, the pool of long-running jobs, backends and trackers, stops and moves jobs. Today the owner, alone'
   }
 
   teamPerson = person "A team's person" {
-    description "Follows their own jobs across every repository and machine, and is reached when away. Today the owner, who is IT too"
+    description "Follows their own jobs across every repository and machine, runs their own long-running jobs, and is reached when away. Today the owner, who is IT too"
   }
 
   wb = system 'wb' {
@@ -37,22 +38,27 @@ model {
 
   runners = system 'Model runners' {
     technology 'Claude Code (claude), and the runners of the organisation file'
-    description 'The agents that do the work. wb starts them for its roles (wb start); Bosun today also starts claude itself, in a tmux window, for a queued session and for the First Mate'
+    description 'The agents that do the work. wb starts them for its roles (wb start). Bosun never starts one itself (#143): a session runs the command a person or their tracker gives, which may start one'
   }
 
   tmux = system 'tmux' {
     technology 'the tmux session watchbill, on the build server and on each backend'
-    description 'Holds a window for each session, planner round and the First Mate, shared with the person who attaches to it'
+    description 'Holds a window for each session and planner round, shared with the person who attaches to it'
   }
 
   systemd = system 'systemd, the user manager' {
-    technology 'user units, systemd-run --user --scope'
-    description "Runs the watcher's timer and the server's service, and caps a build's memory in a scope of its own"
+    technology 'user units, systemd-run --user --scope, systemd-run --user --unit'
+    description "Runs the watcher's timer and the server's service, caps a build's memory in a scope of its own, and runs each person's long-running job as a transient user service under the pool's memory cap"
   }
 
   host = system 'The host' {
     technology 'Linux: /proc, /proc/vmstat, the rpm database, /etc/os-release'
     description 'The build server itself: its memory, cores, load, processes and the packages installed'
+  }
+
+  firstMate = system 'The First Mate' {
+    technology 'a tool of its own, fa1k3n/first-mate; not part of Bosun'
+    description "Acts for one person while they are away: watches their pull requests, asks them by comment, acts within their limits. It left Bosun (#143). On Bosun it may run as one of that person's long-running jobs, as any command does; it knows nothing of Bosun's inside, and Bosun nothing of what it does"
   }
 
   taskSpooler = library 'task-spooler' {
@@ -65,11 +71,14 @@ model {
     description 'Every call of Bosun to the forge goes through it; it keeps the tokens in its own store'
   }
 
-  itAdmin -> bosun 'administers: settings, backends, the First Mate, stop and move'
-  teamPerson -> bosun 'follows their jobs, on the page and with the command'
+  itAdmin -> bosun 'administers: settings, the pool, backends, trackers, stop and move'
+  teamPerson -> bosun 'follows their jobs, starts and pins their long-running jobs, on the page and with the command'
   bosun -> teamPerson 'notifies when a job waits for them, through ntfy'
   runners -> wb 'run under wb start, in its view'
   wb -> forge 'reads a job in, pushes its records'
   gh -> forge 'calls, as the owner or as the bot'
+  teamPerson -> firstMate 'runs for themselves, here as a long-running job if they choose'
+  firstMate -> forge "watches the person's pull requests, on its own"
+  systemd -> firstMate "may run, as a person's long-running job, knowing nothing of it"
 
 }

@@ -32,7 +32,7 @@ model {
     watchLog = record "The watcher's log" {
       #appended
       technology '/var/tmp/bosun/watch/watch.log'
-      description 'One line an act, with its time: queued, started, finished, stopped, moved, stalled, a question, a notification, a backend, the First Mate. The history of sessions past BOSUN_KEEP, the ETA and the charts are worked out from it'
+      description "One line an act, with its time: queued, started, finished, stopped, moved, stalled, a question, a notification, a backend, a tracker left out, a long-running job stopped. The history of sessions past BOSUN_KEEP, the ETA and the charts are worked out from it"
     }
 
     issuesList = record "The issues' list" {
@@ -65,12 +65,6 @@ model {
       description 'What the watcher has done or seen, so that it acts once: some written once, some changed or removed (.hash, .stalled, .question, blocked-, assigned-), cleaned appended'
     }
 
-    delegateState = record "Agent delegation's state" {
-      #changed
-      technology '/var/tmp/bosun/delegate.json, with delegate.json.lock'
-      description 'On or off, since when, the issues awaited, the last check and its result, what it saw, the last changes sent, the autonomy; changed by each start, stop, check and pass'
-    }
-
     checks = record 'Backend checks' {
       #once
       technology '/var/tmp/bosun/backends/<name>/check-<epoch>.json'
@@ -81,6 +75,18 @@ model {
       #once
       technology '/var/tmp/bosun/backends/placed/<s|b><id>.<epoch>'
       description 'The backend a job was placed on, written before it starts; the newest record of an id is its job'
+    }
+
+    longRecords = record "Long-running jobs' records" {
+      #once
+      technology '/var/tmp/bosun/long/<ns>-start-<pid>.json, <ns>-pin-<pid>.json, <ns>-unpin-<pid>.json'
+      description "Each start of a person's long-running job (#143): its user, label, command, folder, start, backend and unit; and each pin and unpin. The newest start is the job; it is pinned where the newest pin or unpin since then is a pin. Whether it runs, its memory and CPU time, are read from /proc each time"
+    }
+
+    longLogs = record "Long-running jobs' output" {
+      #appended
+      technology '/var/tmp/bosun/logs/bosun-long-<user>:<label>.log'
+      description "A long-running job's standard output and error, appended by systemd as it runs, beside the builds' logs; the page names its path"
     }
 
     runRecords = record 'Run records' {
@@ -95,12 +101,6 @@ model {
       description "The plan's 5-hour and 7-day windows, their per cent used and when they reset, as bosun statusline keeps them"
     }
 
-    claudeSettings = record "Claude's settings for a session" {
-      #changed
-      technology '/var/tmp/bosun/claude-settings.json'
-      description 'The status line command, bosun statusline, written again before each claude Bosun starts here'
-    }
-
     samplesFile = record 'Samples of the host' {
       #appended
       technology '/var/tmp/bosun/web/samples.jsonl'
@@ -110,13 +110,19 @@ model {
     resourcesFile = record 'The resources settings' {
       #changed
       technology '~/.config/bosun/resources, key=value'
-      description "What each kind of job needs, the host's reserve, slots set by hand, Claude's budget, the warnings' thresholds, delegate_every_min"
+      description "What each kind of job needs, the host's reserve, slots set by hand, Claude's budget, the warnings' thresholds, the pool of long-running jobs (long_per_person, long_total, long_memory_gb)"
     }
 
     backendsFile = record 'The backends file' {
       #changed
       technology '~/.config/bosun/backends, <name>.<key>=value'
       description 'Each backend: host, slots of sessions and builds, a build cap, available, has, checkouts, drain; its order is the order jobs are offered'
+    }
+
+    trackersFile = record 'The trackers file' {
+      #changed
+      technology '~/.config/bosun/trackers, <name>.<key>=value; the briefs in ~/.config/bosun/briefs/<name>.md'
+      description "Each tracker (#132): its kind, repository, the repositories its work is built in, bot, account, what it queues, brief, needs, label, and command, the line of sh its sessions run ({brief}, {n}, {repo}). No command is supplied: without one a tracker queues nothing (#143)"
     }
 
     webEnv = secret 'web.env' {
@@ -143,8 +149,8 @@ model {
 
     briefs = record 'Session briefs' {
       #changed
-      technology '/var/tmp/wb-<n>-brief.md (bosun enqueue), /var/tmp/delegate-brief.md (the skill delegate); copied to the same path on a backend'
-      description 'What a session or the First Mate is told to read and run first'
+      technology '/var/tmp/wb-<n>-brief.md, /var/tmp/<label>-<n>-brief.md (bosun enqueue); copied to the same path on a backend'
+      description "What a queued issue's session is given to read first: {brief} in its tracker's command"
     }
 
     reports = record 'Session reports' {
@@ -204,7 +210,7 @@ model {
   bosun.queues -> bosun.queueState 'keeps'
   bosun.queues -> bosun.tsOutput 'writes'
   bosun.command -> bosun.buildLogs 'writes as a build runs; a stop appends; removes with the job'
-  bosun.command -> bosun.watchLog 'appends: stop, move, delegation, a job waiting for a backend'
+  bosun.command -> bosun.watchLog 'appends: stop, move, a long-running job stopped, a job waiting for a backend'
   bosun.watcher -> bosun.watchLog 'appends each act'
   bosun.watcher -> bosun.issuesList 'replaces'
   bosun.watcher -> bosun.prsList 'replaces'
@@ -213,14 +219,16 @@ model {
   bosun.server.waits -> bosun.reportPrs 'replaces'
   bosun.server.kpi -> bosun.kpiFiles 'replaces'
   bosun.server.kpi -> wbRefs "fetches the plans' refs into the checkout"
-  bosun.server.delegateRules -> bosun.delegateState 'changes'
   bosun.server.backendRules -> bosun.checks 'writes once'
   bosun.server.backendRules -> bosun.placements 'writes once'
   bosun.server.backendRules -> bosun.backendsFile 'changes (bosun backend)'
   bosun.server.runs -> bosun.runRecords 'writes the record once'
+  bosun.server.longRules -> bosun.longRecords 'writes once: a start (run --detach), a pin, an unpin'
+  systemd -> bosun.longLogs "appends a long-running job's output"
+  bosun.server.trackerRules -> bosun.trackersFile 'changes (bosun tracker, the page)'
+  bosun.server.acts -> bosun.trackersFile "writes a tracker's brief (the page)"
   bosun.command -> bosun.runRecords 'writes the grant and the exit once'
   bosun.server.resources -> bosun.claudeLimits 'replaces (bosun statusline)'
-  bosun.command -> bosun.claudeSettings 'writes before each claude'
   bosun.server.samples -> bosun.samplesFile 'appends; rewrites hourly'
   bosun.server.acts -> bosun.resourcesFile 'changes (the Settings page)'
   itAdmin -> bosun.resourcesFile 'changes by hand'
@@ -228,8 +236,8 @@ model {
   itAdmin -> bosun.notifyEnv 'writes by hand'
   bosun.installer -> bosun.enqueueBrief 'installs'
   bosun.installer -> bosun.installed 'installs'
+  bosun.installer -> bosun.trackersFile "writes once where there is none, from BOSUN_REPO, with no command"
   bosun.command -> bosun.briefs 'writes wb-<n>-brief.md; copies a brief to a backend'
-  bosun.mate -> bosun.briefs 'reads delegate-brief.md'
   runners -> bosun.reports 'write when done'
   runners -> bosun.briefs 'read'
   bosun.page -> bosun.browserStore 'keeps the token and the choices'
@@ -251,13 +259,13 @@ model {
   bosun.server.hub -> bosun.reportPrs 'reads'
   bosun.server.hub -> bosun.kpiFiles 'reads'
   bosun.server.hub -> bosun.marks 'reads blocked-, .stalled, .question'
-  bosun.server.hub -> bosun.delegateState 'reads'
   bosun.server.backendRules -> bosun.checks 'reads the newest'
   bosun.server.backendRules -> bosun.placements 'reads'
   bosun.server.backendRules -> bosun.backendsFile 'reads'
   bosun.server.runs -> bosun.runRecords 'reads'
+  bosun.server.longRules -> bosun.longRecords 'reads'
+  bosun.server.trackerRules -> bosun.trackersFile 'reads'
   bosun.server.hub -> bosun.claudeLimits 'reads'
-  runners -> bosun.claudeSettings 'read (claude --settings)'
   bosun.server.resources -> bosun.resourcesFile 'reads'
   bosun.server.resources -> bosun.webEnv 'reads the token at each act'
   systemd -> bosun.webEnv "gives it to the server's environment"

@@ -535,8 +535,8 @@ stop() {
     echo "stopped $j $name; its log is kept: bosun out $j"
     return 0
   fi
-  # A running session ends cleanly: what it is doing is interrupted (Escape), and /exit is sent to its window. Claude
-  # Code ends, the window's shell is left, and the window is closed, which ends the job. Where it has not ended within
+  # A running session ends cleanly: what it is doing is interrupted (Escape), and /exit is sent to its window. Its
+  # command ends (/exit ends Claude Code), the window's shell is left, and the window is closed, which ends the job. Where it has not ended within
   # BOSUN_STOP_WAIT seconds (60), it is stopped hard: tsp -k of its job, then its window killed.
   limit=${BOSUN_STOP_WAIT:-60}; win="watchbill:$job_label"
   if [ -z "$job_label" ]; then   # no label, no window of its own to end it in: tmux would take the session's current one

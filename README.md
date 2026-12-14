@@ -37,12 +37,12 @@ Its queues: three queues of
 
 - **builds**: the heavy builds, cargo, containers, packaging.
 - **sessions**: a person's commands, each in a window of the tmux session `watchbill`.
+- **plans**: planner rounds of `wb` (`wb start planner`), each in a window `plan-<issue>`, so a
+  planner never takes a slot from a piece being built.
 
 **Bosun never starts a model itself** (#143). It runs commands: `wb start`, whose runner the organisation's policy
 decides, builds, and a person's own commands. A session runs the command it was given; a tracker's sessions run the
 tracker's command. No line of Bosun's code starts `claude` or another model.
-- **plans**: planner rounds of `wb` (`wb start planner`), each in a window `plan-<issue>`, so a
-  planner never takes a slot from a piece being built.
 
 Each queue's slots are what fits the host (see Resources below), or a count set by hand.
 
@@ -99,7 +99,7 @@ sessions not to redirect a build and to read its log with `bosun out b<id>`.
 **Stopping a job** (#62). `bosun stop <b|s><id>` stops a build or a session, running or queued; the dashboard's Stop
 button runs the same. A running build is stopped at once (`tsp -k`); its log is kept, and its last line says it was
 stopped, by whom and when. A running session is ended cleanly: what it is doing is interrupted (Escape), `/exit` is sent
-to its window, and the window is closed once Claude Code has ended, which ends the job; only where it has not ended
+to its window, and the window is closed once its command has ended (`/exit` ends Claude Code), which ends the job; only where it has not ended
 within a minute (`BOSUN_STOP_WAIT`, 60 seconds) is it stopped hard, `tsp -k` of its job and then its window killed. A
 queued job is taken out of the queue (`tsp -r`); a queued issue's session is also unassigned from the bot, so that the
 watcher does not queue it again, and the bot comments `[dequeued] … stopped by the owner` on the issue. A planner round

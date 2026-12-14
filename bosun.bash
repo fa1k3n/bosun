@@ -19,6 +19,9 @@ _bosun_labels() {
     _bosun_list "$s" | _bosun_label
   done
 }
+# The long-running jobs that run now (#143), as bosun stop takes them: l:<user>:<label>, from their units.
+_bosun_long() { systemctl --user list-units --plain --no-legend 'bosun-long-*.service' 2>/dev/null |
+  awk '{ u = $1; sub(/^bosun-long-/, "", u); sub(/\.service$/, "", u); print "l:" u }'; }
 _bosun_trackers() { sed -n 's/^\([a-z0-9-]*\)\.[a-z_]*=.*/\1/p' "${BOSUN_CONFIG:-$HOME/.config/bosun}/trackers" 2>/dev/null | awk '!s[$0]++'; }
 _bosun_backends() { sed -n 's/^\([a-z0-9-]*\)\.[a-z_]*=.*/\1/p' "${BOSUN_CONFIG:-$HOME/.config/bosun}/backends" 2>/dev/null | sort -u; }
 _bosun() {
@@ -32,12 +35,13 @@ _bosun() {
           else COMPREPLY=($(compgen -W "$(_bosun_waiting)" -- "$cur")); fi ;;
     attach) COMPREPLY=($(compgen -W "-r $(_bosun_windows)" -- "$cur")) ;;
     out) COMPREPLY=($(compgen -W "-f $(_bosun_jobs)" -- "$cur")) ;;
-    stop) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(_bosun_jobs | grep -v '^p')" -- "$cur")) ;;
+    stop) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(_bosun_jobs | grep -v '^p') $(_bosun_long)" -- "$cur")) ;;
     session|run) case ${COMP_WORDS[COMP_CWORD-1]} in
            --on) COMPREPLY=($(compgen -W "$(_bosun_backends)" -- "$cur")) ;;
-           --needs) ;;
+           --needs|--label) ;;
            *) local i; for ((i = 2; i < COMP_CWORD; i++)); do [ "${COMP_WORDS[i]}" = -- ] && { COMPREPLY=($(compgen -c -- "$cur")); return; }; done
-              COMPREPLY=($(compgen -W "--on --needs --" -- "$cur")) ;;
+              if [ "$first" = run ]; then COMPREPLY=($(compgen -W "--on --needs --detach --label --pin --" -- "$cur"))
+              else COMPREPLY=($(compgen -W "--on --needs --" -- "$cur")); fi ;;
          esac ;;
     queue) COMPREPLY=($(compgen -W "--mine --format json" -- "$cur")) ;;
     build|buildwait) case ${COMP_WORDS[COMP_CWORD-1]} in

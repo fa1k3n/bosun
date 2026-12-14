@@ -76,7 +76,10 @@ bosun backend add laptop me@laptop   a backend over ssh, checked at once
 bosun session x --on laptop -- my-agent /var/tmp/x-brief.md
                              a session whose window runs my-agent, pinned to a backend (--needs podman: one that has podman)
 bosun run -- wb start coder ring-clear   run it in this terminal once a session slot is free
-bosun queue --mine           your run jobs, with their place in the queue (--format json for a script)
+bosun queue --mine           your run jobs, with their place in the queue, and your long-running jobs (--format json for a script)
+bosun run --detach --label feed -- my-watcher --every 5
+                             a long-running job of yours, outside the slots, until stopped (--pin: in the page's header)
+bosun stop l:feed            stop your long-running job feed (l:<user>:<label> another person's)
 ```
 
 `bosun plan <issue> [<plan>]` works in the checkout (`BOSUN_CHECKOUT`). Where the issue has no job, it runs
@@ -127,11 +130,55 @@ one, and `bosun out` and `attach` refuse it. `bosun stop` of a running one sends
 pid where that group is the stopper's own); a waiting one is taken out of the queue. `bosun queue --mine [--format json]`
 lists the caller's own run jobs, queued and running, each with its place (`#2`), its backend and the ETA; other users'
 jobs count in the places and are not listed. Its JSON is one line, `{"format":1,"jobs":[{"id":12,"label":"ring-clear",
-"queue":"sessions","state":"queued","place":2,"backend":"nuc","user":"falken","eta_min":8}]}`, the place and the ETA
-`null` for a running one; it exits 0 with none. `web/runs.py` keeps the rules of the place and the record.
+"queue":"sessions","state":"queued","place":2,"backend":"nuc","user":"falken","eta_min":8}],"long":[…]}`, the place and
+the ETA `null` for a running one; it exits 0 with none. `long` holds the caller's long-running jobs (see Long-running
+jobs below), each `{"label","user","state":"running"|"not running","since","backend","unit","pinned","rss","cpu"}`, the
+memory and the CPU time `null` where it does not run. `web/runs.py` keeps the rules of the place and the record.
 
 The ETA of a session is a forecast, and changes nothing. A piece takes the median length of past sessions of its label (`BOSUN_SIZES`, by default `feature enhancement defect`, else `other`), from the watcher's log; a label with under 3 sessions takes the median of all of them. A blocked piece follows its blockers, on a line `held`. The labels are those the watcher last read, so `bosun` asks no network. Builds and planner rounds have no ETA. An outside `wb start <role>` on the page takes the median of that role's earlier runs the watcher saw, and has none under 3 of them (#109; see Resources). The time a person takes to answer or merge is not in it; `bosun -v` gives the medians.
 The rule is kept in one place, `web/eta.py`, which `bosun` runs and the dashboard imports.
+
+## Long-running jobs
+
+A long-running job is a person's command that runs until it is stopped (#143): a watcher of their own, a feed, an agent
+of theirs such as the First Mate. Bosun knows nothing of what it does. It runs outside the work slots: it never goes
+through a queue, and never takes a session or build slot.
+
+`bosun run --detach --label <label> [--pin] -- <command…>` starts one and returns at once, saying in one line what it
+started. It is the caller's (`BOSUN_USER`, else `id -un`). The label is `[A-Za-z0-9._-]+`, not starting with a dot. It
+runs on this host, for now: `--on` and `--needs` are refused (exit 2). It runs as a transient systemd user service,
+`bosun-long-<user>:<label>`, in the caller's folder, with the caller's `PATH`, under the pool's memory cap and no swap
+(`MemoryMax`, `MemorySwapMax=0`). Its output, standard output and error, is appended to
+`/var/tmp/bosun/logs/bosun-long-<user>:<label>.log`, beside the builds' logs.
+
+**The pool** is IT's, in the resources settings (`~/.config/bosun/resources`) and the page's Settings, with the others:
+`long_per_person`, how many each person may run at once (1); `long_total`, how many may run at once in all (4); and
+`long_memory_gb`, the cap of each (2). 0 closes the pool. A start is refused (exit 1), saying which limit and what holds
+it, where the person already runs that label, or runs as many as `long_per_person`, or as many as `long_total` run in all.
+
+**Records, not state.** Each start is a record, written once in `/var/tmp/bosun/long/`: the user, the label, the command,
+its folder, its start, the backend and the unit. A pin and an unpin are records of their own. What runs now is worked
+out each time from the process table: a process whose cgroup is the job's unit is the job's, and its memory and CPU
+time are the sum over them. The newest start is the job; a new start is not pinned until it is pinned again.
+
+**Stop.** `bosun stop l:<label>` stops the caller's job, `bosun stop l:<user>:<label>` another person's
+(`systemctl --user stop`, so the user's own systemd). The record stays: the job shows as not running. Each stop is a line
+in the watcher's log.
+
+**Pin.** Any long-running job may be pinned: `--pin` at its start, or the page's Pin, which writes a pin record; Unpin
+writes an unpin record, and the newest wins. A pinned job is an icon in the page's header, green while it runs and grey
+when not, its title the label and the state; a click opens its pane. No tool is a case of its own.
+
+**Where it shows.** Plain `bosun` lists them under `long-running jobs:`, each person's together: running or not, since
+when, the backend, and while it runs its memory and CPU time. `bosun queue --mine` lists the caller's own. On the page,
+they are under Running, each with its label, person, since when, backend, memory, CPU, state, Stop and Pin or Unpin (with
+the token); the Resources page lists what runs on this host outside the slots, with its memory, and so does this
+machine's card in Settings → Backends, found by each job's `backend`. The state the page reads has `long`, each job's
+fields, and `long_pool`.
+`POST /api/stop/long/<user>/<label>` runs `bosun stop l:<user>:<label>`, and `POST /api/long/pin` or `/api/long/unpin`,
+with `{"user": …, "label": …}`, writes the record; each needs the token, as Stop does.
+
+A process under a long-running job's unit is that job's: it is not a session outside the queues, and takes no slot.
 
 ## Resources
 
@@ -181,7 +228,8 @@ state, running or **suspended** (state `T`, as after Ctrl-Z), with since when wh
 no Stop for them: they are not Bosun's to stop. `bosun` lists them too, under "outside the queues".
 
 A `claude` in a window named `delegate`, or with `BOSUN_SESSION=delegate`, is outside the queues as any other: the First
-Mate left Bosun (#143), and Bosun no longer marks its session.
+Mate left Bosun (#143), and Bosun no longer marks its session. A process under a person's long-running job's unit (its
+cgroup, `/proc/<pid>/cgroup`) is that job's, and not outside the queues (see Long-running jobs).
 
 An outside `wb start <role> …` has the bar "of its median" and an ETA, as a session has (#109), from the median length
 of that role's earlier runs as Bosun has seen them. The watcher's pass logs a line when it first sees one, `outside: wb

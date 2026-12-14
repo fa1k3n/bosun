@@ -8,6 +8,7 @@ let range = 24;        // hours shown by the load and memory charts
 let ranged = null;     // the samples of a range other than 24 hours
 let detailKey = null;  // "<queue>/<id>" of the job in the right pane
 let resourceKey = null; // the name of the resource in the right pane
+let longKey = null;    // "<user>/<label>" of the long-running job in the right pane (#143)
 let kpiKey = null;     // the bar of a chart of quality in the right pane: defects/<release>/<open|closed>, stops/<milestone>/<role>, pieces/<milestone>
 let view = 'main';     // the page in the middle: main (the jobs), resources or settings
 
@@ -805,7 +806,7 @@ function tr(key, cells, sub, n) {
   const sel = key === detailKey ? ' bg-slate-800' : sub ? ' bg-slate-900/50' : '';
   return `<tr data-job="${esc(key)}"${sub ? ` data-parent="${esc(sub)}"` : ''} class="anim-in cursor-pointer hover:bg-slate-800/60${sel}${n ? ' max-md:h-11' : ''}${n && sub ? ' phone:hidden' : ''}">${cells.map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`;
 }
-const ID = { builds: 'b', sessions: 's', plans: 'p', outside: 'pid ' };
+const ID = { builds: 'b', sessions: 's', plans: 'p', outside: 'pid ', long: 'l:' };
 // A job's name and id, and the issue it is of in its own tracker (#132), as fa1k3n/bosun#12: the page says where each
 // job came from.
 const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>${issueRef(j) ? ` <span class="whitespace-nowrap text-[11px] text-slate-500">${esc(issueRef(j))}</span>` : ''}`;
@@ -1022,7 +1023,8 @@ function drawTables() {
   const run = arrange('running', byKey), rh = ['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''], rn = narrowOf(rh);
   morph($('running'), table(rh,
     run.rows.map((x) => x.fold ? foldRow(x, 7) : tr(x.key, withWait(withStop(runningCells(x), x), x.j.wait), x.parent, rn)), empty('Nothing runs in the queues.', run.all), rn) +
-    outsideTable(s.outside || []));
+    longTable(s.long || []) + outsideTable(s.outside || []));
+  renderPins();
 
   const que = arrange('queued', byKey), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
   const qh = ['Kind', 'Activity', 'Needs', 'Waits', 'ETA', ''], qn = narrowOf(qh);
@@ -1139,6 +1141,7 @@ function stopText(j, where) {
     return `${what} is taken out of the queue.` + (n ? ` The bot is unassigned from #${n}, so the watcher does not queue it again, and says so on the issue.` : '');
   }
   const ran = j.start ? ` has run ${dur(now() - j.start)}` : ' is running';
+  if (j.queue === 'long') return `${j.label} · ${j.user}${ran}; its unit is stopped (systemctl --user stop), and what it has not saved is lost. Its record stays, and it shows as not running.`;
   if (j.queue === 'builds') return `${what}${ran}; it stops at once, and what it has not finished is lost. Its log is kept.`;
   // a job of bosun run (#128) runs in its caller's terminal: its command is sent SIGTERM there
   if (j.caller) return `${what}${ran} in ${j.caller.user}'s terminal; its command is sent SIGTERM, and what it has not committed is lost.`;
@@ -1146,8 +1149,9 @@ function stopText(j, where) {
 }
 let stopping = null;   // the job of the open dialog: key, job, where, and the answer once there is one
 function openStop(key, where) {
-  const row = state && rowsByKey(state).get(key);
-  const j = row ? row.j : lastDetail && `${lastDetail.queue}/${lastDetail.id}` === key ? lastDetail : null;
+  const row = state && rowsByKey(state).get(key), lj = state && longOf(key);
+  const j = lj ? { ...lj, queue: 'long', id: `${lj.user}:${lj.label}` }
+    : row ? row.j : lastDetail && `${lastDetail.queue}/${lastDetail.id}` === key ? lastDetail : null;
   if (!j) return;
   stopping = { key, j, where, note: '', done: false, busy: false };
   renderStop();
@@ -1157,7 +1161,8 @@ function renderStop() {
   const s = stopping, dlg = $('stop-dialog');
   if (!s) return;
   const token = storedToken() || s.done ? '' : `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="stop-token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>`;
-  dlg.innerHTML = `<h2 class="text-base font-semibold text-slate-100">Stop ${esc(ID[s.j.queue] + s.j.id)} ${esc(s.j.label)}?</h2>
+  const what = s.j.queue === 'long' ? `${s.j.label} · ${s.j.user}` : `${ID[s.j.queue] + s.j.id} ${s.j.label}`;
+  dlg.innerHTML = `<h2 class="text-base font-semibold text-slate-100">Stop ${esc(what)}?</h2>
     <p class="mt-2 text-slate-300">${esc(stopText(s.j, s.where))}</p>${token}
     <p id="stop-note" class="mt-3 min-h-[1rem] text-[11px] ${s.done ? 'text-slate-300' : 'text-rose-300'}">${esc(s.note)}</p>
     <div class="mt-3 flex justify-end gap-2">${s.done
@@ -1340,6 +1345,7 @@ function renderResources() {
   if (view !== 'resources' || !state) return;
   morph($('view-resources'), `<div class="mb-3 flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Resources</h2>
     <a href="#settings" data-view="settings" class="text-xs text-sky-400 hover:underline">Settings</a></div>
+    ${longOutside()}
     <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">${(state.resources || []).map((r) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3">
       <div data-resource="${esc(r.name)}" class="mb-2 flex cursor-pointer items-baseline justify-between gap-2 hover:brightness-125"><span class="text-sm font-semibold text-slate-100"><span style="color:${resColour(r.name)}">●</span> ${esc(r.title)}${badge(r.warning)}</span><span class="text-xs tabular-nums text-slate-300">${resLine(r)}</span></div>
       ${resourceBody(r)}</div>`).join('')}</div>`);
@@ -1362,12 +1368,15 @@ const SETTING_GROUPS = [
   ['Kept back', 'What the host keeps for itself.', ['reserve_memory_gb', 'reserve_cores']],
   ['Slots', 'A count set by hand holds over what fits; empty, the slots are what fits.', ['builds_slots', 'sessions_slots', 'plans_slots']],
   ['Claude\'s budget', 'Tokens a window, used only while no session has given the plan\'s own usage; empty, none.', ['claude_budget_5h', 'claude_budget_7d']],
+  ['Long-running jobs', 'A person\'s jobs that run until stopped, outside the slots (bosun run --detach): how many may run at once, each person and in all (0: none), and the memory cap of each, with no swap.',
+    ['long_per_person', 'long_total', 'long_memory_gb']],
   ['Warnings', 'A resource over its threshold gets a yellow "!" (red past 100 %). A warning only shows; it starts and stops nothing.',
     ['warn_load_pct', 'warn_available_pct', 'warn_swapin_per_s', 'warn_claude_pct', 'warn_wait_min']],
 ];
 const WARN_LABEL = { warn_load_pct: 'the 5-minute load, % of the cores', warn_available_pct: 'memory available under, % (red under 5)',
   warn_swapin_per_s: 'pages swapped in a second, two samples running',
-  warn_claude_pct: 'Claude, 5 hours or 7 days, %', warn_wait_min: 'a job waiting for a slot (minutes)' };
+  warn_claude_pct: 'Claude, 5 hours or 7 days, %', warn_wait_min: 'a job waiting for a slot (minutes)',
+  long_per_person: 'running at once, each person', long_total: 'running at once, in all', long_memory_gb: 'memory cap of each (GiB)' };
 const SETTING_LABEL = (k) => WARN_LABEL[k] || k.replace(/_gb$/, ' (GiB)').replace(/_5h$/, ', 5 hours').replace(/_7d$/, ', 7 days').replace(/_/g, ' ');
 function renderSettings() {
   if (view !== 'settings') return;
@@ -1485,6 +1494,8 @@ let backendSel = null;   // the backend whose settings show; the first where non
 let backendNote = '', removing = null, adding = false, addingWord = false, sliding = false, backendGen = 0;
 const reachEdit = {};    // a backend whose Reached by was turned to SSH, before its host is given
 const wordChip = (w, more = '') => `<span class="rounded border border-slate-700 px-1.5 py-0.5 text-[11px] text-slate-300">${esc(w)}${more}</span>`;
+// The long-running jobs that run on a backend, outside its slots (#143).
+const longOn = (b) => ((state && state.long) || []).filter((j) => j.running && j.backend === b.name);
 function backendCard(b, chosen) {
   const st = backendState(b, at), wb = wbLine(b);
   const boxes = (k) => `<div class="mt-1 flex gap-1">${slotsOf(b, k, state.running).map((j) =>
@@ -1496,7 +1507,8 @@ function backendCard(b, chosen) {
     <div class="mt-1 truncate font-mono text-[11px] text-slate-500">${esc(b.reached_by)}${wb.version ? ' · wb ' + esc(wb.version) : ''}</div>
     <div class="mt-2 flex gap-6 text-[11px] text-slate-400"><div>sessions <span class="font-semibold text-slate-100">${b.sessions.used}/${b.sessions.slots}</span>${boxes('sessions')}</div>
       <div>${b.builds.slots ? `builds <span class="font-semibold text-slate-100">${b.builds.used}/${b.builds.slots}</span> · ${b.build_memory_gb} GiB each${boxes('builds')}` : '<span>builds off</span>'}</div></div>
-    ${b.has.found.length + b.has.added.length ? `<div class="mt-2 flex flex-wrap gap-1">${b.has.found.concat(b.has.added).map((w) => wordChip(w)).join('')}</div>` : ''}</div>`;
+    ${b.has.found.length + b.has.added.length ? `<div class="mt-2 flex flex-wrap gap-1">${b.has.found.concat(b.has.added).map((w) => wordChip(w)).join('')}</div>` : ''}
+    ${longOn(b).length ? `<div class="mt-2 text-[11px] text-slate-400">outside the slots: ${longOn(b).map((j) => `<span class="text-slate-200">${esc(j.label)} · ${esc(j.user)}</span> ${memText(j.rss)}`).join(', ')}</div>` : ''}</div>`;
 }
 // The chosen backend's settings, a row each, as the mock-up of 2026-12-13; read-only where no token is set.
 function backendSettings(b) {
@@ -2370,7 +2382,7 @@ function showPane(open) {
 // The address's hash: the page in the middle and the pane, as "#<view>;<pane>": #resources, #settings (#settings/backends),
 // #job/<queue>/<id>, #resource/<name>, or both, as #resources;resource/memory.
 const VIEWS = ['resources', 'settings'];
-const paneKey = () => detailKey ? 'job/' + detailKey : resourceKey ? 'resource/' + resourceKey : kpiKey ? 'kpi/' + kpiKey : null;
+const paneKey = () => detailKey ? 'job/' + detailKey : resourceKey ? 'resource/' + resourceKey : kpiKey ? 'kpi/' + kpiKey : longKey ? 'long/' + longKey : null;
 function setHash(v, pane) {
   const h = [VIEWS.includes(v) ? v + (v === 'settings' && settingsSection !== 'general' ? '/' + settingsSection : '') : '', pane || ''].filter(Boolean).join(';');
   history.replaceState(null, '', location.pathname + location.search + (h ? '#' + h : ''));
@@ -2383,13 +2395,15 @@ function fromHash() {
   const was = view, wasSection = settingsSection, [v0, sub] = parts[0].split('/');
   view = VIEWS.includes(v0) ? v0 : 'main';
   settingsSection = view === 'settings' && ['backends', 'trackers'].includes(sub) ? sub : 'general';   // #settings/backends (#126), #settings/trackers (#132)
-  const pane = parts.find((p) => /^(job|resource|kpi)\//.test(p)) || '';
+  const pane = parts.find((p) => /^(job|resource|kpi|long)\//.test(p)) || '';
   const m = pane.match(/^job\/((?:builds|sessions|plans|held)\/\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
   detailKey = m ? m[1] : null;
   resourceKey = r ? r[1] : null;
   const kk = pane.match(/^kpi\/((?:defects|stops)\/[^/]+\/[a-z]+|pieces\/[^/]+)$/);
   kpiKey = kk ? kk[1] : null;
-  showPane(!!(detailKey || resourceKey || kpiKey));
+  const lk = longOfPane(pane);
+  longKey = lk ? `${lk.user}/${lk.label}` : null;
+  showPane(!!(detailKey || resourceKey || kpiKey || longKey));
   if (paneKey()) setCharts(chartsAfter(chartsOpen, 'pane'));   // on a phone the pane opens over the page, the charts shut
   for (const v of ['main', ...VIEWS]) $('view-' + v).hidden = v !== view;
   document.querySelectorAll('[data-view]').forEach((a) => a.classList.toggle('text-slate-100', a.dataset.view === view));
@@ -2400,6 +2414,7 @@ function fromHash() {
   if (detailKey) { if (!logView || logView.key !== detailKey) $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; loadDetail(); }
   else if (resourceKey) renderResourcePane();
   else if (kpiKey) { if (state) renderKpiPane(); else $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; }
+  else if (longKey) { if (state) renderLongPane(); else $('pane').innerHTML = closeBar('') + '<p class="text-slate-500">Loading…</p>'; }
 }
 window.addEventListener('hashchange', fromHash);
 document.addEventListener('click', (e) => {
@@ -2422,6 +2437,10 @@ document.addEventListener('click', (e) => {
   const no = e.target.closest('[data-notice-open]');
   if (no) { setBell(false); if (no.dataset.noticeOpen) openPane('job/' + no.dataset.noticeOpen); return; }
   if (e.target.closest('[data-row-grip],[data-card-handle]')) return;   // a grip moves; it opens nothing
+  const lp = e.target.closest('[data-long-pin]');
+  if (lp) { longAct(lp.dataset.longKey, lp.dataset.longPin); return; }
+  const lr = e.target.closest('[data-long]');   // a long-running job's row, or its mark in the header: its pane
+  if (lr) { if (lr.dataset.long === longKey) closePane(); else openPane('long/' + lr.dataset.long); return; }
   const eb = e.target.closest('[data-earlier]');
   if (eb) { const k = eb.dataset.earlier; if (earlierOpen.has(k)) earlierOpen.delete(k); else earlierOpen.add(k); renderTables(); return; }
   const v = e.target.closest('[data-view]');
@@ -2769,6 +2788,113 @@ function renderAbout() {
   for (const el of [$('about'), $('settings-about')]) if (el && el.innerHTML !== h) el.innerHTML = h;
 }
 
+// ---- a person's long-running jobs (#143): outside the slots, under the person's jobs, in IT's machines view, and a
+// pinned one in the header, green while it runs and grey when not. Any job may be pinned: no tool is a case of its own.
+// Stop runs bosun stop l:<user>:<label> on the server, Pin and Unpin write their record; each with the token. ----
+// Each person's together, by the person and then the label.
+function longList(list) {
+  return (list || []).slice().sort((a, b) => a.user < b.user ? -1 : a.user > b.user ? 1 : a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
+}
+function cpuText(s) {
+  return s == null ? '' : dur(s);
+}
+// The pane of a long-running job, long/<user>/<label>: its user and label; null for another.
+function longOfPane(p) {
+  const m = /^long\/([A-Za-z0-9_-][A-Za-z0-9._-]*)\/([A-Za-z0-9_-][A-Za-z0-9._-]*)$/.exec(p || '');
+  return m ? { user: m[1], label: m[2] } : null;
+}
+const longOf = (key) => { const o = longOfPane(key); return o && (state.long || []).find((j) => j.user === o.user && j.label === o.label); };
+// The pinned jobs, as the header shows them: a mark each, its title the label and the state.
+function pinMarks(list) {
+  return longList(list).filter((j) => j.pinned).map((j) => ({ key: `long/${j.user}/${j.label}`, user: j.user, label: j.label,
+    running: !!j.running, title: `${j.label}: ${j.running ? 'running' : 'not running'}` }));
+}
+// A pinned job's mark, 16 px: a terminal with its prompt, green while it runs, grey and faint when not.
+function pinIcon(running) {
+  const c = running ? '#34d399' : '#64748b';
+  return `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" style="color:${c}${running ? '' : ';opacity:0.6'}" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">` +
+    '<rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2"/><path d="M4.8 6.4l2 1.6-2 1.6M8.6 10h2.6"/></svg>';
+}
+function renderPins() {
+  const el = $('pins');
+  if (!el || !state) return;
+  morph(el, pinMarks(state.long).map((m) => `<button type="button" data-long="${esc(m.key.slice(5))}" data-key="${esc(m.key)}" aria-controls="pane" aria-label="${esc(m.title)}" title="${esc(m.title)}" class="relative flex h-11 w-11 shrink-0 items-center justify-center rounded hover:bg-slate-800">${pinIcon(m.running)}</button>`).join(''));
+}
+const LONG = '#34d399';
+const longState = (j) => j.running ? pill('running', 'bg-slate-800 text-slate-300') : pill('not running', 'bg-slate-800 text-slate-400');
+// Its Pin or Unpin, and its Stop while it runs: only where the server has a token set.
+function longButtons(j) {
+  if (!(state && state.stop)) return '';
+  const key = `long/${j.user}/${j.label}`;
+  return `<span class="flex items-center justify-end gap-2"><button type="button" data-long-pin="${j.pinned ? 'unpin' : 'pin'}" data-long-key="${esc(key)}" title="${j.pinned ? 'Take it out of the header' : 'Show it in the header'}" class="rounded border border-slate-700 px-1.5 text-[11px] leading-5 text-slate-300 hover:bg-slate-800 max-md:min-h-11 max-md:px-3">${j.pinned ? 'Unpin' : 'Pin'}</button>` +
+    (j.running ? `<button type="button" data-stop="${esc(key)}" data-where="running" title="Stop it" class="rounded border border-rose-900 px-1.5 text-[11px] leading-5 text-rose-300 hover:bg-rose-950 max-md:min-h-11 max-md:px-3">Stop</button>` : '') + '</span>';
+}
+// Under Running: each person's long-running jobs, the label, since when, the backend, memory and CPU used, running or not.
+function longTable(list) {
+  const head = ['Kind', 'Long-running', 'Since', 'Backend', 'Memory', 'CPU', 'State', ''], n = narrowOf(head);
+  const words = filter.q ? filter.q.toLowerCase().split(/\s+/).filter(Boolean) : [];
+  const rows = longList(list).filter((j) => words.every((w) => `${j.label} ${j.user} ${j.cmd} long`.toLowerCase().includes(w)))
+    .map((j) => { const key = `${j.user}/${j.label}`;
+      return `<tr data-long="${esc(key)}" data-key="long/${esc(key)}" class="anim-in cursor-pointer hover:bg-slate-800/60${key === longKey ? ' bg-slate-800' : ''} max-md:h-11">${[
+        `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${LONG};color:${LONG}">long</span>`,
+        `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${esc(j.user)}</span>${j.pinned ? ' <span class="text-[11px] text-slate-500">pinned</span>' : ''}`,
+        `<span title="since ${esc(at(j.start))}">${esc(at(j.start))}</span>`, esc(j.backend || ''),
+        `<span class="tabular-nums">${memText(j.rss)}</span>`, `<span class="tabular-nums">${cpuText(j.cpu)}</span>`,
+        longState(j), longButtons(j)].map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`; });
+  if (!rows.length) return '';
+  return h3(`Long-running (${rows.length})`) + table(head, rows, '', n);
+}
+// The resources page, IT's view of this host: what runs on it outside the slots, with its memory, and the pool.
+function longOutside() {
+  const run = longList(state.long).filter((j) => j.running), p = state.long_pool || {};
+  const pool = `The pool: ${p.per_person ?? '?'} a person, ${p.total ?? '?'} in all, ${p.memory_gb ?? '?'} GiB each (Settings).`;
+  const rows = run.map((j) => `<tr data-long="${esc(j.user + '/' + j.label)}" class="anim-in cursor-pointer hover:bg-slate-800/60">${[
+    `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${esc(j.user)}</span>`, esc(j.backend || ''),
+    `<span class="tabular-nums">${memText(j.rss)}</span>`, `<span class="tabular-nums">${cpuText(j.cpu)}</span>`].map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`);
+  return `<div class="mb-3 rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-sm font-semibold text-slate-100">Outside the slots</div>
+    <p class="mb-2 text-[11px] text-slate-500">Long-running jobs of people, on this host: they take no slot of a queue. ${esc(pool)}</p>
+    ${table(['Long-running', 'Backend', 'Memory', 'CPU'], rows, 'None runs.')}</div>`;
+}
+let longNote = '', longBusy = false;
+function renderLongPane() {
+  if (!state) return;
+  const j = longOf('long/' + longKey);
+  if (!j) { morph($('pane'), closeBar('') + '<p class="text-slate-500">No such long-running job.</p>'); return; }
+  const rows = [['Person', esc(j.user)], ['State', longState(j)], ['Since', esc(at(j.start))], ['Backend', esc(j.backend || '')],
+    ['Memory', j.running ? `${memText(j.rss)} <span class="text-slate-500">of ${esc((state.long_pool || {}).memory_gb ?? '?')} GiB</span>` : ''],
+    ['CPU', cpuText(j.cpu)], ['Command', `<code class="text-xs">${esc(j.cmd)}</code>`], ['Folder', `<code class="text-xs">${esc(j.cwd || '')}</code>`],
+    ['Unit', `<code class="text-xs">${esc(j.unit)}</code>`], ['Output', `<code class="text-xs">${esc(j.log || '')}</code>`],
+    ['Header', j.pinned ? 'pinned' : 'not pinned']];
+  const token = state.stop && !storedToken() ? `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="long-token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>` : '';
+  const can = state.stop ? `<div class="mt-5 flex flex-wrap items-center gap-2">${longButtons(j)}</div>${token}`
+    : `<p class="mt-5 text-[11px] text-slate-500">Stop, Pin and Unpin need a <code class="text-xs">BOSUN_WEB_TOKEN</code> in <code class="text-xs">~/.config/bosun/web.env</code>; from the command line: <code class="text-xs">bosun stop l:${esc(j.user)}:${esc(j.label)}</code>.</p>`;
+  morph($('pane'), closeBar(`<span class="text-base font-semibold text-slate-100">${esc(j.label)}</span> <span class="text-slate-400">long-running · ${esc(j.user)}</span>`) +
+    dl(rows) + can + `<p class="mt-3 min-h-[1rem] text-[11px] text-slate-300">${esc(longNote)}</p>`);
+}
+async function longAct(key, act) {
+  const o = longOfPane(key), t = $('long-token') ? $('long-token').value.trim() : storedToken();
+  if (!o) return;
+  if (!t) { longNote = 'The token is needed.'; if (longKey) renderLongPane(); else openPane(key); return; }
+  if (longBusy) return;
+  longBusy = true; longNote = '';
+  try {
+    const r = await fetch('/api/long/' + act, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify(o) });
+    const a = await r.json();
+    if (r.ok) {
+      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
+      longNote = a.message || 'Done.';
+      const j = longOf(key);
+      if (j) j.pinned = act === 'pin';   // the next state says the same
+    } else {
+      if (r.status === 401) forgetToken();
+      longNote = 'Not done: ' + (a.error || r.status);
+    }
+  } catch (e) { longNote = 'Not done: the server did not answer.'; }
+  longBusy = false;
+  if (state) renderTables();
+  if (longKey) renderLongPane();
+}
+
 // ---- live: the stream reconnects by itself, and is opened again if it closes ----
 function connect() {
   const es = new EventSource('/events');
@@ -2789,6 +2915,7 @@ function connect() {
     if (detailKey) loadDetail();
     else if (resourceKey) renderResourcePane();
     else if (kpiKey) renderKpiPane();
+    else if (longKey) renderLongPane();
   };
   es.onerror = () => {
     away = true;

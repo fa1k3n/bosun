@@ -7,7 +7,8 @@ They are found by the process table alone, /proc (BOSUN_PROC for another folder;
 process's command line, its state, start time, resident memory, CPU time, terminal and parent. Nothing of wb's records
 and no transcript is read. A process is a queue's, and so not outside, where it or one of its parents is a running job
 of a queue (tsp -p of the job), or where its terminal is a pane of a window Bosun made for a running session or planner
-round (watchbill:<label>, as tmux list-panes -a says). Of the processes found, only the top one of a tree is a session: a
+round (watchbill:<label>, as tmux list-panes -a says), or where it runs under a person's long-running job (#143), whose
+unit its cgroup names (/proc/<pid>/cgroup). Of the processes found, only the top one of a tree is a session: a
 `claude` under a `wb start` is that wb's, and its memory and CPU time count in it.
 
 The same table tells what a session in a window of Bosun's waits on (#89): the shell its claude runs for its newest tool
@@ -292,11 +293,43 @@ def queue_side(tsp, panes):
     return pids, {tty for tty, w in panes.items() if w in labels}
 
 
+# A person's long-running job (#143) runs as a systemd user service of Bosun's, bosun-long-<user>:<label>: a process in
+# its cgroup is that job's, and not outside the queues (longjobs.py keeps their rules).
+LONG_UNIT_RE = re.compile(r'^bosun-long-([A-Za-z0-9._-]+):([A-Za-z0-9._-]+)\.service$')
+
+
+def long_unit(cgroup):
+    """(user, label) of the long-running job whose unit a process's cgroup (/proc/<pid>/cgroup) is in; else None."""
+    for ln in (cgroup or '').splitlines():
+        for part in ln.split(':', 2)[-1].split('/'):   # hierarchy:controllers:path; a unit's name holds a colon
+            m = LONG_UNIT_RE.match(part)
+            if m:
+                return m.group(1), m.group(2)
+    return None
+
+
+def long_pids(procs, proc=None):
+    """The pids of the commands found (wb start, claude, ollama) that run under a long-running job's unit."""
+    proc = proc or proc_dir()
+    out = set()
+    for pid, p in procs.items():
+        if not kind_of(p['argv']):
+            continue
+        try:
+            with open(os.path.join(proc, str(pid), 'cgroup'), encoding='utf-8', errors='replace') as f:
+                if long_unit(f.read()):
+                    out.add(pid)
+        except OSError:
+            continue
+    return out
+
+
 def scan(proc=None, tsp=None, panes=None):
-    """The sessions outside the queues on this host now."""
+    """The sessions outside the queues on this host now: not a queue's, and not a long-running job's."""
     pn = parse_panes((panes or panes_default)())
     pids, ttys = queue_side(tsp or tsp_default, pn)
-    return find(read(proc), pids, ttys, pn)
+    procs = read(proc)
+    return find(procs, pids | long_pids(procs, proc), ttys, pn)
 
 
 def held(entries, conf):

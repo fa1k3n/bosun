@@ -19,6 +19,9 @@ a key that is missing takes its default:
                                        over each of the last two samples, so that one spike does not warn (100)
   warn_claude_pct                      a warning when the 5-hour window or the week is over this per cent (80)
   warn_wait_min                        a warning when a job has waited longer than this for a slot, minutes (30)
+  long_per_person, long_total          the pool of long-running jobs (#143): how many each person may run at once (1),
+                                       and how many may run at once in all (4); 0 closes it
+  long_memory_gb                       the memory cap of each long-running job, with no swap (2)
 
 A warning only shows: it starts and stops nothing. It is yellow over its threshold, and red at or past 100 % (the
 load at or over the cores, memory under 5 % available, Claude's limit reached). The amount of swap in use does not warn:
@@ -63,6 +66,7 @@ KEYS = {
     'claude_budget_5h': (None, 1, True), 'claude_budget_7d': (None, 1, True),
     'warn_load_pct': (90, 1, False), 'warn_available_pct': (15, 1, False), 'warn_swapin_per_s': (100, 0, False),
     'warn_claude_pct': (80, 1, False), 'warn_wait_min': (30, 1, False),
+    'long_per_person': (1, 0, False), 'long_total': (4, 0, False), 'long_memory_gb': (2, 1, False),
 }
 MOST = {'warn_available_pct': 100}   # a key's most allowed, where it has one
 UNIT = {}   # the unit a refusal names with the range, where it has one

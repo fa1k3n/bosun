@@ -22,7 +22,8 @@ for each running or queued job of the sessions queue, its command as task-spoole
   runs.py status <id> <sizes>         the state of a run job for its caller: "queued", the line and the title, tab
                                       apart; "held" where its slot is granted; "gone" where the queue no longer has it;
                                       "unknown" where the queue did not answer
-  runs.py mine <user> <sizes> [json]  the user's run jobs, queued and running, with their place
+  runs.py mine <user> <sizes> [json]  the user's run jobs, queued and running, with their place; and their
+                                      long-running jobs (longjobs.py), under a heading, or "long" of the JSON
   runs.py record <file> <id> <user> <pid> <label> <backend> -- <command...>
                                       write a run's record, once
   runs.py get <file> <field>...       the fields of a record, one a line
@@ -218,10 +219,13 @@ def main(argv):
         return 0
     if word == 'mine' and len(argv) >= 2:
         jobs = mine(sys.stdin.read().splitlines(), argv[1], sizes)
+        import longjobs   # beside this file: the user's long-running jobs (#143), which no queue holds
+        long = [j for j in longjobs.now_jobs() if j['user'] == argv[1]]
         if argv[3:4] == ['json']:
-            print(json.dumps({'format': 1, 'jobs': jobs}, separators=(',', ':'), ensure_ascii=False))
+            print(json.dumps({'format': 1, 'jobs': jobs, 'long': longjobs.mine_json(long, argv[1])},
+                             separators=(',', ':'), ensure_ascii=False))
         else:
-            print('\n'.join(text(jobs)))
+            print('\n'.join(text(jobs) + (['', 'long-running jobs:'] + [longjobs.line(j) for j in long] if long else [])))
         return 0
     print('runs.py status|mine|record|get: see the top of web/runs.py', file=sys.stderr)
     return 2

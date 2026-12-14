@@ -15,7 +15,9 @@
 #                                       "held" for a blocked piece assigned to the bot; filters combine. Under
 #                                       "outside the queues", a line for each wb start, claude or Ollama runner running
 #                                       on the host that no queue started: its command, running or suspended, since when,
-#                                       its memory, its terminal (a tmux session:window, an ssh terminal) and its pid
+#                                       its memory, its terminal (a tmux session:window, an ssh terminal) and its pid.
+#                                       Under "long-running jobs", each person's (#143): running or not, since when, its
+#                                       backend, and while it runs its memory and CPU time; pinned where it is
 # bosun -v ...                          the same, with each job's command and the medians the ETA comes from
 # bosun -f ...                          the same, kept up to date every 5 seconds (Ctrl-c to stop)
 # bosun out [-f] <b|s|p><id>            the last lines of a job's output (b3 = build 3, s7 = session 7, p2 = plan 2):
@@ -23,13 +25,15 @@
 #                                       (for a session or a plan, -f watches its window read-only)
 # bosun attach [-r] <name>              go into a session's tmux window (Ctrl-b d to leave it); -r only watches; a session
 #                                       on a backend over ssh is attached there (ssh -t <host> tmux attach ...)
-# bosun stop <b|s|p><id>                stop a build or a session, running or queued, as the page's Stop button does:
+# bosun stop <b|s|p><id>|l:[<user>:]<label>
+#                                       stop a build or a session, running or queued, as the page's Stop button does:
 #                                       a running build at once (tsp -k; its log is kept and says it was stopped); a
 #                                       running session cleanly, /exit sent to its window, and hard (tsp -k, its window
 #                                       killed) only if it has not ended within a minute; a queued job taken out of the
 #                                       queue (tsp -r), and a queued issue's session also unassigned from the bot, which
 #                                       comments [dequeued]. A planner round is refused: wb stop ends it. Each stop is a
-#                                       line in the watcher's log
+#                                       line in the watcher's log. l:<label> is the caller's long-running job (l:<user>:<label>
+#                                       another person's): its unit is stopped; its record stays, and it shows as not running
 # bosun clear                           forget the finished jobs of the three queues
 # bosun move <name> [before|after <name>]
 #                                       a waiting job to the front of its queue, or just before or after another;
@@ -66,9 +70,20 @@
 #                                       machine; on a backend over ssh, ssh -t <host> in <checkouts>/watchbill. Ctrl-c
 #                                       while it waits takes it out of the queue (exit 130; SIGTERM 143, SIGHUP 129).
 #                                       bosun stop sends its command SIGTERM; it has no window
+# bosun run --detach --label <label> [--pin] -- <command...>
+#                                       start a long-running job of yours (#143), which runs until stopped, outside the work
+#                                       slots: never through a queue, on this host (--on and --needs are refused), as a
+#                                       systemd user service bosun-long-<user>:<label>, with MemoryMax the pool's cap
+#                                       (long_memory_gb) and no swap, in this folder, its output in
+#                                       $BOSUN_ROOT/logs/<unit>.log. It returns at once. The label is [A-Za-z0-9._-]+, not
+#                                       starting with a dot. Refused (exit 1) where you run that label already, or the pool
+#                                       is full: long_per_person for you, long_total in all. --pin shows it in the page's
+#                                       header (the page's Pin and Unpin do the same). bosun stop l:<label> stops it
 # bosun queue --mine [--format json]    your run jobs, queued and running, with their place among the jobs waiting for
-#                                       their backend (every user's counted), their backend and the ETA; --format json:
-#                                       {"format":1,"jobs":[{id,label,queue,state,place,backend,user,eta_min}]}
+#                                       their backend (every user's counted), their backend and the ETA, then your
+#                                       long-running jobs under a heading; --format json:
+#                                       {"format":1,"jobs":[{id,label,queue,state,place,backend,user,eta_min}],
+#                                        "long":[{label,user,state,since,backend,unit,pinned,rss,cpu}]}
 # bosun backend                         the backends, one a line: name, reached by, state (online, asleep, drained,
 #                                       wb differs, unchecked), sessions and builds in use of their slots, what it has
 # bosun backend add <name> <user@host>  add a backend over ssh (sessions 1, builds 0, available when reachable,
@@ -314,6 +329,11 @@ show() {
     o=$(python3 "$WEB/outside.py" list | { if [ -n "$word" ]; then grep -F -- "$word"; else cat; fi; })
     [ -n "$o" ] && { echo; echo "outside the queues:"; printf '%s\n' "$o"; }
   fi
+  # A person's long-running jobs (#143), outside the queues' slots: running or not, a line each, from their records.
+  if [ "$queues" = "builds sessions plans" ] && [ -z "$states" ]; then
+    o=$(python3 "$WEB/longjobs.py" list ${word:+"$word"})
+    [ -n "$o" ] && { echo; echo "long-running jobs:"; printf '%s\n' "$o"; }
+  fi
   [ "$queues" != builds ] && [ -z "$states" ] && [ -z "$word" ] && {
     echo; echo "windows:"; tmux list-windows -t watchbill -F "  #{window_name}" 2>/dev/null; }
   return 0
@@ -463,7 +483,8 @@ prune_logs() {
 # from which address. A planner round is wb's to stop. Each stop is a line in the watcher's log: the job, where it came
 # from, and the time.
 stop() {
-  dry=0; j=${1:-}; id=${j#?}; usage='bosun stop <b|s|p><id>'
+  dry=0; j=${1:-}; id=${j#?}; usage='bosun stop <b|s|p><id>|l:[<user>:]<label>'
+  case $j in l:*) stop_long "${j#l:}"; return ;; esac
   case $j in [bsp]*) ;; *) id="" ;; esac
   case $id in ''|*[!0-9]*) echo "$usage" >&2; return 2 ;; esac
   case $j in b*) sock=$B ;; s*) sock=$S ;; *) sock=$P ;; esac
@@ -542,6 +563,20 @@ stop() {
   echo "$j $name had not ended within $limit seconds; stopped hard"
 }
 
+# bosun stop l:[<user>:]<label> (#143): a long-running job, the caller's where no user is named. Its unit is stopped
+# (systemctl --user stop); its records stay, and it shows as not running.
+stop_long() {
+  case $1 in *:*) u=${1%%:*}; l=${1#*:} ;; *) u=$(me_user); l=$1 ;; esac
+  plain "$u" && plain "$l" || { echo "$usage" >&2; return 2; }
+  who="by the owner, from ${BOSUN_STOP_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
+  st=$(python3 "$WEB/longjobs.py" state "$u" "$l") || { echo "bosun stop: no long-running job $l of $u" >&2; return 1; }
+  unit=${st##* }
+  case $st in running*) ;; *) echo "bosun stop: l:$u:$l is not running" >&2; return 1 ;; esac
+  systemctl --user stop "$unit.service" || { echo "bosun stop: l:$u:$l: systemctl --user stop $unit.service failed" >&2; return 1; }
+  log "$l: l:$u:$l stopped $who: systemctl --user stop $unit.service"
+  echo "stopped l:$u:$l: $unit"
+}
+
 # bosun run (#128): a command run in the caller's terminal once a session slot is its. Its job in the sessions queue is
 # a placeholder, bosun run-hold, which holds the slot: once task-spooler starts it and its backend takes it, it writes
 # $ROOT/run/<key>.granted, and holds the slot until the caller writes <key>.done (the command's exit status) or the
@@ -552,6 +587,13 @@ word_ok() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-40; }
 me_user() { word_ok "${BOSUN_USER:-$(id -un)}"; }
 run_job() {
   usage='bosun run [--on <backend>] [--needs <word>,...] -- <command...>'
+  for a in "$@"; do
+    case $a in
+      --) break ;;
+      --detach) long_start "$@"; return ;;
+      --label|--pin) echo "bosun run: $a goes with --detach; bosun run --detach --label <label> [--pin] -- <command...>" >&2; return 2 ;;
+    esac
+  done
   placement_opts run "$@" || return; shift "$nopts"
   [ "${1:-}" = -- ] && [ $# -ge 2 ] || { echo "$usage" >&2; return 2; }
   shift
@@ -609,6 +651,39 @@ run_job() {
   rc=$?
   echo "$rc" > "$dir/$key.done.new" && mv "$dir/$key.done.new" "$dir/$key.done"
   exit "$rc"
+}
+# bosun run --detach (#143): a person's long-running job, which runs until it is stopped, outside the work slots: never
+# through a queue. It runs on this host as a transient systemd user service, bosun-long-<user>:<label>, under the pool's
+# memory cap and no swap (long_memory_gb), in the caller's folder, its output in $ROOT/logs/<unit>.log. The pool
+# (long_per_person, long_total) refuses it where it is full, naming the limit and what holds it. Its start, and its pin,
+# are records written once (web/longjobs.py keeps the rules); what runs now is read from the process table each time.
+long_start() {
+  usage='bosun run --detach --label <label> [--pin] -- <command...>'
+  label=""; pin=""
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --detach) shift ;;
+      --pin) pin=1; shift ;;
+      --label) [ $# -ge 2 ] || { echo "$usage" >&2; return 2; }; label=$2; shift 2 ;;
+      --on|--needs) echo "bosun run: long-running jobs run on this host for now; $1 does not go with --detach" >&2; return 2 ;;
+      --) shift; break ;;
+      *) echo "$usage" >&2; return 2 ;;
+    esac
+  done
+  [ -n "$label" ] && [ $# -ge 1 ] || { echo "$usage" >&2; return 2; }
+  plain "$label" || { echo "bosun run: a label is [A-Za-z0-9._-]+, not starting with a dot" >&2; return 2; }
+  user=$(me_user)
+  on=$(python3 "$WEB/backends.py" home) || { echo "bosun run: no backend is this machine (bosun backend lists them)" >&2; return 2; }
+  why=$(python3 "$WEB/longjobs.py" check "$user" "$label") || { echo "bosun run: ${why:-the pool could not be read}" >&2; return 1; }
+  m=$(python3 "$WEB/resources.py" get long_memory_gb) || return 1
+  unit=bosun-long-$user:$label; logs=$ROOT/logs; log=$logs/$unit.log; mkdir -p "$logs"
+  systemd-run --user --collect -q --unit="$unit" -p "MemoryMax=${m}G" -p MemorySwapMax=0 --working-directory="$PWD" \
+    --setenv=PATH="$PATH" --setenv=BOSUN_JOB="l:$user:$label" -p "StandardOutput=append:$log" -p "StandardError=append:$log" \
+    -- "$@" || { echo "bosun run: $unit did not start (systemd-run --user)" >&2; return 1; }
+  python3 "$WEB/longjobs.py" record start "$user" "$label" "$on" -- "$@" ||
+    echo "bosun run: its record could not be written; it runs, and bosun does not list it" >&2
+  [ -z "$pin" ] || python3 "$WEB/longjobs.py" record pin "$user" "$label" || echo "bosun run: its pin could not be written" >&2
+  echo "started $label on $on: $unit${pin:+, pinned}, its output in $log"
 }
 # The placeholder of a run, run by tsp. A caller already gone gives the slot back at once.
 run_hold() {

@@ -24,8 +24,9 @@ queue whose socket is not there is not asked at all (tsp would start a server fo
 `rpm -q` gives, read again only when the rpm database has changed (#122). A Stop runs `bosun stop`, which does the stopping, and a drop `bosun move`. It writes its samples, to /var/tmp/bosun/web/samples.jsonl,
 keeping 7 days, and, from its settings page with the token, ~/.config/bosun/resources; the watcher applies the slots
 with tsp -S on its next pass. Settings → Trackers (#132) runs `bosun tracker`, writes a tracker's brief (only inside the
-config folder), and runs gh for Connect with GitHub (github.py), which never holds a token. Python's standard library
-only.
+config folder), and runs gh for Connect with GitHub (github.py), which never holds a token. A person's long-running jobs
+(#143) are read from their records and /proc (longjobs.py); their Stop runs `bosun stop l:<user>:<label>`, and Pin and
+Unpin write a record of their own, each with the token. Python's standard library only.
 """
 import hashlib
 import json
@@ -54,6 +55,7 @@ import question  # noqa: E402  Claude Code's question dialog in a session's wind
 import backends  # noqa: E402  the backends sessions and builds are sent to, their checks and placements (#126)
 import runs  # noqa: E402  the jobs of bosun run, which run in their caller's terminal (#128)
 import trackers  # noqa: E402  the trackers, where work is queued from (#132)
+import longjobs  # noqa: E402  a person's long-running jobs, outside the slots, their records and their pins (#143)
 import github  # noqa: E402  Connect with GitHub: gh's device flow, its accounts, the repositories one sees (#132)
 
 PORT = int(os.environ.get('BOSUN_WEB_PORT', '8642'))
@@ -385,6 +387,20 @@ def waits_now(now):
 def outside_ref(o):
     return {'key': f"outside/{o['pid']}", 'queue': 'outside', 'id': o['pid'], 'label': o['cmd'], 'state': o['state'],
             'icons': ['ollama'] if o['kind'] == 'ollama' else ['claude'], 'rss': o['rss']}
+
+
+# ---- a person's long-running jobs (#143): their records under ROOT/long, and whether each runs, from the process table ----
+
+def long_now():
+    """Each long-running job as the page shows it: its person, label, command, since when, backend, unit, whether it
+    runs, its memory and CPU time, and whether it is pinned. Worked out from the records and /proc on each pass."""
+    out = []
+    for j in longjobs.jobs(longjobs.records(ROOT), longjobs.running(PROC)):
+        out.append({'user': j['user'], 'label': j['label'], 'cmd': longjobs.shown_command(j), 'cwd': j['cwd'],
+                    'start': j['start'], 'backend': j['backend'], 'unit': j['unit'], 'running': j['running'],
+                    'rss': j['rss'], 'cpu': j['cpu'], 'pinned': j['pinned'],
+                    'log': os.path.join(ROOT, 'logs', j['unit'] + '.log')})   # beside the builds' logs
+    return out
 
 
 # ---- the watcher's files ----
@@ -1493,6 +1509,7 @@ def collect():
     # them, are what fits now.
     backends_, on = backends.page(running, conf, fits_now, BACKENDS_ROOT, this=ssh_host())
     remote = {b['name'] for b in backends_ if not b['local']}
+    long_ = long_now()   # IT's machines view finds each on its backend by name
     for r in running:
         r['backend'] = on.get((r['queue'], r['id']))
         if r['backend'] in remote and r['queue'] == 'sessions':
@@ -1513,6 +1530,9 @@ def collect():
         'stop': res.token() is not None,   # the Stop buttons show only where a token is set
         'waits_for_you': for_you_,
         'backends': backends_,
+        'long': long_,   # a person's long-running jobs (#143), each person's together
+        'long_pool': {'per_person': conf['long_per_person'], 'total': conf['long_total'],
+                      'memory_gb': conf['long_memory_gb']},
         'running': running, 'queued': queued, 'held': held, 'history': done, 'nest': nest(running, queued, done),
         'history_from': {'keep': KEEP, 'rows': HISTORY_ROWS, 'oldest': oldest,
                          'log_since': log[0]['t'] if log else None},
@@ -1841,6 +1861,55 @@ def stop_job(auth, queue, ident, addr):
     if p.returncode == 0:
         return 200, {'message': out}
     return (409 if p.returncode == 1 else 400), {'error': out or f'bosun stop ended with {p.returncode}'}
+
+
+def stop_long(auth, user, label, addr):
+    """Stop a person's long-running job with bosun stop l:<user>:<label>, as the other Stops: (HTTP status, answer)."""
+    if not (longjobs.label_ok(user) and longjobs.label_ok(label)):
+        return 404, {'error': 'no such job'}
+    refused = token_refusal(auth, 'stopping')
+    if refused:
+        return refused
+    job = f'l:{user}:{label}'
+    try:
+        p = subprocess.Popen([BOSUN, 'stop', job], env={**os.environ, 'BOSUN_STOP_FROM': f'the page at {addr}'},
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             errors='replace', start_new_session=True)
+    except OSError as e:
+        return 500, {'error': f'bosun stop could not run: {e}'}
+    try:
+        out, _ = p.communicate(timeout=STOP_ANSWER)
+    except subprocess.TimeoutExpired:
+        threading.Thread(target=p.communicate, daemon=True).start()   # it goes on, and is reaped when it ends
+        return 202, {'message': f'{job}: its unit is being stopped.'}
+    out = out.strip()
+    if p.returncode == 0:
+        return 200, {'message': out}
+    return (409 if p.returncode == 1 else 400), {'error': out or f'bosun stop ended with {p.returncode}'}
+
+
+def long_action(auth, action, body):
+    """Pin or unpin a person's long-running job: a record of its own, written once; the newest since its start wins.
+    The body is JSON, {"user": …, "label": …}. It needs the token, as Stop does: (HTTP status, answer)."""
+    if action not in ('pin', 'unpin'):
+        return 404, {'error': 'no such action'}
+    refused = token_refusal(auth, 'pinning')
+    if refused:
+        return refused
+    try:
+        d = json.loads(body or b'{}')
+    except ValueError:
+        return 400, {'error': 'not JSON'}
+    if not isinstance(d, dict) or not longjobs.label_ok(d.get('user')) or not longjobs.label_ok(d.get('label')):
+        return 400, {'error': 'a long-running job\'s user and label, each [A-Za-z0-9._-]+'}
+    u, lb = d['user'], d['label']
+    if not any(r['kind'] == 'start' and (r['user'], r['label']) == (u, lb) for r in longjobs.records(ROOT)):
+        return 404, {'error': f'no long-running job {lb} of {u}'}
+    try:
+        longjobs.record(ROOT, action, u, lb)
+    except OSError as e:
+        return 500, {'error': f'the {action} could not be written: {e}'}
+    return 200, {'message': f'{action}ned {lb} · {u}'}
 
 
 # ---- moving a waiting job: the page's drag runs `bosun move`, the same code as the command line ----
@@ -2355,6 +2424,20 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             code, obj = move_job(self.headers.get('Authorization'), m.group(1), int(m.group(2)), m.group(3),
                                  int(m.group(4)), self.client_address[0])
+            return self.json(obj, code)
+        m = re.fullmatch(r'/api/stop/long/([^/]{1,64})/([^/]{1,64})', urlparse(self.path).path)
+        if m:
+            code, obj = stop_long(self.headers.get('Authorization'), m.group(1), m.group(2), self.client_address[0])
+            return self.json(obj, code)
+        m = re.fullmatch(r'/api/long/([a-z]{1,16})', urlparse(self.path).path)
+        if m:
+            try:
+                n = int(self.headers.get('Content-Length') or 0)
+            except ValueError:
+                n = -1
+            if not 0 <= n <= 4096:
+                return self.json({'error': 'too long'}, 413)
+            code, obj = long_action(self.headers.get('Authorization'), m.group(1), self.rfile.read(n))
             return self.json(obj, code)
         m = re.fullmatch(r'/api/stop/(builds|sessions|plans)/(\d{1,9})', urlparse(self.path).path)
         if m:

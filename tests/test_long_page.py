@@ -63,8 +63,11 @@ class State(unittest.TestCase):
         self.assertEqual(s['long_pool'], {'per_person': 1, 'total': 4, 'memory_gb': 2})
 
     def test_the_machines_view_has_what_runs_on_this_host_outside_the_slots(self):
+        [here] = [b for b in self.collect()['backends'] if b['local']]
+        # Its newest start on this host, whatever its name (a CI container's is not nuc): newest start wins.
+        longjobs.record(self.root, 'start', 'alice', 'mate', ns=4, command=['mate', 'watch'], cwd='/home/alice',
+                        backend=here['name'], start=T)
         s = self.collect()
-        [here] = [b for b in s['backends'] if b['local']]
         self.assertEqual([(j['label'], j['rss']) for j in s['long'] if j['running'] and j['backend'] == here['name']],
                          [('mate', 300 * 2 ** 20)])
 
@@ -170,6 +173,19 @@ class Actions(unittest.TestCase):
                          (200, {'message': 'unpinned mate · alice'}))
         self.assertFalse(self.pinned())
         self.assertEqual(sorted(r['kind'] for r in longjobs.records(self.root)), ['pin', 'start', 'unpin'])
+
+    def test_a_user_with_a_dot_is_stopped_and_pinned_and_a_label_with_one_is_refused(self):
+        # A person's name may have a dot; a label may not (#145 f8).
+        self.token('sekret')
+        longjobs.record(self.root, 'start', 'john.doe', 'feed', command=['f'], cwd='/', backend='nuc', start=T)
+        self.assertEqual(self.post('/api/stop/long/john.doe/feed', 'Bearer sekret'),
+                         (200, {'message': 'stopped l:john.doe:feed'}))
+        self.assertEqual(self.post('/api/long/pin', 'Bearer sekret', b'{"user": "john.doe", "label": "feed"}'),
+                         (200, {'message': 'pinned feed · john.doe'}))
+        self.assertEqual(self.post('/api/stop/long/john.doe/a.b', 'Bearer sekret')[0], 404)
+        self.assertEqual(self.post('/api/stop/long/.x/feed', 'Bearer sekret')[0], 404)
+        self.assertEqual(self.post('/api/long/pin', 'Bearer sekret', b'{"user": "john.doe", "label": "a.b"}')[0], 400)
+        self.assertEqual(self.asked_(), ['stop l:john.doe:feed | the page at 127.0.0.1'])
 
     def test_an_unknown_job_or_a_bad_body_is_refused(self):
         self.token('sekret')

@@ -3,11 +3,11 @@
 `bosun run --detach --label <label> [--pin] -- <command...>`. The one place their rules are kept: bosun runs it, and the
 dashboard (server.py) imports it. Python's standard library only; it asks no network.
 
-A long-running job is a person's (the user bosun run takes, BOSUN_USER or id -un) and has a label, a plain word
-([A-Za-z0-9._-]+, not starting with a dot). It runs on this host as a transient systemd user service, its unit
-bosun-long-<user>:<label> (a colon is in neither), under the pool's memory cap and no swap, in the caller's folder.
-It never takes a slot of a queue. The pool is IT's, in the resources settings (resources.py): long_per_person running
-at once for each person, long_total running at once in all, and long_memory_gb the cap of each.
+A long-running job is a person's (the user bosun run takes, BOSUN_USER or id -un: [A-Za-z0-9._-]+, not starting with a
+dot) and has a label, a plain word with no dot ([A-Za-z0-9_-]+). It runs on this host as a transient systemd user
+service, its unit bosun-long-<user>:<label> (a colon is in neither), under the pool's memory cap and no swap, in the
+caller's folder. It never takes a slot of a queue. The pool is IT's, in the resources settings (resources.py):
+long_per_person running at once for each person, long_total running at once in all, and long_memory_gb the cap of each.
 
 No state is kept, only data. Each start, and each pin or unpin, is a record, written once, in $BOSUN_ROOT/long:
   <ns>-start-<pid>.json   kind, user, label, command, cwd, start (epoch), backend, unit, ns
@@ -41,6 +41,8 @@ import resources as res  # noqa: E402  the pool's settings
 PREFIX = 'bosun-long-'
 # No dot: a label ending in a unit's suffix (web.service) would make a unit name systemd keeps as it is (#145 f1).
 LABEL_RE = re.compile(r'^[A-Za-z0-9_-]+$')
+# A user may have a dot (john.doe), not at its start; no colon, which parts the user from the label in a unit (#145 f8).
+USER_RE = re.compile(r'^[A-Za-z0-9_-][A-Za-z0-9._-]*$')
 KINDS = ('start', 'pin', 'unpin')
 
 
@@ -50,6 +52,10 @@ def root():
 
 def label_ok(s):
     return isinstance(s, str) and bool(LABEL_RE.match(s))
+
+
+def user_ok(s):
+    return isinstance(s, str) and bool(USER_RE.match(s))
 
 
 def unit(user, label):
@@ -65,7 +71,7 @@ def of_cgroup(text):
 
 def record(rt, kind, user, label, ns=None, **more):
     """Write a record, once: its path. A record already there is never written over (FileExistsError)."""
-    if kind not in KINDS or not label_ok(user) or not label_ok(label):
+    if kind not in KINDS or not user_ok(user) or not label_ok(label):
         raise ValueError(f'a record of {kind!r} for {user!r} and {label!r}')
     ns = ns if ns is not None else time.time_ns()
     d = os.path.join(rt, 'long')
@@ -95,7 +101,7 @@ def records(rt):
                 r = json.load(f)
         except (OSError, ValueError):
             continue
-        if isinstance(r, dict) and r.get('kind') in KINDS and label_ok(r.get('user')) and label_ok(r.get('label')) \
+        if isinstance(r, dict) and r.get('kind') in KINDS and user_ok(r.get('user')) and label_ok(r.get('label')) \
                 and isinstance(r.get('ns'), int):
             out.append(r)
     return sorted(out, key=lambda r: r['ns'])

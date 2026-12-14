@@ -674,6 +674,8 @@ long_start() {
   # No dot in it: a label ending in a unit's suffix (web.service) would make a unit name systemd keeps as it is.
   case $label in ''|*[!A-Za-z0-9_-]*) echo "bosun run: a long-running job's label is [A-Za-z0-9_-]+" >&2; return 2 ;; esac
   user=$(me_user)
+  # A user may have a dot (john.doe), not at its start (#145 f8): refused here, before a unit runs that has no record.
+  plain "$user" || { echo "bosun run: a long-running job's user is [A-Za-z0-9._-]+, not starting with a dot: $user" >&2; return 2; }
   # The pool's check, the start and its record are one step: a lock (a folder, made or not at once), so two starts at
   # once cannot both pass the limit. A start waits for another up to BOSUN_LONG_LOCK_WAIT seconds (30).
   lock=$ROOT/long/lock; mkdir -p "$ROOT/long"; t=0

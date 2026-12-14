@@ -73,6 +73,21 @@ class Module(unittest.TestCase):
         for bad in ('', '.hidden', 'a b', 'a:b', 'a/b', 'é', 'a.b', 'web.service', 'x.timer'):
             self.assertFalse(longjobs.label_ok(bad), bad)
 
+    def test_a_user_may_have_a_dot_where_a_label_may_not(self):
+        # A person's name often has one (john.doe); only the label is kept from a unit's suffix (#145 f8).
+        for ok in ('alice', 'john.doe', 'a_b-c.d', 'X9'):
+            self.assertTrue(longjobs.user_ok(ok), ok)
+        for bad in ('', '.hidden', 'a b', 'a:b', 'a/b', 'é', None):
+            self.assertFalse(longjobs.user_ok(bad), bad)
+        longjobs.record(self.root, 'start', 'john.doe', 'x', ns=1, command=['x'], cwd='/', backend='nuc', start=T)
+        longjobs.record(self.root, 'pin', 'john.doe', 'x', ns=2)
+        self.assertEqual([(r['kind'], r['user'], r['label']) for r in longjobs.records(self.root)],
+                         [('start', 'john.doe', 'x'), ('pin', 'john.doe', 'x')])
+        self.assertEqual(longjobs.records(self.root)[0]['unit'], 'bosun-long-john.doe:x')
+        for user, label in (('john.doe', 'a.b'), ('.x', 'x'), ('a:b', 'x')):
+            with self.assertRaises(ValueError):
+                longjobs.record(self.root, 'start', user, label, command=['x'], cwd='/', backend='nuc', start=T)
+
     def test_a_job_is_its_newest_start_and_runs_where_its_unit_has_a_process(self):
         longjobs.record(self.root, 'start', 'alice', 'mate', ns=1, command=['old'], cwd='/a', backend='nuc', start=T - 99)
         longjobs.record(self.root, 'start', 'alice', 'mate', ns=2, command=['mate', 'watch'], cwd='/home/alice',
@@ -320,6 +335,33 @@ class Stop(Base):
         self.assertIn('no long-running job nothing of alice', r.stderr)
         self.assertEqual(self.bosun('stop', 'l:.x').returncode, 2)
         self.assertEqual(self.stops(), [])
+
+
+class DottedUser(Base):
+    """A person whose name has a dot (#145 f8): their job is started, listed and stopped as anyone's."""
+
+    def test_a_person_whose_name_has_a_dot_starts_lists_and_stops_their_job(self):
+        me = {'BOSUN_USER': 'john.doe'}
+        r = self.bosun('run', '--detach', '--label', 'feed', '--', 'feed', env=me)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, '')
+        self.assertIn('--unit=bosun-long-john.doe:feed', self.started())
+        self.running([('bosun-long-john.doe:feed', 10, 100, 1)])
+        [j] = self.jobs()
+        self.assertEqual((j['user'], j['label'], j['running']), ('john.doe', 'feed', True))
+        self.assertRegex(self.bosun().stdout, r'\n  feed · john\.doe +running ')
+        d = json.loads(self.bosun('queue', '--mine', '--format', 'json', env=me).stdout)
+        self.assertEqual([(m['label'], m['user']) for m in d['long']], [('feed', 'john.doe')])
+        r = self.bosun('stop', 'l:feed', env=me)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.bosun('stop', 'l:john.doe:feed').returncode, 0)
+        self.assertEqual(self.stops(), ['--user stop bosun-long-john.doe:feed.service'] * 2)
+
+    def test_a_user_starting_with_a_dot_is_refused_before_anything_runs(self):
+        r = self.bosun('run', '--detach', '--label', 'feed', '--', 'feed', env={'BOSUN_USER': '.x'})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('not starting with a dot', r.stderr)
+        self.assertIsNone(self.started())
 
 
 class Listing(Base):

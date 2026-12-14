@@ -1865,7 +1865,7 @@ def stop_job(auth, queue, ident, addr):
 
 def stop_long(auth, user, label, addr):
     """Stop a person's long-running job with bosun stop l:<user>:<label>, as the other Stops: (HTTP status, answer)."""
-    if not (longjobs.label_ok(user) and longjobs.label_ok(label)):
+    if not (longjobs.user_ok(user) and longjobs.label_ok(label)):
         return 404, {'error': 'no such job'}
     refused = token_refusal(auth, 'stopping')
     if refused:
@@ -1900,8 +1900,8 @@ def long_action(auth, action, body):
         d = json.loads(body or b'{}')
     except ValueError:
         return 400, {'error': 'not JSON'}
-    if not isinstance(d, dict) or not longjobs.label_ok(d.get('user')) or not longjobs.label_ok(d.get('label')):
-        return 400, {'error': 'a long-running job\'s user and label, each [A-Za-z0-9._-]+'}
+    if not isinstance(d, dict) or not longjobs.user_ok(d.get('user')) or not longjobs.label_ok(d.get('label')):
+        return 400, {'error': 'a long-running job\'s user, [A-Za-z0-9._-]+, and its label, [A-Za-z0-9_-]+'}
     u, lb = d['user'], d['label']
     if not any(r['kind'] == 'start' and (r['user'], r['label']) == (u, lb) for r in longjobs.records(ROOT)):
         return 404, {'error': f'no long-running job {lb} of {u}'}

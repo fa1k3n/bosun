@@ -25,6 +25,7 @@ case $1 in
   -i) cat "$s/$q-i-$2.txt" 2>/dev/null ;;
   -S) [ $# = 1 ] && echo 2 ;;
   -L) echo "tsp $q $*" >> "$BOSUN_ROOT/acts"
+      { printf '%s' "$q"; for a in "$@"; do printf '\037%s' "$a"; done; echo; } >> "$BOSUN_ROOT/queued-words"
       [ -f "$s/$q-l.txt" ] || printf '%s\\n' 'ID   State      Output               E-Level  Times(r/u/s)   Command [run=0/2]' > "$s/$q-l.txt"
       id=$(($(cat "$s/next" 2>/dev/null || echo 0) + 1)); echo "$id" > "$s/next"
       l=$2; shift 2
@@ -121,8 +122,8 @@ class Base(unittest.TestCase):
             return []
 
     def queued(self):
-        """The sessions queued, as tsp -L was asked: label, then the command's words."""
-        return [a.split()[3:] for a in self.lines('acts') if a.startswith('tsp sessions -L')]
+        """The sessions queued, as tsp -L was asked: label, then the command's words, each word as it was given (#145 f4)."""
+        return [a.split('\x1f')[2:] for a in self.lines('queued-words') if a.startswith('sessions\x1f-L\x1f')]
 
     def asked(self, word):
         return [a for a in self.lines('gh-asked') if word in a]
@@ -150,10 +151,10 @@ class Watcher(Base):
         b, v, w = (os.path.join(self.reports, f) for f in ('bosun-12-brief.md', 'watchbill-vscode-3-brief.md',
                                                             'wb-5-brief.md'))
         self.assertEqual(sorted(self.queued()), sorted([
-            ['issue-5', BOSUN, 'run-session', 'issue-5', '--', 'sh', '-c', 'agent-w', w, '5'],
-            ['bosun-12', BOSUN, 'run-session', 'bosun-12', '--', 'sh', '-c', 'agent-b', b],
+            ['issue-5', BOSUN, 'run-session', 'issue-5', '--', 'sh', '-c', f'agent-w {w} 5'],
+            ['bosun-12', BOSUN, 'run-session', 'bosun-12', '--', 'sh', '-c', f'agent-b {b}'],
             ['watchbill-vscode-3', BOSUN, 'run-session', '--needs', 'podman', 'watchbill-vscode-3', '--', 'sh', '-c',
-             'agent-v', v, 'example/watchbill-vscode']]))
+             f'agent-v {v} example/watchbill-vscode']]))
         self.assertEqual(self.read(b), 'Bosun: take #12 of example/bosun.\n')
         self.assertEqual(self.read(v), 'The extension: #3 of example/watchbill-vscode.\n')
         self.assertEqual(self.read(w), 'Run issue 5 of example/watchbill.\n')
@@ -312,7 +313,7 @@ class Enqueue(Base):
         r = self.bosun('enqueue', 'bosun#12')
         self.assertEqual(r.returncode, 0, r.stderr)
         b = os.path.join(self.reports, 'bosun-12-brief.md')
-        self.assertEqual(self.queued(), [['bosun-12', BOSUN, 'run-session', 'bosun-12', '--', 'sh', '-c', 'agent-b', b]])
+        self.assertEqual(self.queued(), [['bosun-12', BOSUN, 'run-session', 'bosun-12', '--', 'sh', '-c', f'agent-b {b}']])
         self.assertEqual(self.read(b), 'Bosun: take #12 of example/bosun.\n')
 
     def test_a_tracker_with_no_command_is_refused_naming_the_setting(self):

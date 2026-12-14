@@ -67,9 +67,10 @@ class Module(unittest.TestCase):
         self.assertIsNone(longjobs.of_cgroup(''))
 
     def test_a_label_is_a_plain_word(self):
-        for ok in ('mate', 'a.b_c-d', '-x', 'X9'):
+        for ok in ('mate', 'a_c-d', '-x', 'X9'):
             self.assertTrue(longjobs.label_ok(ok), ok)
-        for bad in ('', '.hidden', 'a b', 'a:b', 'a/b', 'é'):
+        # no dot: a label ending in a unit's suffix (web.service) would make a unit systemd keeps as it is (#145 f1)
+        for bad in ('', '.hidden', 'a b', 'a:b', 'a/b', 'é', 'a.b', 'web.service', 'x.timer'):
             self.assertFalse(longjobs.label_ok(bad), bad)
 
     def test_a_job_is_its_newest_start_and_runs_where_its_unit_has_a_process(self):
@@ -236,7 +237,8 @@ class Start(Base):
 
     def test_a_label_and_a_command_are_needed_and_the_label_is_a_plain_word(self):
         for args in (('--detach', '--', 'x'), ('--detach', '--label', 'x'), ('--detach', '--label', '.x', '--', 'y'),
-                     ('--detach', '--label', 'a:b', '--', 'y'), ('--label', 'x', '--', 'y'), ('--pin', '--', 'y')):
+                     ('--detach', '--label', 'a:b', '--', 'y'),
+                     ('--detach', '--label', 'web.service', '--', 'y'), ('--label', 'x', '--', 'y'), ('--pin', '--', 'y')):
             r = self.bosun('run', *args)
             self.assertEqual(r.returncode, 2, args)
         self.assertIsNone(self.started())
@@ -268,6 +270,18 @@ class Start(Base):
         r = self.bosun('run', '--detach', '--label', 'x', '--', 'x')
         self.assertEqual(r.returncode, 1)
         self.assertIn('2 long-running jobs in all (long_total), and 2 run: x · bob, x · carol', r.stderr)
+
+    def test_a_start_waits_for_another_start_and_is_refused_when_it_holds_too_long(self):
+        # The pool's check, the start and its record are one step (#145 f2): two at once cannot both pass the limit.
+        os.makedirs(os.path.join(self.root, 'long', 'lock'))
+        r = self.bosun('run', '--detach', '--label', 'x', '--', 'x', env={'BOSUN_LONG_LOCK_WAIT': '1'})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('another start', r.stderr)
+        self.assertIsNone(self.started())
+        os.rmdir(os.path.join(self.root, 'long', 'lock'))
+        r = self.bosun('run', '--detach', '--label', 'x', '--', 'x')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.root, 'long', 'lock')))
 
     def test_a_unit_that_does_not_start_writes_no_record(self):
         r = self.bosun('run', '--detach', '--label', 'x', '--', 'x', env={'BOSUN_TEST_RUN_FAIL': '1'})

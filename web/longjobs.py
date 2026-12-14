@@ -39,7 +39,8 @@ import outside  # noqa: E402  the process table, read one way
 import resources as res  # noqa: E402  the pool's settings
 
 PREFIX = 'bosun-long-'
-LABEL_RE = re.compile(r'^[A-Za-z0-9_-][A-Za-z0-9._-]*$')
+# No dot: a label ending in a unit's suffix (web.service) would make a unit name systemd keeps as it is (#145 f1).
+LABEL_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 KINDS = ('start', 'pin', 'unpin')
 
 

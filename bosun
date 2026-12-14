@@ -75,8 +75,8 @@
 #                                       slots: never through a queue, on this host (--on and --needs are refused), as a
 #                                       systemd user service bosun-long-<user>:<label>, with MemoryMax the pool's cap
 #                                       (long_memory_gb) and no swap, in this folder, its output in
-#                                       $BOSUN_ROOT/logs/<unit>.log. It returns at once. The label is [A-Za-z0-9._-]+, not
-#                                       starting with a dot. Refused (exit 1) where you run that label already, or the pool
+#                                       $BOSUN_ROOT/logs/<unit>.log. It returns at once. The label is [A-Za-z0-9_-]+, no dot.
+#                                       Two starts at once take turns. Refused (exit 1) where you run that label already, or the pool
 #                                       is full: long_per_person for you, long_total in all. --pin shows it in the page's
 #                                       header (the page's Pin and Unpin do the same). bosun stop l:<label> stops it
 # bosun queue --mine [--format json]    your run jobs, queued and running, with their place among the jobs waiting for
@@ -567,7 +567,7 @@ stop() {
 # (systemctl --user stop); its records stay, and it shows as not running.
 stop_long() {
   case $1 in *:*) u=${1%%:*}; l=${1#*:} ;; *) u=$(me_user); l=$1 ;; esac
-  plain "$u" && plain "$l" || { echo "$usage" >&2; return 2; }
+  if ! plain "$u" || ! plain "$l"; then echo "$usage" >&2; return 2; fi
   who="by the owner, from ${BOSUN_STOP_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
   st=$(python3 "$WEB/longjobs.py" state "$u" "$l") || { echo "bosun stop: no long-running job $l of $u" >&2; return 1; }
   unit=${st##* }
@@ -671,8 +671,23 @@ long_start() {
     esac
   done
   [ -n "$label" ] && [ $# -ge 1 ] || { echo "$usage" >&2; return 2; }
-  plain "$label" || { echo "bosun run: a label is [A-Za-z0-9._-]+, not starting with a dot" >&2; return 2; }
+  # No dot in it: a label ending in a unit's suffix (web.service) would make a unit name systemd keeps as it is.
+  case $label in ''|*[!A-Za-z0-9_-]*) echo "bosun run: a long-running job's label is [A-Za-z0-9_-]+" >&2; return 2 ;; esac
   user=$(me_user)
+  # The pool's check, the start and its record are one step: a lock (a folder, made or not at once), so two starts at
+  # once cannot both pass the limit. A start waits for another up to BOSUN_LONG_LOCK_WAIT seconds (30).
+  lock=$ROOT/long/lock; mkdir -p "$ROOT/long"; t=0
+  until mkdir "$lock" 2>/dev/null; do
+    [ "$t" -lt "${BOSUN_LONG_LOCK_WAIT:-30}" ] ||
+      { echo "bosun run: another start holds the pool ($lock); try again, or remove it if no start runs" >&2; return 1; }
+    sleep 1; t=$((t + 1))
+  done
+  trap 'rmdir "$lock" 2>/dev/null; exit 130' INT TERM HUP
+  long_locked "$@"; rc=$?
+  rmdir "$lock" 2>/dev/null; trap - INT TERM HUP
+  return "$rc"
+}
+long_locked() {
   on=$(python3 "$WEB/backends.py" home) || { echo "bosun run: no backend is this machine (bosun backend lists them)" >&2; return 2; }
   why=$(python3 "$WEB/longjobs.py" check "$user" "$label") || { echo "bosun run: ${why:-the pool could not be read}" >&2; return 1; }
   m=$(python3 "$WEB/resources.py" get long_memory_gb) || return 1

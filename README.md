@@ -145,8 +145,9 @@ of theirs such as the First Mate. Bosun knows nothing of what it does. It runs o
 through a queue, and never takes a session or build slot.
 
 `bosun run --detach --label <label> [--pin] -- <command…>` starts one and returns at once, saying in one line what it
-started. It is the caller's (`BOSUN_USER`, else `id -un`). The label is `[A-Za-z0-9._-]+`, not starting with a dot. It
-runs on this host, for now: `--on` and `--needs` are refused (exit 2). It runs as a transient systemd user service,
+started. It is the caller's (`BOSUN_USER`, else `id -un`). The label is `[A-Za-z0-9_-]+`, with no dot, so that it never
+ends in a unit's suffix such as `.service`. Two starts at once take turns: the pool's check, the start and its record
+are one step, under a lock (`/var/tmp/bosun/long/lock`). It runs on this host, for now: `--on` and `--needs` are refused (exit 2). It runs as a transient systemd user service,
 `bosun-long-<user>:<label>`, in the caller's folder, with the caller's `PATH`, under the pool's memory cap and no swap
 (`MemoryMax`, `MemorySwapMax=0`). Its output, standard output and error, is appended to
 `/var/tmp/bosun/logs/bosun-long-<user>:<label>.log`, beside the builds' logs.

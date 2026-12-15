@@ -831,7 +831,7 @@ function buildEnd(j) {
 function outcomePill(j) {
   if (j.queue === 'builds') return buildEnd(j);
   const o = j.outcome || (j.exit === '0' ? 'done' : j.exit != null ? `failed(${j.exit})` : '');
-  const bad = (j.exit && j.exit !== '0') || o === 'killed (OOM)';   // which the log tells also without its exit (#155)
+  const bad = (j.exit && j.exit !== '0') || (j.exit == null && o === 'killed (OOM)');   // the log tells it once the exit is gone (#155)
   // a session ended on a report that waits for the owner (#76): marked, with the report's first lines on hover; one
   // whose label names no issue says "left after 7 days" once it has left Waits for you on that (#99), in slate
   const m = j.waits_aged ? ['left after 7 days', 'bg-slate-800 text-slate-400'] : ['waits for you', 'bg-amber-950 text-amber-300'], w = j.waits != null ? ` <span class="rounded px-1.5 py-0.5 text-[11px] cursor-help ${m[1]}" title="${esc(j.waits)}">${esc(m[0])}</span>` : '';
@@ -2597,7 +2597,7 @@ function endingOf(j) {
     return { kind: 'done', tone: 'neutral', verb: 'done', word: 'done' };
   }
   if (/stopped by the owner/.test(j.outcome || '')) return { kind: 'done', tone: 'amber', verb: 'stopped', word: 'stopped' };
-  if (exit || killed) return { kind: 'failed', tone: 'red', verb: 'failed', word: `failed (${killed ? j.outcome : 'exit ' + exit})` };
+  if (exit || (j.exit == null && killed)) return { kind: 'failed', tone: 'red', verb: 'failed', word: `failed (${killed ? j.outcome : 'exit ' + exit})` };
   if (j.waits != null || /waits for the owner/.test(j.outcome || '')) return { kind: 'done', tone: 'red', verb: 'waits for you', word: 'waits for you' };
   return { kind: 'done', tone: 'neutral', verb: 'done', word: 'done' };
 }

@@ -1311,7 +1311,8 @@ def failed(d):
     dropped the job and its exit, #155) or that waits for the owner."""
     if d['queue'] == 'builds':
         return d.get('fault') is not None
-    return (d['exit'] is not None and d['exit'] != '0') or d.get('outcome') == eta.KILLED or \
+    # the words count only where there is no exit: a later session's of its label may be read as an earlier one's
+    return (d.get('outcome') == eta.KILLED if d['exit'] is None else d['exit'] != '0') or \
         d.get('waits') is not None or 'waits for the owner' in (d.get('outcome') or '')
 
 

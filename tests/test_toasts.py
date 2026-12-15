@@ -176,13 +176,17 @@ class Pure(unittest.TestCase):
         def ended(**kw):
             j = job('builds', 5, 'issue-1/suite', start=900, end=1004, **kw)
             return self.told(state(1000, running=[{**j, 'end': None}]), state(1005, history=[j]))['shown']
-        for f, e in (('killed (OOM)', '137'), ('timed out', '124'), ('could not run', '-1'), ('killed by signal 9', '-1')):
+        for f, e in (('killed (OOM)', '137'), ('timed out', '124'), ('could not run', '-1'), ('killed by signal 9', '-1'),
+                     ('ended abnormally (exit 255)', '255')):   # 255: also ssh's, where it loses a backend
             self.assertEqual(ended(exit=e, fault=f), [[f'b5 issue-1/suite failed ({f})', 'red']])
         self.assertEqual(ended(exit='143', fault='stopped'), [])   # the owner did it
 
     def test_a_session_killed_by_the_out_of_memory_killer_gives_a_red_toast(self):
         j = job('sessions', 48, 'issue-12', start=900, end=1004, exit='137', outcome='killed (OOM)')
         got = self.told(state(1000, running=[{**j, 'end': None}]), state(1005, history=[j]))
+        self.assertEqual(got['shown'], [['issue-12 failed (killed (OOM))', 'red']])
+        # the queue has dropped its job between two states: the log tells no exit, but how it ended
+        got = self.told(state(1000, running=[{**j, 'end': None}]), state(1005, history=[{**j, 'exit': None}]))
         self.assertEqual(got['shown'], [['issue-12 failed (killed (OOM))', 'red']])
 
     def test_a_session_or_a_round_gives_its_toasts_as_before(self):

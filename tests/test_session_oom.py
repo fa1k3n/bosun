@@ -12,6 +12,7 @@ from test_backends_bosun import BOSUN, Base
 SCOPE = 'tmux-spawn-8074244e-3fbe-4e7e-a8d7-6b23112ac306.scope'
 SERVER = 'tmux-spawn-c3d529cb-ac04-41a8-a24c-84f80942d401.scope'   # a tmux server started in a window of another
 CGROUP = '0::/user.slice/user-1000.slice/user@1000.service/'
+UNREAD = 'look-1: how its window ended could not be read, me@laptop does not answer; its job ends as done'
 FAKES = {
     'tmux': '''#!/bin/sh
 echo "tmux $*" >> "$BOSUN_ROOT/acts"
@@ -38,6 +39,10 @@ echo "sleep $*" >> "$BOSUN_ROOT/acts"
 while :; do case $1 in -o) shift 2 ;; *) break ;; esac; done
 shift; c="$*"
 printf 'ssh %s\\n' "$c" | head -n 1 >> "$BOSUN_ROOT/acts"
+# away: "<a word of the command> <how many times>" ssh does not reach the host for it
+if read -r word n 2>/dev/null < "$BOSUN_ROOT/away" && [ "$n" -gt 0 ]; then
+  case $c in *"$word"*) echo "$word $((n - 1))" > "$BOSUN_ROOT/away"; exit 255 ;; esac
+fi
 case $c in
   *new-window*) echo "@7 4242 4000" ;;
   *list-windows*|*send-keys*) ;;
@@ -95,11 +100,33 @@ class Oom(Base):
         self.assertEqual(r.returncode, 137, r.stderr)
         self.assertEqual(self.said(), ['plan-20: finished (killed (OOM)); its window is gone'])
 
-    def test_a_session_killed_on_a_backend_over_ssh_ends_137(self):
+    def on_the_laptop(self, away=None):
         self.backends('nuc.host=local\nnuc.sessions=0\nlaptop.host=me@laptop\nlaptop.checkouts=/srv\n')
         self.checked('laptop')
         self.killed()
-        r = self.run_session()
+        if away:
+            self.write(os.path.join(self.root, 'away'), away + '\n')
+        return self.run_session()
+
+    def test_a_backend_that_misses_a_connection_is_asked_again(self):
+        for word in ('systemctl', 'journalctl'):
+            with self.subTest(word):
+                self.setUp()
+                r = self.on_the_laptop(f'{word} 3')
+                self.assertEqual(r.returncode, 137, r.stderr)
+                self.assertEqual(self.said(), ['look-1: finished (killed (OOM)); its window is gone'])
+
+    def test_a_backend_that_stays_away_is_given_up_and_the_log_says_so(self):
+        for word in ('systemctl', 'journalctl'):
+            with self.subTest(word):
+                self.setUp()
+                r = self.on_the_laptop(f'{word} 999')
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.said(), [UNREAD])
+                self.assertEqual(len([a for a in self.acts() if a.startswith('ssh') and word in a]), 21)
+
+    def test_a_session_killed_on_a_backend_over_ssh_ends_137(self):
+        r = self.on_the_laptop()
         self.assertEqual(r.returncode, 137, r.stderr)
         self.assertEqual(self.said(), ['look-1: finished (killed (OOM)); its window is gone'])
         self.assertTrue([a for a in self.acts() if a.startswith('ssh') and 'UNIT_RESULT=oom-kill' in a], self.acts())
@@ -148,6 +175,22 @@ class Readers(unittest.TestCase):
         job = {'queue': 'sessions', 'id': 50, 'label': 'issue-12', 'start': self.LOG[0]['t'] - 1}
         self.assertEqual(server.outcome(job, self.LOG), 'killed (OOM)')
         self.assertEqual([x['why'] for x in server.logged_sessions(self.LOG)], ['killed (OOM)'])
+
+    def test_it_is_failed_once_the_queue_has_dropped_its_job(self):
+        x = server.logged_only([], self.LOG)[0]   # as collect makes its row: the log tells no exit
+        row = {'queue': 'sessions', 'exit': None, 'outcome': x['why']}
+        self.assertTrue(server.failed(row))
+        self.assertFalse(server.failed({**row, 'outcome': 'report'}))
+        self.assertFalse(server.failed({**row, 'outcome': None}))
+
+    def test_an_end_that_could_not_be_read_is_no_outcome(self):
+        started = '2026-12-09T08:00:00+00:00 look-1: started as s50\n'
+        log = eta.parse_log(started + f'2026-12-09T08:40:00+00:00 {UNREAD}\n')
+        job = {'queue': 'sessions', 'id': 50, 'label': 'look-1', 'start': log[0]['t'] - 1}
+        self.assertIsNone(server.outcome(job, log))
+        self.assertEqual((server.logged_sessions(log), eta.history(log)), ([], []))
+        n = UNREAD.replace('look-1', 'issue-12')
+        self.assertNotRegex(n, r'finished|started as|stopped by|waits for')   # the words eta, kpi and bosun read
 
     def test_a_session_cut_off_is_no_length_of_a_session(self):
         self.assertEqual(eta.history(self.LOG), [])

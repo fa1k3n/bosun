@@ -505,6 +505,14 @@ command, queues nothing, and the log says so once:
   origin) after the round began, has its window closed, and the bot comments once on the issue
   `[planned] <plan> round <n>: <k> questions open`, or `ready to accept (wb accept <plan>)`, or, for a round that did
   not complete, `ended <how> (wb status <plan>)`.
+- **A session killed for memory** (#155): where the kernel's out-of-memory killer takes a process in a session's window,
+  systemd ends the whole window, as each has a scope of its own. The session's job reads that from the journal of its
+  machine, logs `<label>: finished (killed (OOM)); its window is gone` and exits 137, so it shows as failed, also once
+  the queue has dropped the job and only the log tells of it; its length is left out of the medians. A planner round's
+  does the same. A backend that ssh does not reach is asked again every 30 seconds, for 10 minutes; where it still does
+  not answer, the log says `<label>: how its window ended could not be read, <host> does not answer; its job ends as
+  done`. There, where tmux makes no such scope, and where the journal holds nothing, the job exits 0, as at any other
+  end.
 - **A stuck session**, its window unchanged for `BOSUN_STALL` minutes (30), shows as `stalled`. It is never stopped.
 - **A session at a question** (#124), its window showing Claude Code's question dialog, is not stalled: it waits for
   the owner. The pass reads each window once (`tmux capture-pane`), for its hash and for the dialog, which
@@ -674,8 +682,9 @@ and acts on them, and a session built tests first fails its builds on purpose. S
 status as grey text ("exit 0", "exit 101") in its row and its detail, never red or green, nor "failed" or "done". Red
 is for a fault of the machine alone, in words: "stopped" (`bosun stop`, from the watcher's log), "killed (OOM)" (a kill,
 signal 9, of a build with a cap of memory), "killed by signal N" (task-spooler's "killed by signal N", or an exit of 129
-to 192, as `bosun run-build`'s shell gives for its command), "timed out" (124, `timeout`'s) and "could not run"
-(task-spooler's -1 with no signal, as for "Failed to find executable"). "failed" in the History filter and the fold
+to 192, as `bosun run-build`'s shell gives for its command), "timed out" (124, `timeout`'s), "could not run"
+(task-spooler's -1 with no signal, as for "Failed to find executable") and "ended abnormally (exit N)" (128, or 193 and
+above: 255 is also what `ssh` gives where it loses a backend). "failed" in the History filter and the fold
 line counts these faults and the sessions that did not end well or that wait for the owner; a session's outcome shows
 as before. `bosun` lists a finished build the same way: `exit 101`, `stopped`, `signal 9`, `timed out`, `not run`. A
 build's log is unchanged: its failure is still shown first.
@@ -728,18 +737,21 @@ over the page is as before, but for the panel's button.
 them once scrolled; on a phone the bar holds the back button. Escape closes the pane (not while a text box is typed
 in); where the charts are open on a phone, it shuts them first.
 
-**Notices** (#112). With the page open, a job added (queued, or started at once), failed or done gives a short notice
-in the corner (bottom right; along the bottom on a phone): `issue-771 queued`, `b116 issue-757/757-el9 failed (exit
-101)`, `issue-758 done`. It closes by itself after 5 seconds (a failure 10), or on its ×, and waits while the pointer is
-over it; a click on its words opens the row's pane. Red is a failure (a build's exit other than 0 or a fault of the
-machine, a session's or planner round's exit other than 0) and a session that ends waiting for you, amber a job the owner
+**Notices** (#112). With the page open, a job added (queued, or started at once), failed or done gives a short notice in
+the corner (bottom right; along the bottom on a phone): `issue-771 queued`, `b116 issue-757/757-el9 failed (killed
+(OOM))`, `issue-758 done`. A build's exit is its result, not a failure of Bosun (#155): a build gives a notice in the
+corner only where a fault of the machine ended it (killed, out of memory, timed out, could not run, or ended abnormally,
+as with `ssh`'s 255 where it loses a backend), and is else in the bell alone, queued, stopped, done or `failed (exit
+101)`. A notice closes by itself after 5 seconds (a failure 10), or on its ×, and waits while the pointer is over it; a
+click on its words opens the row's pane. Red is a failure (a build's fault of the machine, or in the bell its exit other
+than 0, a session's or planner round's exit other than 0) and a session that ends waiting for you, amber a job the owner
 stopped, neutral the rest; the words say the same. At most three show at once; more in one moment become one per queue
-and outcome (`4 builds done`). The first load gives none; after the stream was lost, what came meanwhile is one notice
-(`While away: 2 queued, 1 done`). The page works them out from one push of the state and the next; nothing is kept on the
-server. The bell in the header lists the last 20, newest first, with a count of those since it was last opened; the
-Settings page chooses which kinds give a notice. Both are kept in the browser (`localStorage`, `bosun-web.notices` and
-`bosun-web.notice-kinds`). They are not the browser's notifications: those stay ntfy's, for the phone. On a phone the
-header shows the logo without the word Bosun, to make room for the bell.
+and outcome (`4 sessions done`). The first load gives none; after the stream was lost, what came meanwhile is one notice
+(`While away: 2 queued, 1 done`). The page works them out from one push of the state and the next; nothing is kept on
+the server. The bell in the header lists the last 20 of every job, newest first, with a count of those since it was last
+opened; the Settings page chooses which kinds give a notice. Both are kept in the browser (`localStorage`,
+`bosun-web.notices` and `bosun-web.notice-kinds`). They are not the browser's notifications: those stay ntfy's, for the
+phone. On a phone the header shows the logo without the word Bosun, to make room for the bell.
 
 **Which Bosun, and which wb** (#122). The foot of the left panel and the Settings page show Bosun's version, as
 `install.sh` writes it into the bosun it installs (`bosun --version`, e.g. `v0.1.0-90-g34955e1`), linked to that commit on

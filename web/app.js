@@ -831,7 +831,7 @@ function buildEnd(j) {
 function outcomePill(j) {
   if (j.queue === 'builds') return buildEnd(j);
   const o = j.outcome || (j.exit === '0' ? 'done' : j.exit != null ? `failed(${j.exit})` : '');
-  const bad = j.exit && j.exit !== '0';
+  const bad = (j.exit && j.exit !== '0') || (j.exit == null && o === 'killed (OOM)');   // the log tells it once the exit is gone (#155)
   // a session ended on a report that waits for the owner (#76): marked, with the report's first lines on hover; one
   // whose label names no issue says "left after 7 days" once it has left Waits for you on that (#99), in slate
   const m = j.waits_aged ? ['left after 7 days', 'bg-slate-800 text-slate-400'] : ['waits for you', 'bg-amber-950 text-amber-300'], w = j.waits != null ? ` <span class="rounded px-1.5 py-0.5 text-[11px] cursor-help ${m[1]}" title="${esc(j.waits)}">${esc(m[0])}</span>` : '';
@@ -2570,7 +2570,8 @@ async function loadRange() {
 
 // ---- notices (#112): a job added, failed or done while the page is open gives a short notice in the page's corner
 // that closes by itself; the bell in the header lists the last 20. Worked out in the page from one state of the stream
-// and the next; nothing is kept on the server, and the browser's own notifications stay ntfy's (#90). ----
+// and the next; nothing is kept on the server, and the browser's own notifications stay ntfy's (#90). A build's exit is
+// its result: it is in the bell, and a build gives a toast only where a fault of the machine ended it (#155). ----
 const NOTICE_KINDS = ['added', 'failed', 'done'];
 const BELL_MAX = 20;
 const TOAST_MAX = 3;
@@ -2585,10 +2586,10 @@ function noticeName(j) {
 }
 // How a finished job ended: its kind (failed or done), its colour (#108: red stops work until someone acts, amber does
 // not, neutral the rest), and its word. A build fails on a fault of the machine or an exit other than 0; a session or
-// planner round on an exit other than 0. One that waits for the owner is done, in red, as Waits for you; one the owner
+// planner round on an exit other than 0, in its outcome's words where it was killed. One that waits for the owner is done, in red, as Waits for you; one the owner
 // stopped is done, in amber.
 function endingOf(j) {
-  const exit = j.exit != null && j.exit !== '0' ? j.exit : null;
+  const exit = j.exit != null && j.exit !== '0' ? j.exit : null, killed = /^killed/.test(j.outcome || '');
   if (j.queue === 'builds') {
     if (j.fault === 'stopped') return { kind: 'done', tone: 'amber', verb: 'stopped', word: 'stopped' };
     if (j.fault) return { kind: 'failed', tone: 'red', verb: 'failed', word: `failed (${j.fault})` };
@@ -2596,7 +2597,7 @@ function endingOf(j) {
     return { kind: 'done', tone: 'neutral', verb: 'done', word: 'done' };
   }
   if (/stopped by the owner/.test(j.outcome || '')) return { kind: 'done', tone: 'amber', verb: 'stopped', word: 'stopped' };
-  if (exit) return { kind: 'failed', tone: 'red', verb: 'failed', word: `failed (exit ${exit})` };
+  if (exit || (j.exit == null && killed)) return { kind: 'failed', tone: 'red', verb: 'failed', word: `failed (${killed ? j.outcome : 'exit ' + exit})` };
   if (j.waits != null || /waits for the owner/.test(j.outcome || '')) return { kind: 'done', tone: 'red', verb: 'waits for you', word: 'waits for you' };
   return { kind: 'done', tone: 'neutral', verb: 'done', word: 'done' };
 }
@@ -2607,7 +2608,8 @@ function noticesOf(prev, next) {
   if (!prev || !next) return [];
   const key = (j) => `${j.queue}/${j.id}`, was = new Map(), out = [];
   for (const g of ['running', 'queued', 'history']) for (const j of prev[g] || []) was.set(key(j), g);
-  const note = (j, kind, tone, verb, word) => ({ kind, tone, verb, queue: j.queue, key: key(j), text: `${noticeName(j)} ${word}`, t: next.now });
+  const note = (j, kind, tone, verb, word) => ({ kind, tone, verb, queue: j.queue, key: key(j), text: `${noticeName(j)} ${word}`, t: next.now,
+    fault: j.queue === 'builds' && kind === 'failed' ? j.fault || null : null });
   for (const g of ['queued', 'running', 'history']) {
     for (const j of next[g] || []) {
       const before = was.get(key(j));
@@ -2625,6 +2627,13 @@ function noticesOf(prev, next) {
     }
   }
   return out;
+}
+// Whether a notice gives a toast (#155): a session's and a planner round's does; a build's only where a fault of the
+// machine ended it (killed, out of memory, timed out, could not run, or ended abnormally: exit 128, or 193 and above, as
+// ssh's 255 where it loses a backend), not where it was stopped, nor for any other exit, which is its session's to read.
+// The bell has them all.
+function toastable(n) {
+  return n.queue !== 'builds' || !!n.fault;
 }
 // Many notices as one: "4 builds done" where they are of one queue and word, else "6 jobs: 2 queued, 1 failed, 3
 // done". Its colour is the worst of them; it keeps them, for the bell and its time.
@@ -2687,7 +2696,7 @@ function toastMs(n) {
 function noticeSettings(kinds) {
   const label = { added: 'A job added (queued or started)', failed: 'A job failed', done: 'A job done' };
   return `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">Notices</div>
-    <div class="mb-1 text-[11px] text-slate-500">Which changes give a notice in the corner of this page while it is open. Kept in this browser; the bell lists the last ${BELL_MAX}.</div>
+    <div class="mb-1 text-[11px] text-slate-500">Which changes give a notice while this page is open: in its corner, and in the bell, which lists the last ${BELL_MAX}. A build's are in the bell; a build gives one in the corner only where a fault of the machine ended it. Kept in this browser.</div>
     ${NOTICE_KINDS.map((k) => `<label class="flex min-h-8 items-center gap-2 py-1 phone:min-h-11"><input type="checkbox" data-notice-kind="${k}"${kinds[k] ? ' checked' : ''} class="h-4 w-4 accent-sky-600"><span class="text-slate-400">${esc(label[k])}</span></label>`).join('')}</div>`;
 }
 const TOAST_TONE = { red: 'border-rose-800 bg-rose-950 text-rose-100', amber: 'border-amber-800 bg-amber-950 text-amber-100',
@@ -2748,8 +2757,8 @@ function setBell(open) {
   }
   renderBell();
 }
-// One state of the stream after another: the changes the kinds chosen give, to the bell and as toasts; after the stream
-// was away, one toast for all that came meanwhile.
+// One state of the stream after another: the changes the kinds chosen give, all to the bell, and as toasts those
+// that give one; after the stream was away, one toast for all of these that came meanwhile.
 function notify(prev, next) {
   const list = pickNotices(noticesOf(prev, next), noticeKinds);
   const back = away;
@@ -2758,7 +2767,9 @@ function notify(prev, next) {
   bell = bellAfter(bell, list);
   try { localStorage.setItem(BELL_KEY, JSON.stringify(bell)); } catch (e) { /* kept for this page only */ }
   renderBell();
-  for (const n of back ? [awaySummary(list)] : groupNotices(list)) showToast(n);
+  const shown = list.filter(toastable);
+  if (!shown.length) return;
+  for (const n of back ? [awaySummary(shown)] : groupNotices(shown)) showToast(n);
 }
 document.addEventListener('change', (e) => {
   const k = e.target.closest('[data-notice-kind]');

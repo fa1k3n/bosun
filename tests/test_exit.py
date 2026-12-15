@@ -154,6 +154,15 @@ class Page(unittest.TestCase):
         self.assertIn('>PR #9 merged<', self.run_js('outcomePill({queue: "sessions", outcome: "PR #9 merged", exit: "0"})'))
         self.assertIn('>failed(1)<', self.run_js('outcomePill({queue: "sessions", exit: "1", failed: true})'))
 
+    def test_a_session_killed_for_memory_is_red_with_or_without_its_exit(self):
+        for e in ('137', None):   # None: the queue has dropped its job, and the log tells no exit (#155)
+            got = self.run_js(f'outcomePill({{queue: "sessions", id: 48, exit: {json.dumps(e)}, outcome: "killed (OOM)", failed: true}})')
+            self.assertIn('bg-rose-950', got)
+            self.assertIn('killed (OOM)', got)
+        self.assertNotIn('bg-rose-950', self.run_js('outcomePill({queue: "sessions", id: 48, exit: null, outcome: "report", failed: false})'))
+        # one that ended well, given the words of a later session of its label
+        self.assertNotIn('bg-rose-950', self.run_js('outcomePill({queue: "sessions", id: 48, exit: "0", outcome: "killed (OOM)", failed: false})'))
+
     def test_the_fold_counts_faults_not_exit_statuses(self):
         kids = [{'j': {'queue': 'builds', 'id': 30, 'label': 'x/run'}, 'where': 'running'}] + [
             {'j': {'queue': 'builds', 'id': i, 'label': f'x/t{i}', 'exit': '101' if i != 27 else '-1',

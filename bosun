@@ -196,6 +196,57 @@ done | sed 's/ $//'; }
 bssh() { ssh -o BatchMode=yes -o ConnectTimeout=5 "$@"; }   # never asks for a password; gives up after 5 seconds
 rsh() { rh_=$1; shift; bssh "$rh_" "$*"; }             # a line of shell, run on host $1
 on_host() { rh_=$1; shift; if [ -z "$rh_" ]; then "$@"; else bssh "$rh_" "$(shq "$@")"; fi; }   # a command, here or there
+# How a session's window ended (#155). tmux gives each window's pane a systemd scope of its own, tmux-spawn-<uuid>.scope,
+# which systemd stops whole once the kernel's out-of-memory killer took a process in it; the window is then gone, as
+# after a clean end, and systemd forgets the scope, so its name is read as the window opens, and its end from the journal.
+# tmux answers new-window before it has moved the pane there from the server's own cgroup, which may be such a scope too:
+# it is waited for, 3 seconds at most, before the command is typed, and the server's is never taken for the pane's.
+scope_of() { # $1 the host ("" here), $2 a pid
+  on_host "$1" sed -n 's|.*/\(tmux-spawn-[^/]*\.scope\)$|\1|p' "${BOSUN_PROC:-/proc}/$2/cgroup" 2>/dev/null
+}
+# Reads what new-window printed, "<window> <pane's pid> <server's pid>": the window in $w, its pane's scope in $scope,
+# empty where it has none of its own.
+opened() { # $1 the host ("" here), $2 the line
+  w=${2%% *}; scope=""; pids_=${2#"$w"}; pids_=${pids_# }; pane_=${pids_%% *}; server_=${pids_#* }
+  case $pane_$server_ in ''|*[!0-9]*) return 0 ;; esac
+  for i_ in 1 2 3 4; do
+    scope=$(scope_of "$1" "$pane_")
+    [ -z "$scope" ] || [ "$scope" = "$(scope_of "$1" "$server_")" ] || return 0
+    scope=""; [ "$i_" = 4 ] || sleep 1
+  done
+}
+# A command on the host ("" here), what it printed in $answer. ssh's 255 is not an answer: it is asked again each
+# $BOSUN_POLL seconds (30), $misses_ counting the times, 20 in all (10 minutes); 1 where it still has none.
+answer_of() { # $1 the host, then the command
+  while :; do
+    answer=$(on_host "$@" 2>/dev/null); rc_=$?
+    if [ -z "$1" ] || [ $rc_ != 255 ]; then return 0; fi
+    [ $misses_ -lt 20 ] || return 1
+    misses_=$((misses_ + 1)); sleep "${BOSUN_POLL:-30}"
+  done
+}
+oom_ended() { # $1 the host, $2 the scope, $3 the session's label: 0 where it was killed, which the log then says
+  [ -n "$2" ] || return 1
+  # The window may be gone a moment before systemd sees it: the result is written once the scope has stopped. While it is
+  # being stopped, that is waited for (TimeoutStopSec is 90 s); one still active, by a process left behind, for 10 s.
+  i_=0; misses_=0; read_=1
+  while :; do
+    answer_of "$1" systemctl --user is-active "$2" || { read_=0; break; }
+    case $answer in
+      active) [ $i_ -lt 10 ] || break ;;
+      deactivating) [ $i_ -lt 100 ] || break ;;
+      *) break ;;
+    esac
+    i_=$((i_ + 1)); sleep 1
+  done
+  if [ $read_ = 0 ] || ! answer_of "$1" journalctl --user -q -o cat "USER_UNIT=$2" UNIT_RESULT=oom-kill; then
+    # in none of the words the log's readers take for an end
+    log "$3: how its window ended could not be read, $1 does not answer; its job ends as done"
+    return 1
+  fi
+  [ -n "$answer" ] || return 1
+  log "$3: finished (killed (OOM)); its window is gone"
+}
 # The running sessions and builds, s<id> and b<id>, for backends.py to count each backend's slots in use.
 running_ids() { jobs "$S" | awk '$2 == "running" { printf "s%s ", $1 }'; jobs "$B" | awk '$2 == "running" { printf "b%s ", $1 }'; }
 bk() { BOSUN_RUNNING=$(running_ids) python3 "$WEB/backends.py" "$@"; }
@@ -1148,7 +1199,8 @@ case "${1:-show}" in
         there="cat > $(shq "$brief")"   # the same path, written on the backend, not here
         rsh "$pl_host" "$there" < "$brief" || { log "$n: the brief could not be copied to $pl_name ($pl_host)"; exit 1; }
       fi
-      w=$(rsh "$pl_host" "tmux has-session -t watchbill 2>/dev/null || tmux new-session -d -s watchbill; if tmux list-windows -t watchbill -F '#{window_name}' | grep -qx $(shq "$n"); then echo 'a window $n is already open there' >&2; exit 1; fi; tmux new-window -d -P -F '#{window_id}' -e BOSUN_SESSION=$(shq "$n") -t watchbill: -n $(shq "$n") -c $(shq "$pl_co")") || exit 1
+      w=$(rsh "$pl_host" "tmux has-session -t watchbill 2>/dev/null || tmux new-session -d -s watchbill; if tmux list-windows -t watchbill -F '#{window_name}' | grep -qx $(shq "$n"); then echo 'a window $n is already open there' >&2; exit 1; fi; tmux new-window -d -P -F '#{window_id} #{pane_pid} #{pid}' -e BOSUN_SESSION=$(shq "$n") -t watchbill: -n $(shq "$n") -c $(shq "$pl_co")") || exit 1
+      opened "$pl_host" "$w"
       rsh "$pl_host" "tmux send-keys -t $w -l $(shq "$line") && tmux send-keys -t $w Enter"
       lost=""
       while :; do
@@ -1160,22 +1212,27 @@ case "${1:-show}" in
         fi
         sleep "${BOSUN_POLL:-30}"
       done
+      oom_ended "$pl_host" "$scope" "$n" && exit 137
       exit 0
     fi
     if tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$n"; then
       echo "bosun: a window $n is already open; close it first" >&2; exit 1
     fi
-    w=$(tmux new-window -d -P -F '#{window_id}' -e "BOSUN_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
+    w=$(tmux new-window -d -P -F '#{window_id} #{pane_pid} #{pid}' -e "BOSUN_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
+    opened "" "$w"
     tmux send-keys -t "$w" -l "$line"; tmux send-keys -t "$w" Enter
-    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep "${BOSUN_POLL:-30}"; done ;;
+    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep "${BOSUN_POLL:-30}"; done
+    if oom_ended "" "$scope" "$n"; then exit 137; fi ;;
   run-plan) # the job of a planner round, run by tsp: its window is held by id, never by name
-    n=$2; p=$3
+    n=$2; p=$3; dry=0
     if tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$n"; then
       echo "bosun: a window $n is already open; close it first" >&2; exit 1
     fi
-    w=$(tmux new-window -d -P -F '#{window_id}' -e "BOSUN_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
+    w=$(tmux new-window -d -P -F '#{window_id} #{pane_pid} #{pid}' -e "BOSUN_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
+    opened "" "$w"
     tmux send-keys -t "$w" -l "wb start planner $p"; tmux send-keys -t "$w" Enter
-    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep 30; done ;;
+    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep 30; done
+    if oom_ended "" "$scope" "$n"; then exit 137; fi ;;
   plan) shift; plan "$@" ;;
   enqueue) shift; dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
          # The issue's tracker (#132): <n> is the tracker labelled issue's, as before; <name>#<n> or <owner/name>#<n>

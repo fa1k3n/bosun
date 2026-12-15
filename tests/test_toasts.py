@@ -20,7 +20,7 @@ def read(name):
 
 NODE = shutil.which('node')
 PURE = ['noticeName', 'endingOf', 'noticesOf', 'summaryOf', 'groupNotices', 'awaySummary', 'noticeKindsOf',
-        'pickNotices', 'bellOf', 'bellAfter', 'unseenOf', 'toastMs', 'noticeSettings']
+        'pickNotices', 'bellOf', 'bellAfter', 'unseenOf', 'toastMs', 'noticeSettings', 'notify']
 
 
 def job(queue, id_, label, **kw):
@@ -38,7 +38,9 @@ class Pure(unittest.TestCase):
     def setUpClass(cls):
         js = read('app.js')
         consts = ['NOTICE_KINDS', 'BELL_MAX', 'TOAST_MAX', 'QUEUE_PLURAL', 'VERB_PLURAL', 'KIND_WORD']
-        cls.lib = '\n'.join([const(js, c) for c in ['esc'] + consts] + [function(js, f) for f in PURE])
+        # toastable is looked for with care, so that a script without it fails its own tests and no other
+        has = ['toastable'] if 'function toastable(' in js else []
+        cls.lib = '\n'.join([const(js, c) for c in ['esc'] + consts] + [function(js, f) for f in PURE + has])
 
     def run_js(self, expr):
         out = subprocess.run([NODE, '-e', self.lib + f'\nprocess.stdout.write(JSON.stringify({expr}));'],
@@ -143,6 +145,70 @@ class Pure(unittest.TestCase):
         one = self.run_js(f'awaySummary({json.dumps(ns[:1])})')
         self.assertEqual(one['text'], 'While away: issue-1 done')
 
+    # ---- which notices give a toast (#155): a build only where a fault of the machine ended it ----
+    def told(self, *states, lost=False):
+        """The stream's states one after another through notify: the toasts shown, and the bell."""
+        return self.run_js('''(() => {
+          const shown = [], S = %s;
+          Object.assign(globalThis, { noticeKinds: noticeKindsOf(null), bell: [], away: false, BELL_KEY: 'k',
+            localStorage: { setItem() {} }, renderBell() {}, showToast(n) { shown.push([n.text, n.tone]); } });
+          for (let i = 1; i < S.length; i++) { away = %s; notify(S[i - 1], S[i]); }
+          return { shown, bell };
+        })()''' % (json.dumps(states), json.dumps(lost)))
+
+    def runs(self, lost=False):
+        red = job('builds', 1, 'issue-781/781-tests', start=1001, end=1004, exit='101', fault=None)
+        green = job('builds', 2, 'issue-781/781-suite', start=1006, end=1009, exit='0', fault=None)
+        return self.told(state(1000), state(1002, running=[{**red, 'end': None}]), state(1005, history=[red]),
+                         state(1007, history=[red], running=[{**green, 'end': None}]), state(1010, history=[green, red]),
+                         lost=lost)
+
+    def test_a_red_test_run_and_then_a_green_one_give_no_toast_and_are_in_the_bell(self):
+        for lost in (False, True):   # nor a summary of what came while away
+            got = self.runs(lost)
+            self.assertEqual(got['shown'], [], lost)
+            self.assertEqual([(n['text'], n['tone']) for n in got['bell']], [
+                ('b2 issue-781/781-suite done', 'neutral'), ('b2 issue-781/781-suite started', 'neutral'),
+                ('b1 issue-781/781-tests failed (exit 101)', 'red'), ('b1 issue-781/781-tests started', 'neutral')])
+            self.assertEqual(set(got['bell'][0]), {'t', 'text', 'tone', 'kind', 'key'})   # only what it shows
+
+    def test_a_build_gives_a_toast_where_a_fault_of_the_machine_ended_it(self):
+        def ended(**kw):
+            j = job('builds', 5, 'issue-1/suite', start=900, end=1004, **kw)
+            return self.told(state(1000, running=[{**j, 'end': None}]), state(1005, history=[j]))['shown']
+        for f, e in (('killed (OOM)', '137'), ('timed out', '124'), ('could not run', '-1'), ('killed by signal 9', '-1'),
+                     ('ended abnormally (exit 255)', '255')):   # 255: also ssh's, where it loses a backend
+            self.assertEqual(ended(exit=e, fault=f), [[f'b5 issue-1/suite failed ({f})', 'red']])
+        self.assertEqual(ended(exit='143', fault='stopped'), [])   # the owner did it
+
+    def test_a_session_killed_by_the_out_of_memory_killer_gives_a_red_toast(self):
+        j = job('sessions', 48, 'issue-12', start=900, end=1004, exit='137', outcome='killed (OOM)')
+        got = self.told(state(1000, running=[{**j, 'end': None}]), state(1005, history=[j]))
+        self.assertEqual(got['shown'], [['issue-12 failed (killed (OOM))', 'red']])
+        # the queue has dropped its job between two states: the log tells no exit, but how it ended
+        got = self.told(state(1000, running=[{**j, 'end': None}]), state(1005, history=[{**j, 'exit': None}]))
+        self.assertEqual(got['shown'], [['issue-12 failed (killed (OOM))', 'red']])
+        # one that ended well, given the words of a later session of its label
+        got = self.told(state(1000, running=[{**j, 'end': None}]), state(1005, history=[{**j, 'exit': '0'}]))
+        self.assertEqual(got['shown'], [['issue-12 done', 'neutral']])
+
+    def test_a_session_or_a_round_gives_its_toasts_as_before(self):
+        s, p = job('sessions', 48, 'issue-12'), job('plans', 3, 'plan-20')
+        got = self.told(state(1000), state(1005, queued=[s, p]),
+                        state(1010, history=[{**s, 'end': 1009, 'exit': '0', 'waits': 'A or B'}, {**p, 'end': 1009, 'exit': '1'}]))
+        self.assertEqual(got['shown'], [['issue-12 queued', 'neutral'], ['plan-20 queued', 'neutral'],
+                                        ['issue-12 waits for you', 'red'], ['plan-20 failed (exit 1)', 'red']])
+
+    def test_a_builds_exit_is_not_counted_in_a_summary(self):
+        red = [job('builds', i, f'issue-1/b{i}', start=900, end=1004, exit='1', fault=None) for i in range(1, 5)]
+        done = job('sessions', 9, 'issue-9', start=900, end=1004, exit='0')
+        prev = state(1000, running=[{**j, 'end': None} for j in [*red, done]])
+        nxt = state(1005, history=[*red, done])
+        self.assertEqual(self.told(prev, nxt)['shown'], [['issue-9 done', 'neutral']])
+        got = self.told(prev, nxt, lost=True)
+        self.assertEqual(got['shown'], [['While away: issue-9 done', 'neutral']])
+        self.assertEqual(len(got['bell']), 5)
+
     # ---- how long a toast stays ----
     def test_a_failure_stays_ten_seconds_the_rest_five(self):
         self.assertEqual(self.run_js('toastMs({ kind: "done" })'), 5000)
@@ -166,6 +232,7 @@ class Pure(unittest.TestCase):
         html = self.run_js('noticeSettings({ added: true, failed: false, done: true })')
         boxes = re.findall(r'<input[^>]*data-notice-kind="(\w+)"[^>]*>', html)
         self.assertEqual(boxes, ['added', 'failed', 'done'])
+        self.assertIn('a build gives one in the corner only where a fault of the machine ended it', html)   # #155
         for k, on in (('added', True), ('failed', False), ('done', True)):
             tag = re.search(r'<input[^>]*data-notice-kind="%s"[^>]*>' % k, html).group(0)
             self.assertIn('type="checkbox"', tag)

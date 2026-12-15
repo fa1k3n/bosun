@@ -1279,7 +1279,8 @@ def fault(job, log):
     exit status: tests that fail are the session's. Stopped (bosun stop, in the watcher's log after the build began);
     killed by a signal (task-spooler's "killed by signal N", or an exit of 128 and above, as bosun run-build's shell gives
     for its command), a kill (9) under a cap of memory being out of memory; timed out (124, timeout(1)'s); could not run
-    (task-spooler's -1 with no signal, as for "Failed to find executable")."""
+    (task-spooler's -1 with no signal, as for "Failed to find executable"); ended abnormally (128, or 193 and above: 255 is
+    also what ssh gives where it loses a backend)."""
     st = job.get('start') or 0
     for ln in log:
         if ln['t'] >= st and ln['name'] == job['label'] and \
@@ -1306,11 +1307,12 @@ def fault(job, log):
 
 def failed(d):
     """A History row that counts as failed (#78): a build ended by a fault of the machine; a session or planner round
-    that did not end well (a non-zero exit, as before) or that waits for the owner."""
+    that did not end well (a non-zero exit, as before, or killed for memory, which the log tells also once the queue has
+    dropped the job and its exit, #155) or that waits for the owner."""
     if d['queue'] == 'builds':
         return d.get('fault') is not None
-    return (d['exit'] is not None and d['exit'] != '0') or d.get('waits') is not None or \
-        'waits for the owner' in (d.get('outcome') or '')
+    return (d['exit'] is not None and d['exit'] != '0') or d.get('outcome') == eta.KILLED or \
+        d.get('waits') is not None or 'waits for the owner' in (d.get('outcome') or '')
 
 
 # ---- a session's builds under it ----
@@ -1460,7 +1462,7 @@ def collect():
     for_you_ = waiting(queues['sessions'], done, log, issues, now)
     done = done[:HISTORY_ROWS]
     for d in done:
-        d['failed'] = failed(d)   # the log tells no exit: a session it saw end is done, unless it waits for the owner
+        d['failed'] = failed(d)   # the log tells no exit: a session it saw end is done, unless it was killed or waits for the owner
         pr = pr_of(d['issue']) if d['issue'] and d['queue'] != 'builds' else None
         d['pr'] = {'number': pr['number'], 'state': pr['state'], 'url': pr['url']} if pr else None
     oldest = {q: min((j.get('end') or j.get('start') or now for j in queues[q] if j['state'] == 'finished'), default=None)

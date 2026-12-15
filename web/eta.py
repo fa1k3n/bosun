@@ -61,6 +61,9 @@ def parse_issues(text):
     return issues
 
 
+KILLED = 'killed (OOM)'   # what the log says ended a session the out-of-memory killer cut off (bosun's oom_ended, #155)
+
+
 def history(log):
     """The sessions the log saw start and finish, of 5 minutes or more: name, start, end, length, why it ended. One the
     out-of-memory killer cut off (#155) is left out: its length says nothing of how long such a session takes."""
@@ -74,7 +77,7 @@ def history(log):
             st[name] = ln['t']
         elif name in st:
             d = int(ln['t'] - st.pop(name))
-            if d >= SHORT and m.group(3) != 'killed (OOM)':
+            if d >= SHORT and m.group(3) != KILLED:
                 hist.append({'name': name, 'start': ln['t'] - d, 'end': ln['t'], 'len': d, 'why': m.group(3)})
     return hist
 

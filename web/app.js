@@ -831,7 +831,7 @@ function buildEnd(j) {
 function outcomePill(j) {
   if (j.queue === 'builds') return buildEnd(j);
   const o = j.outcome || (j.exit === '0' ? 'done' : j.exit != null ? `failed(${j.exit})` : '');
-  const bad = j.exit && j.exit !== '0';
+  const bad = (j.exit && j.exit !== '0') || o === 'killed (OOM)';   // which the log tells also without its exit (#155)
   // a session ended on a report that waits for the owner (#76): marked, with the report's first lines on hover; one
   // whose label names no issue says "left after 7 days" once it has left Waits for you on that (#99), in slate
   const m = j.waits_aged ? ['left after 7 days', 'bg-slate-800 text-slate-400'] : ['waits for you', 'bg-amber-950 text-amber-300'], w = j.waits != null ? ` <span class="rounded px-1.5 py-0.5 text-[11px] cursor-help ${m[1]}" title="${esc(j.waits)}">${esc(m[0])}</span>` : '';
@@ -2589,7 +2589,7 @@ function noticeName(j) {
 // planner round on an exit other than 0, in its outcome's words where it was killed. One that waits for the owner is done, in red, as Waits for you; one the owner
 // stopped is done, in amber.
 function endingOf(j) {
-  const exit = j.exit != null && j.exit !== '0' ? j.exit : null;
+  const exit = j.exit != null && j.exit !== '0' ? j.exit : null, killed = /^killed/.test(j.outcome || '');
   if (j.queue === 'builds') {
     if (j.fault === 'stopped') return { kind: 'done', tone: 'amber', verb: 'stopped', word: 'stopped' };
     if (j.fault) return { kind: 'failed', tone: 'red', verb: 'failed', word: `failed (${j.fault})` };
@@ -2597,7 +2597,7 @@ function endingOf(j) {
     return { kind: 'done', tone: 'neutral', verb: 'done', word: 'done' };
   }
   if (/stopped by the owner/.test(j.outcome || '')) return { kind: 'done', tone: 'amber', verb: 'stopped', word: 'stopped' };
-  if (exit) return { kind: 'failed', tone: 'red', verb: 'failed', word: `failed (${/^killed/.test(j.outcome || '') ? j.outcome : 'exit ' + exit})` };
+  if (exit || killed) return { kind: 'failed', tone: 'red', verb: 'failed', word: `failed (${killed ? j.outcome : 'exit ' + exit})` };
   if (j.waits != null || /waits for the owner/.test(j.outcome || '')) return { kind: 'done', tone: 'red', verb: 'waits for you', word: 'waits for you' };
   return { kind: 'done', tone: 'neutral', verb: 'done', word: 'done' };
 }
@@ -2629,8 +2629,9 @@ function noticesOf(prev, next) {
   return out;
 }
 // Whether a notice gives a toast (#155): a session's and a planner round's does; a build's only where a fault of the
-// machine ended it (killed, out of memory, timed out, could not run), not where it was stopped, nor for its exit, which
-// is its session's to read. The bell has them all.
+// machine ended it (killed, out of memory, timed out, could not run, or ended abnormally: exit 128, or 193 and above, as
+// ssh's 255 where it loses a backend), not where it was stopped, nor for any other exit, which is its session's to read.
+// The bell has them all.
 function toastable(n) {
   return n.queue !== 'builds' || !!n.fault;
 }

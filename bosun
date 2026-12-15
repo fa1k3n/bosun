@@ -215,20 +215,36 @@ opened() { # $1 the host ("" here), $2 the line
     scope=""; [ "$i_" = 4 ] || sleep 1
   done
 }
+# A command on the host ("" here), what it printed in $answer. ssh's 255 is not an answer: it is asked again each
+# $BOSUN_POLL seconds (30), $misses_ counting the times, 20 in all (10 minutes); 1 where it still has none.
+answer_of() { # $1 the host, then the command
+  while :; do
+    answer=$(on_host "$@" 2>/dev/null); rc_=$?
+    if [ -z "$1" ] || [ $rc_ != 255 ]; then return 0; fi
+    [ $misses_ -lt 20 ] || return 1
+    misses_=$((misses_ + 1)); sleep "${BOSUN_POLL:-30}"
+  done
+}
 oom_ended() { # $1 the host, $2 the scope, $3 the session's label: 0 where it was killed, which the log then says
   [ -n "$2" ] || return 1
   # The window may be gone a moment before systemd sees it: the result is written once the scope has stopped. While it is
   # being stopped, that is waited for (TimeoutStopSec is 90 s); one still active, by a process left behind, for 10 s.
-  i_=0
+  i_=0; misses_=0; read_=1
   while :; do
-    case $(on_host "$1" systemctl --user is-active "$2" 2>/dev/null) in
+    answer_of "$1" systemctl --user is-active "$2" || { read_=0; break; }
+    case $answer in
       active) [ $i_ -lt 10 ] || break ;;
       deactivating) [ $i_ -lt 100 ] || break ;;
       *) break ;;
     esac
     i_=$((i_ + 1)); sleep 1
   done
-  on_host "$1" journalctl --user -q -o cat "USER_UNIT=$2" UNIT_RESULT=oom-kill 2>/dev/null | grep -q . || return 1
+  if [ $read_ = 0 ] || ! answer_of "$1" journalctl --user -q -o cat "USER_UNIT=$2" UNIT_RESULT=oom-kill; then
+    # in none of the words the log's readers take for an end
+    log "$3: how its window ended could not be read, $1 does not answer; its job ends as done"
+    return 1
+  fi
+  [ -n "$answer" ] || return 1
   log "$3: finished (killed (OOM)); its window is gone"
 }
 # The running sessions and builds, s<id> and b<id>, for backends.py to count each backend's slots in use.

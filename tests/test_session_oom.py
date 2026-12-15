@@ -182,6 +182,8 @@ class Readers(unittest.TestCase):
         self.assertTrue(server.failed(row))
         self.assertFalse(server.failed({**row, 'outcome': 'report'}))
         self.assertFalse(server.failed({**row, 'outcome': None}))
+        # an earlier session of its label that ended well, with no end of its own in the log, is given the same words
+        self.assertFalse(server.failed({**row, 'exit': '0'}))
 
     def test_an_end_that_could_not_be_read_is_no_outcome(self):
         started = '2026-12-09T08:00:00+00:00 look-1: started as s50\n'

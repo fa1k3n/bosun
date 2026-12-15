@@ -188,6 +188,9 @@ class Pure(unittest.TestCase):
         # the queue has dropped its job between two states: the log tells no exit, but how it ended
         got = self.told(state(1000, running=[{**j, 'end': None}]), state(1005, history=[{**j, 'exit': None}]))
         self.assertEqual(got['shown'], [['issue-12 failed (killed (OOM))', 'red']])
+        # one that ended well, given the words of a later session of its label
+        got = self.told(state(1000, running=[{**j, 'end': None}]), state(1005, history=[{**j, 'exit': '0'}]))
+        self.assertEqual(got['shown'], [['issue-12 done', 'neutral']])
 
     def test_a_session_or_a_round_gives_its_toasts_as_before(self):
         s, p = job('sessions', 48, 'issue-12'), job('plans', 3, 'plan-20')

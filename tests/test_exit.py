@@ -160,6 +160,8 @@ class Page(unittest.TestCase):
             self.assertIn('bg-rose-950', got)
             self.assertIn('killed (OOM)', got)
         self.assertNotIn('bg-rose-950', self.run_js('outcomePill({queue: "sessions", id: 48, exit: null, outcome: "report", failed: false})'))
+        # one that ended well, given the words of a later session of its label
+        self.assertNotIn('bg-rose-950', self.run_js('outcomePill({queue: "sessions", id: 48, exit: "0", outcome: "killed (OOM)", failed: false})'))
 
     def test_the_fold_counts_faults_not_exit_statuses(self):
         kids = [{'j': {'queue': 'builds', 'id': 30, 'label': 'x/run'}, 'where': 'running'}] + [

@@ -291,7 +291,10 @@ class Text(unittest.TestCase):
                      'localStorage.setItem(BELL_KEY', 'localStorage.getItem(BELL_KEY)',
                      'localStorage.setItem(NOTICE_KINDS_KEY', 'localStorage.getItem(NOTICE_KINDS_KEY)'):
             self.assertIn(text, self.js)
-        self.assertNotIn('Notification', self.js)
+        # the notices' own part of the script: the browser's notifications are a part of their own since #158
+        part = self.js[self.js.index('// ---- notices (#112)'):self.js.index('// ---- the notifications of this browser (#158)')]
+        self.assertIn('function showToast(', part)
+        self.assertNotIn('Notification', part)
 
     def test_a_toast_stops_its_timer_under_the_pointer_and_closes_on_its_cross(self):
         t = function(self.js, 'showToast')

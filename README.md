@@ -698,7 +698,9 @@ started outside all of these is found by the name in the environment of its `con
 run-build` gives a build's processes, `BOSUN_JOB=s<id>` of a `bosun run`, or `BOSUN_SESSION=<label>` of a session's
 window. Each process is one job's alone: a build's container is not counted in the row of the session that queued it.
 Any other process that left its job's tree and scope is not counted, but for a `bosun run` on a backend, whose processes
-are all found by its name. The server reads the process table every 5 seconds here, and every 10 on a backend with a
+are all found by its name. Where a build has no scope of its own (it set its own `--memory`, or there is no user
+systemd) and was queued from a session's window, what it leaves outside its tree is in the window's scope, and counts as
+the session's; so does a container a build left running, once the build has ended. The server reads the process table every 5 seconds here, and every 10 on a backend with a
 running job: one `ssh` (`BatchMode`, given up after 10 seconds) for all its jobs, whether or not a page is open. A
 backend that does not answer is said once in the server's output and asked again each minute; its jobs' lines fade, and
 go when they are 5 minutes old. A tmux that hangs is ended after 5 seconds, and costs the sessions' lines alone. Memory

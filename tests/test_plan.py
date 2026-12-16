@@ -151,6 +151,7 @@ class Plan(Base):
     def test_a_ref_wb_passes_over_is_not_taken_as_no_plan(self):
         self.say('list-err', 'wb plan list: passed over, as not plans: refs/watchbill/plans/811-old.\n')
         self.refused('refs/watchbill/plans/811-old', '811')
+        self.assertIn('wb plan -b 811-plan-quick-brown --from github 811', self.plan('811')[2])   # the way on
 
     def test_a_ref_wb_passes_over_does_not_stop_a_plan_that_is_found(self):
         self.say('list-err', 'wb plan list: passed over, as not plans: refs/watchbill/plans/811-old.\n')

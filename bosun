@@ -825,8 +825,9 @@ plan() {
     case $held in
       '') # What wb could not read it says on standard error: the issue may be there, so it is not taken in.
           odd=$( (cd "$CHECKOUT" && wb plan list) 2>&1 >/dev/null)
-          [ -z "$odd" ] || { printf 'bosun plan: whether a plan holds github %s is not known; nothing is taken in: %s\n' "$n" "$odd" >&2; return 1; }
-          mk=1; [ -n "$p" ] || p=$(plan_name "$n") || return 1 ;;
+          [ -n "$p" ] || p=$(plan_name "$n") || return 1
+          [ -z "$odd" ] || { printf 'bosun plan: whether a plan holds github %s is not known; nothing is taken in: %s\nWhere none does: wb plan -b %s --from github %s, then bosun plan %s\n' "$n" "$odd" "$p" "$n" "$n" >&2; return 1; }
+          mk=1 ;;
       *"
 "*) echo "bosun plan: github $n is in more than one plan, name the one to plan: $(printf '%s\n' "$held" | paste -sd' ')" >&2; return 1 ;;
       *) [ -z "$p" ] || { echo "bosun plan: github $n is in the plan $held already (bosun plan $n $held)" >&2; return 1; }

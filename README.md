@@ -69,7 +69,7 @@ bosun out -f b12             follow a build's log
 bosun watch -n               what the watcher would do now
 bosun move issue-415         a waiting job to the front (or: before issue-520, after issue-520)
 bosun stop s55               stop session 55 (b12 a build), running or queued
-bosun plan -n 712            what bosun plan 712 would do: the job, the plan, the planner round
+bosun plan -n 712            what bosun plan 712 would do: the issue taken into a plan, the planner round
 bosun plan 712               queue a planner round for issue 712 (window plan-712)
 bosun backend                the backends: where each is reached, its state, its slots in use, what it has
 bosun backend add laptop me@laptop   a backend over ssh, checked at once
@@ -82,11 +82,15 @@ bosun run --detach --label feed -- my-watcher --every 5
 bosun stop l:feed            stop your long-running job feed (l:<user>:<label> another person's)
 ```
 
-`bosun plan <issue> [<plan>]` works in the checkout (`BOSUN_CHECKOUT`). Where the issue has no job, it runs
-`wb add --from github <issue>`; where the job is in no plan, `wb plan <job> -b <plan>`. The plan's name is by default
-`<issue>-<words>`, the first three words of over 3 letters of the issue's title; a name that starts with `issue-` is
-refused, as the branch would read `issue-issue-…`. It then queues `wb start planner <plan>` in `plans`, and refuses
-an issue that has a planner queued or running already. It never accepts a plan: `wb accept` is the owner's.
+`bosun plan <issue> [<plan>]` works in the checkout (`BOSUN_CHECKOUT`). It finds the plan that holds the issue from
+what `wb` says (`wb status --format json` for the plans, `wb plan show` for the issues of each), and queues
+`wb start planner <plan>` in `plans`. Where no plan holds the issue, it takes it in first, with
+`wb plan -b <plan> --from github <issue>`. The new plan's name is by default `<issue>-<words>`, the first three words of
+over 3 letters of the issue's title; a name that starts with `issue-` is refused, as the branch would read
+`issue-issue-…`. Given a plan that is there, by its name or a prefix of its hash (7 digits or more), it starts the
+planner on that plan and takes nothing in. It refuses, and takes nothing in, where another plan than the new one named
+holds the issue, where more than one does and none is named, and where `wb` does not say. It refuses an issue that has a
+planner queued or running already. It never accepts a plan: `wb accept` is the owner's.
 
 **Every build keeps its own log** (#59). `bosun build` and `buildwait` queue the command under `bosun run-build`, which
 keeps its output, standard output and error, in `/var/tmp/bosun/logs/b<id>.log` as it runs (and in task-spooler's output

@@ -115,10 +115,12 @@
 #                                       replaced; a tracker with no command is refused. -n shows the brief, queues
 #                                       nothing. The tracker's bot is assigned to the issue and comments [enqueued],
 #                                       then [started]
-# bosun plan [-n] <issue> [<plan>]      queue a planner round: in the checkout, the job by wb add --from github <issue> and
-#                                       the plan by wb plan <job> -b <plan> where they are not there, then wb start planner
-#                                       <plan> in a window plan-<issue>. The plan's name is by default <issue>-<words>, the
-#                                       first three words of over 3 letters of the issue's title. -n says what it would do.
+# bosun plan [-n] <issue> [<plan>]      queue a planner round: in the checkout, wb start planner on the plan that holds the
+#                                       issue, as wb says it, in a window plan-<issue>. Where no plan holds it, it is
+#                                       taken in first, by wb plan -b <plan> --from github <issue>. A plan given that is
+#                                       there, by its name or 7 digits or more of its hash, takes nothing in. A new
+#                                       plan's name is by default <issue>-<words>, the first three words of over 3
+#                                       letters of the issue's title. -n says what it would do.
 #                                       The watcher closes the window after the round's [end] and comments [planned]
 # bosun --version                       the revision of bosun that is installed
 # bosun watch [-n]                      once: of each tracker, start an issue assigned to its bot or a review requested
@@ -778,18 +780,30 @@ run_hold() {
   return "$rc"
 }
 
-# bosun plan: the job and the plan of an issue where they are not there, then a planner round in the plans queue.
-# A job of an issue is the newest job ref, not taken out, whose job.yml says source: 'github <n>'.
-job_of() {
-  git -C "$CHECKOUT" for-each-ref --sort=-committerdate --format='%(refname)' refs/watchbill/jobs/ |
-  while read -r r; do
-    git -C "$CHECKOUT" cat-file -e "$r:removed" 2>/dev/null && continue
-    git -C "$CHECKOUT" show "$r:job.yml" 2>/dev/null | grep -qx "source: 'github $1'" && { echo "${r##*/}"; break; }
-  done
-}
-# The plan that holds a job: a job is in one plan at a time, and wb plan list leaves out a plan removed.
-plan_of() { (cd "$CHECKOUT" && wb plan list 2>/dev/null) | while read -r p; do
-  git -C "$CHECKOUT" show "refs/watchbill/plans/$p:plan.yml" 2>/dev/null | grep -q "hash: '$1'" && { echo "$p"; break; }; done; }
+# bosun plan: a planner round in the plans queue, on the plan that holds the issue, as wb says it and never from its refs.
+# Every plan not removed, one a line: its number and its name, - where it has none. wb status ends with 1 also where it
+# could not read some ref, and still says the rest: the line of the repository tells that it answered.
+plans_of_wb() { (cd "$CHECKOUT" && wb status --format json) | python3 -c '
+import json, sys
+try:
+    rows = [json.loads(x) for x in sys.stdin if x.strip()]
+except ValueError:
+    sys.exit(1)
+if not any(r.get("kind") == "repository" for r in rows):
+    sys.exit(1)
+for r in rows:
+    if r.get("kind") == "plan":
+        print(r["number"], r.get("name") or "-")'; }
+# The plans of the lines $2 that hold github $1, each by its name, else by its number's first 12 digits. The JSON form
+# gives a job's hash and not its issue: wb plan show says it, on the lines before the first blank one (then comes the
+# plan's file). A plan it does not show fails: not knowing is not the same as no plan, or the issue is taken in again.
+holding() { printf '%s\n' "$2" | while read -r num nm; do
+  [ -n "$num" ] || continue
+  [ "$nm" != - ] || nm=${num%"${num#????????????}"}
+  shown=$(cd "$CHECKOUT" && wb plan show "$num") || { echo "bosun plan: wb does not show the plan $nm, so whether it holds github $1 is not known" >&2; exit 1; }
+  if printf '%s\n' "$shown" | awk -v n="$1" '/^$/ { exit } $1 == "job" && $4 == "from" && $5 == "github" && $6 == n { f = 1 } END { exit !f }'
+  then echo "$nm"; fi
+done; }
 # <issue>-<words>: the first three words of over 3 letters of the title, lowercase, a-z and 0-9 only.
 plan_name() { [ -n "$R" ] || { echo "bosun plan: no tracker is labelled issue (bosun tracker lists them)" >&2; return 1; }
   t=$(gh issue view "$1" -R "$R" --json title -q .title) || return 1
@@ -803,20 +817,27 @@ plan() {
   # The branch pattern issue-{plan} would double the prefix (fa1k3n/watchbill#703).
   case $p in issue-*) echo "bosun plan: a plan's name starts with the issue's number, not issue- (issue-$p would be its branch)" >&2; return 2 ;; esac
   active "plan-$n" "$P" && { echo "bosun plan: plan-$n is already queued or running" >&2; return 1; }
-  job=$(job_of "$n"); [ -n "$job" ] && [ -z "$p" ] && p=$(plan_of "$job")
-  [ -n "$p" ] || p=$(plan_name "$n") || return 1
-  # With -n each step is said as git says it, "would:"; without, nothing is said before it is done.
-  w=""; [ $dry = 1 ] && w="would: "
-  if [ -n "$job" ]; then echo "job ${job%"${job#????????????}"} holds github $n"
-  else [ $dry = 1 ] && echo "${w}wb add --from github $n"; fi
-  if (cd "$CHECKOUT" && wb plan list 2>/dev/null) | grep -qx "$p"; then echo "plan $p is there"; mk=0
-  else [ $dry = 1 ] && echo "${w}wb plan ${job:-<the new job>} -b $p"; mk=1; fi
-  [ $dry = 1 ] && { echo "${w}queue in plans: window plan-$n, wb start planner $p, in $CHECKOUT"; return 0; }
-  if [ -z "$job" ]; then
-    (cd "$CHECKOUT" && wb add --from github "$n") || return 1
-    job=$(job_of "$n"); [ -n "$job" ] || { echo "bosun plan: wb add made no job of github $n" >&2; return 1; }
+  all=$(plans_of_wb) || { echo "bosun plan: wb status --format json in $CHECKOUT did not say its plans; nothing is taken in" >&2; return 1; }
+  hex=0; case $p in *[!0-9a-f]*) ;; ???????*) hex=1 ;; esac   # 7 digits or more, as wb reads a prefix of a hash
+  mk=0
+  # A plan given that is there, by its name or a prefix of its hash, is started as it is, and nothing is taken in.
+  if [ -z "$p" ] || ! printf '%s\n' "$all" | awk -v p="$p" -v hex=$hex '$2 == p || (hex && index($1, p) == 1) { f = 1 } END { exit !f }'; then
+    [ $hex = 0 ] || { echo "bosun plan: no plan's hash begins with $p (wb plan list)" >&2; return 1; }
+    held=$(holding "$n" "$all") || return 1
+    case $held in
+      '') mk=1; [ -n "$p" ] || p=$(plan_name "$n") || return 1 ;;
+      *"
+"*) echo "bosun plan: github $n is in more than one plan, name the one to plan: $(printf '%s\n' "$held" | paste -sd' ')" >&2; return 1 ;;
+      *) [ -z "$p" ] || { echo "bosun plan: github $n is in the plan $held already (bosun plan $n $held)" >&2; return 1; }
+         p=$held ;;
+    esac
   fi
-  if [ $mk = 1 ]; then (cd "$CHECKOUT" && wb plan "$job" -b "$p") || return 1; fi
+  # With -n each step is said as git says it, "would:"; without, nothing is said before it is done.
+  if [ $dry = 1 ]; then
+    [ $mk = 0 ] || echo "would: wb plan -b $p --from github $n"
+    echo "would: queue in plans: window plan-$n, wb start planner $p, in $CHECKOUT"; return 0
+  fi
+  if [ $mk = 1 ]; then (cd "$CHECKOUT" && wb plan -b "$p" --from github "$n") || return 1; fi
   id=$(q "$P" -L "plan-$n" "$0" run-plan "plan-$n" "$p") || return 1
   echo "queued in plans as p$id: window plan-$n, wb start planner $p"
 }

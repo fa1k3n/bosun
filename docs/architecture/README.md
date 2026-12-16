@@ -150,7 +150,7 @@ place. A secret is marked so.
 | The installed files | `~/.local/bin/bosun`, `~/.local/share/bosun/web/`, the completion, `~/.config/systemd/user/bosun-*` | changed by each install | the installer | systemd, the shell |
 | Claude Code's transcripts | `~/.claude/projects/<the checkout's path>/` | not Bosun's | the model runners | Token estimates: four fields of each line |
 | wb's organisation file | `/etc/watchbill/organisation.yml` | not Bosun's | wb's administrator | Reads of wb's files |
-| wb's records in the checkout | `refs/watchbill/jobs/*`, `refs/watchbill/plans/*` | not Bosun's; the plans' refs fetched in | wb; the watcher fetches | the command, the watcher, the server |
+| wb's records in the checkout | `refs/watchbill/plans/*` | not Bosun's; the plans' refs fetched in | wb; the watcher fetches | the watcher, the server |
 | gh's store (secret) | gh's own configuration and keyring | not Bosun's | gh | gh |
 
 What holds now is worked out from these each time: the page keeps nothing on the server but its samples of the host (those of a job's load are in memory alone). But many
@@ -215,7 +215,7 @@ wrongly. The command acts as whoever runs it; no word checks a role.
 | `backend [add\|set\|drain\|check\|remove]` | The backends, through `backends.py` |
 | `tracker [add\|set\|remove]` | The trackers, through `trackers.py`; `set <name> command=…` gives a tracker its command |
 | `enqueue [-n]` | A session for an issue, from its tracker's brief, running its tracker's command; refused where the tracker has none; assigns the bot and comments `[enqueued]` |
-| `plan [-n]` | A planner round of wb for an issue: `wb add`, `wb plan`, then `wb start planner` in a window |
+| `plan [-n]` | A planner round of wb for an issue: `wb start planner` in a window, on the plan that holds it; where none does, `wb plan -b <plan> --from github <n>` first |
 | `watch [-n]` | One pass of the watcher |
 | `web` | The server, in the foreground |
 | `statusline` | Claude Code's status line command: keeps the plan's usage |
@@ -233,10 +233,10 @@ reading its exit status, is meeting wb as a process. Each read beyond is a diffe
 | Where | What | Kind |
 |---|---|---|
 | The watcher | `wb status <plan> --format json`, `.questions`, after a planner round | a JSON form |
-| The command, `bosun plan` | `wb add --from github <n>`, `wb plan <job> -b <plan>`, types `wb start planner <plan>` | a process |
+| The command, `bosun plan` | `wb plan -b <plan> --from github <n>`, types `wb start planner <plan>` | a process |
+| The command, `bosun plan` | `wb status --format json`, `.number` and `.name` of each plan | a JSON form |
 | Backends, a check | the exit status of `wb check` in the backend's checkout | a process |
-| The command, `bosun plan` | `wb plan list`, its text | **difference** |
-| The command, `bosun plan` | `job.yml` and `removed` on `refs/watchbill/jobs/*`; `plan.yml` on `refs/watchbill/plans/<plan>` | **difference** |
+| The command, `bosun plan` | `wb plan show <plan>`, its text: the issue each job is from, which the JSON form does not say | **difference** |
 | The watcher | the subjects `[end]` and `[stamp]` on `refs/watchbill/plans/<plan>`; fetches `refs/watchbill/plans/*` into the checkout | **difference** |
 | Charts of quality, Reads of wb's files | the subjects `[stamp]`, `[end]`, `[questions]`, `[answers]`, `[needs_person]` of every plan's ref | **difference** |
 | Reads of wb's files | `/etc/watchbill/organisation.yml`, with a reader of its own | **difference** |

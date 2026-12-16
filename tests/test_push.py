@@ -237,20 +237,125 @@ class Send(Folder):
         s.close()
         self.assertEqual(push.send(push.private_key(), e), 'it could not be reached')
 
-    def test_to_all_one_taken_is_enough_and_one_gone_is_removed(self):
-        s = self.service(paths={f'/{SECRET}/old': 410, f'/{SECRET}/ill': 500})
-        os.makedirs(self.dir)
-        subscribe(self.dir, s.endpoint('old'), s.endpoint('ill'), s.endpoint('phone'))
-        self.assertEqual(push.to_all(push.endpoints()), (1, 1, 'HTTP 500'))   # taken, failed, why; one gone is neither
-        self.assertEqual(len(s.got), 3)
-        self.assertEqual(push.endpoints(), [s.endpoint('ill'), s.endpoint('phone')])
 
-    def test_to_all_none_taken_says_why(self):
-        s = self.service(500)
+class Owed(Folder):
+    """What each browser still lacks, kept beside its address: a row not yet notified is owed to every browser, until that
+    browser takes it, is gone, or the row leaves."""
+
+    def setUp(self):
+        super().setUp()
         os.makedirs(self.dir)
+
+    def file(self):
+        return json.loads(self.read('push-subscriptions.json'))
+
+    def deliver(self, owed):
+        return sorted(push.deliver(owed), key=str)
+
+    def test_a_row_is_owed_to_each_and_no_more_by_the_one_that_took_it(self):
+        push.add('https://a.example/1')
+        push.add('https://b.example/2')
+        owed, taken = push.owe(['r1'], set())
+        self.assertEqual((owed, taken), ({'https://a.example/1': ['r1'], 'https://b.example/2': ['r1']}, set()))
+        push.took('https://a.example/1', 'r1')
+        self.assertEqual(push.owe(['r1'], set()), ({'https://b.example/2': ['r1']}, {'r1'}))
+        self.assertEqual(push.owe(['r1'], {'r1'})[0], {'https://b.example/2': ['r1']})   # told in the log: owed still
+
+    def test_a_new_browser_is_owed_what_none_has_taken_and_nothing_told_before(self):
+        push.add('https://a.example/1')
+        push.owe(['told', 'taken', 'waits'], {'told'})
+        push.took('https://a.example/1', 'taken')
+        push.add('https://b.example/2')
+        owed, _ = push.owe(['told', 'taken', 'waits'], {'told'})
+        self.assertEqual(owed, {'https://a.example/1': ['waits'], 'https://b.example/2': ['waits']})
+
+    def test_nothing_is_kept_of_a_row_that_left(self):
+        push.add(ENDPOINT, now=NOW)
+        push.owe(['r1', 'r2'], set())
+        push.sending('r1')
+        self.assertEqual(push.owe(['r2'], set())[0], {ENDPOINT: ['r2']})
+        self.assertNotIn('r1', self.read('push-subscriptions.json'))
+        push.owe([], set())
+        self.assertEqual(self.file(), {'subscriptions': [{'endpoint': ENDPOINT, 'added': NOW}]})
+
+    def test_a_push_taken_is_recorded_as_it_is_taken(self):
+        s = self.service(paths={f'/{SECRET}/ill': 500})
+        subscribe(self.dir, s.endpoint('ill'), s.endpoint('phone'))
+        owed, _ = push.owe(['r1'], set())
+        for _, said in push.deliver(owed):
+            if said is None:
+                self.assertEqual(push.owe(['r1'], set()), ({s.endpoint('ill'): ['r1']}, {'r1'}))
+        self.assertEqual(push.owe(['r1'], set())[0], {s.endpoint('ill'): ['r1']})
+
+    def test_one_gone_is_removed_and_said_once(self):
+        s = self.service(410)
         subscribe(self.dir, s.endpoint())
-        self.assertEqual(push.to_all(push.endpoints()), (0, 1, 'HTTP 500'))
-        self.assertEqual(push.endpoints(), [s.endpoint()])
+        got = self.deliver(push.owe(['r1', 'r2'], set())[0])
+        self.assertEqual(got, sorted([(None, push.GONE), ('r1', push.GONE), ('r2', push.GONE)], key=str))
+        self.assertEqual(len(s.got), 1)
+        self.assertEqual(push.endpoints(), [])
+
+    def test_when_a_row_was_first_sent_is_there_before_its_push(self):
+        seen = []
+        s = self.service(seen=lambda p: seen.append(push.sent()))
+        subscribe(self.dir, s.endpoint())
+        self.assertEqual(push.sent(), {})
+        self.deliver(push.owe(['r1', 'r2'], set())[0])
+        self.assertEqual([sorted(x) for x in seen], [['r1'], ['r1', 'r2']])
+        self.assertLessEqual(seen[1]['r1'], seen[1]['r2'])
+        first = push.sent()
+        push.sending('r1')   # to another browser, or again: the first time stays
+        self.assertEqual(push.sent(), first)
+
+    def test_the_page_changes_the_file_while_a_push_is_on_its_way(self):
+        new, old = 'https://new.example/1', 'https://old.example/1'
+
+        def page(path):   # it would wait for ever, were the file locked during a send
+            push.add(new)
+            push.remove(old)
+        s = self.service(seen=page)
+        subscribe(self.dir, old, s.endpoint())
+        self.deliver({s.endpoint(): ['r1']})
+        self.assertEqual(push.endpoints(), [s.endpoint(), new])
+
+    def test_one_that_cannot_be_reached_is_asked_once_and_keeps_no_other_waiting(self):
+        s = self.service(hang={f'/{SECRET}/hung': 0})
+        subscribe(self.dir, s.endpoint('hung'), s.endpoint('phone'))
+        rows = ['r1', 'r2', 'r3', 'r4']
+        with mock.patch.object(push, 'TIMEOUT', 1):
+            t = time.monotonic()
+            first, took = None, []
+            for i, said in push.deliver(push.owe(rows, set())[0]):
+                if said is None:
+                    took.append(i)
+                    first = time.monotonic() - t
+            self.assertLess(first, 0.9)   # the last it took, before the other's time was out
+            self.assertLess(time.monotonic() - t, 2)
+        self.assertEqual(took, rows)
+        self.assertEqual(sum(1 for g in s.got if g['path'].endswith('/hung')), 1)
+        self.assertEqual(push.owe(rows, set())[0], {s.endpoint('hung'): rows})
+
+    def test_the_whole_step_has_a_bound(self):
+        s = self.service(delay=0.2)
+        subscribe(self.dir, s.endpoint())
+        rows = [f'r{i}' for i in range(30)]
+        with mock.patch.object(push, 'TIMEOUT', 0.5), mock.patch.object(push, 'STEP', 1.2):
+            t = time.monotonic()
+            got = dict(push.deliver(push.owe(rows, set())[0]))
+            self.assertLess(time.monotonic() - t, 1.6)
+        self.assertEqual(sorted(got), sorted(rows))   # each is answered for
+        left = [i for i, said in got.items() if said is not None]
+        self.assertTrue(0 < len(left) < 30)
+        self.assertEqual(push.owe(rows, set())[0], {s.endpoint(): [r for r in rows if r in left]})
+
+    def test_a_record_of_another_shape_is_said_and_left(self):
+        for more in ({'rows': []}, {'rows': {'r1': 5}}, {'subscriptions': [{'endpoint': ENDPOINT, 'owes': 5}]},
+                     {'subscriptions': [{'endpoint': ENDPOINT, 'owes': [5]}]}):
+            text = json.dumps({'subscriptions': [], **more})
+            self.write('push-subscriptions.json', text)
+            with self.assertRaisesRegex(push.Trouble, 'push-subscriptions.json'):
+                push.owe(['r1'], set())
+            self.assertEqual(self.read('push-subscriptions.json'), text)
 
 
 class NoCryptography(Folder):
@@ -356,12 +461,15 @@ class Waiting(Http):
                  'stopped': NOW, 'url': None, 'link': None, 'issue': 790},
                 {'queue': 'sessions', 'id': 48, 'label': 'issue-10', 'why': 'changes requested',
                  'text': 'PR #110 changes requested', 'stopped': NOW - 60, 'url': None, 'link': None, 'issue': 10}]
+        self.write('push-subscriptions.json', json.dumps(
+            {'subscriptions': [], 'rows': {f'sessions/48/{NOW - 60}': {'sent': 1234.5}}}))
         with mock.patch.object(server, 'for_you_now', lambda: rows):
             code, _, body = self.ask('/api/push/waiting')
         self.assertEqual((code, json.loads(body)), (200, {'rows': [
-            {'key': 'sessions/60', 'id': f'sessions/60/{NOW}', 'title': 'Question: issue-790', 'text': 'This or that?'},
+            {'key': 'sessions/60', 'id': f'sessions/60/{NOW}', 'title': 'Question: issue-790', 'text': 'This or that?',
+             'sent': None},
             {'key': 'sessions/48', 'id': f'sessions/48/{NOW - 60}', 'title': 'issue-10',
-             'text': 'PR #110 changes requested'}]}))
+             'text': 'PR #110 changes requested', 'sent': 1234.5}]}))
 
     def test_worked_out_at_the_request_and_not_from_the_pages_last_state(self):
         back = on_samples()
@@ -375,6 +483,14 @@ class Waiting(Http):
         self.assertEqual([r['key'] for r in rows], [f"{w['queue']}/{w['id']}" for w in page])
         self.assertEqual([r['title'] for r in rows], ['issue-10'])
         self.assertEqual([r['text'] for r in rows], [w['text'] for w in page])
+
+    def test_a_broken_file_of_subscriptions_keeps_no_row_from_the_worker(self):
+        self.addCleanup(on_samples())
+        self.write('push-subscriptions.json', '{broken')
+        row = {'queue': 'sessions', 'id': 48, 'label': 'issue-10', 'why': 'report', 'text': 'x', 'stopped': NOW}
+        with mock.patch.object(server, 'for_you_now', lambda: [row]):
+            rows = json.loads(self.ask('/api/push/waiting')[2])['rows']
+        self.assertEqual([(r['title'], r['sent']) for r in rows], [('issue-10', None)])
 
 
 if __name__ == '__main__':

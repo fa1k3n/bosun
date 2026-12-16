@@ -251,7 +251,7 @@ class Page(unittest.TestCase):
         with mock.patch('time.time', return_value=NOW):
             rows = server.push_waiting()['rows']
         self.assertEqual(rows[0], {'key': 'sessions/50', 'id': f'sessions/50/{NOW - 300}', 'title': 'Question: issue-12',
-                                   'text': QUESTION})
+                                   'text': QUESTION, 'sent': None})
 
     def test_no_question_no_row(self):
         self.assertFalse([w for w in self.collect()['waits_for_you'] if w['why'] == 'question'])

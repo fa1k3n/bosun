@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -55,6 +56,25 @@ class Rows(unittest.TestCase):
             back()
         self.assertEqual([w['label'] for w in page], ['issue-10'])
         self.assertEqual(rows, page)
+
+
+class LogLine(unittest.TestCase):
+    """The line of a subscription that is gone names no job: the log's other readers find nothing in it."""
+
+    def test_no_reader_of_the_log_takes_it_for_a_job(self):
+        line = eta.parse_log(f'2026-12-09T09:00:00+00:00 {notify.GONE}\n')
+        self.assertEqual([x['name'] for x in line], [''])
+        self.addCleanup(on_samples())
+        log = server.LOG.get()
+        more = sorted(log + line, key=lambda x: x['t'])
+        for read in (eta.history, server.logged_sessions, server.waits):
+            self.assertEqual(read(more), read(log), read)
+        out = []
+        for x in (log, more):
+            with mock.patch.object(server.LOG, 'get', lambda: x), mock.patch('time.time', return_value=NOW):
+                server._info_cache.clear()
+                out.append((server.collect(), server.detail('sessions', 48), server.for_you_now()))
+        self.assertEqual(json.dumps(out[0], default=str), json.dumps(out[1], default=str))
 
 
 class Ntfy(unittest.TestCase):
@@ -136,6 +156,22 @@ class Watch(unittest.TestCase):
         self.assertNotIn('127.0.0.1', text)
         return [ln.split(' ', 1)[1] for ln in text.splitlines() if re.match(r'^\d{4}-\d\d-\d\dT', ln)]
 
+    def asked(self):
+        """The browsers asked since it was last called, sorted: they are sent to side by side."""
+        got, self.seen = self.sender.got[getattr(self, 'seen', 0):], len(self.sender.got)
+        return sorted(g['path'].split('/')[-1] for g in got)
+
+    def record(self):
+        with open(os.path.join(self.root, 'config', 'push-subscriptions.json')) as f:
+            return json.load(f)
+
+    def second(self):
+        """Another session that waits for the owner, issue-652 as s71, stopped later than issue-651."""
+        self.log('2026-12-09T08:00:00+00:00 issue-652: started as s71; said [started] on #652\n'
+                 '2026-12-09T09:30:00+00:00 issue-652: finished (report): waits for the owner; closed its window\n')
+        with open(os.path.join(self.root, 'reports', 'wb-652-report.md'), 'w') as f:
+            f.write('# 652\n\nWaits for the owner: now or later?\n')
+
     def waits(self):
         return [x for x in self.logged() if 'waits for you' in x]
 
@@ -149,7 +185,7 @@ class Watch(unittest.TestCase):
     def test_each_browser_subscribed_gets_one_and_the_row_is_said_once(self):
         self.on(self.sender.endpoint('phone'), self.sender.endpoint('desk'))
         self.watch()
-        self.assertEqual([g['path'] for g in self.sender.got], [f'/{SECRET}/phone', f'/{SECRET}/desk'])
+        self.assertEqual(self.asked(), ['desk', 'phone'])
         self.assertEqual(self.waits(), ["issue-651: s70 waits for you; notified the owner's phone"])
 
     def test_never_again_for_the_same_stop(self):
@@ -199,22 +235,96 @@ class Watch(unittest.TestCase):
         self.assertIn("issue-651: s70 waits for you; notified the owner's phone", self.logged())
         self.assertEqual(r1.returncode, r2.returncode)
 
-    def test_one_that_takes_it_is_enough(self):
+    SENT = "issue-651: s70 waits for you; notified the owner's phone"
+
+    def test_one_that_failed_is_asked_again_until_it_takes_it_and_the_row_is_said_once(self):
         self.sender.paths[f'/{SECRET}/ill'] = 500
         self.on(self.sender.endpoint('ill'), self.sender.endpoint('phone'))
+        for want in (['ill', 'phone'], ['ill'], ['ill']):   # the one that took it is not asked again
+            self.watch()
+            self.assertEqual(self.asked(), want)
+        self.sender.paths.clear()
         self.watch()
-        self.watch()   # the row is notified: the one that failed is not asked again for it
-        self.assertEqual(self.waits(), ["issue-651: s70 waits for you; notified the owner's phone (1 of 2 failed: HTTP 500)"])
-        self.assertEqual([g['path'] for g in self.sender.got], [f'/{SECRET}/ill', f'/{SECRET}/phone'])
-        self.assertEqual(len(self.endpoints()), 2)
+        self.assertEqual(self.asked(), ['ill'])
+        self.watch()
+        self.assertEqual(self.asked(), [])
+        self.assertEqual(self.waits(), [self.SENT + ' (1 of 2 failed: HTTP 500)'])
 
     def test_one_gone_and_one_failing_do_not_keep_the_others_from_theirs(self):
         self.sender.paths.update({f'/{SECRET}/old': 410, f'/{SECRET}/ill': 500})
         self.on(*(self.sender.endpoint(x) for x in ('old', 'ill', 'phone', 'desk')))
         self.watch()
-        self.assertEqual([g['path'].split('/')[-1] for g in self.sender.got], ['old', 'ill', 'phone', 'desk'])
-        self.assertEqual(self.waits(), ["issue-651: s70 waits for you; notified the owner's phone (1 of 3 failed: HTTP 500)"])
+        self.assertEqual(self.asked(), ['desk', 'ill', 'old', 'phone'])
+        self.assertEqual(self.waits(), [self.SENT + ' (1 of 3 failed: HTTP 500)'])
         self.assertEqual(len(self.endpoints()), 3)
+        self.watch()
+        self.assertEqual(self.asked(), ['ill'])
+
+    def test_a_browser_subscribed_after_the_row_was_told_is_not_sent_it(self):
+        self.on()
+        self.watch()
+        self.asked()
+        kept = self.record()
+        kept['subscriptions'].append({'endpoint': self.sender.endpoint('new'), 'added': 1})
+        with open(os.path.join(self.root, 'config', 'push-subscriptions.json'), 'w') as f:
+            json.dump(kept, f)
+        self.watch()
+        self.assertEqual(self.asked(), [])
+
+    def test_a_lost_record_sends_nothing_told_in_the_log_again(self):
+        self.on()
+        self.watch()
+        self.on(self.sender.endpoint('phone'), self.sender.endpoint('desk'))   # the file anew, with no record of the row
+        self.asked()
+        self.watch()
+        self.assertEqual(self.asked(), [])
+
+    def test_nothing_is_kept_of_a_row_that_has_left(self):
+        self.sender.status = 500
+        self.on()
+        self.watch()
+        self.assertIn('sessions/70/', json.dumps(self.record()))
+        self.log('2026-12-09T10:00:00+00:00 issue-651: started as s71; said [started] on #651\n')
+        self.watch()
+        self.assertNotIn('sessions/70/', json.dumps(self.record()))
+        self.assertEqual(len(self.sender.got), 1)
+
+    def test_a_pass_ended_midway_sends_no_browser_the_same_row_twice(self):
+        # desk answers the first row and hangs at the second; the pass is ended there, as at a reboot
+        self.second()
+        self.sender.hang[f'/{SECRET}/desk'] = 1
+        self.on(self.sender.endpoint('desk'), self.sender.endpoint('phone'))
+        env = {**self.env, 'BOSUN_ROOT': self.root, 'BOSUN_REPORTS': os.path.join(self.root, 'reports'),
+               'BOSUN_CONFIG': os.path.join(self.root, 'config'), 'BOSUN_TEST_TSP': os.path.join(self.root, 'tsp')}
+        p = subprocess.Popen(['python3', os.path.join(WEB, 'notify.py'), 'pass'], env=env, stdout=subprocess.PIPE, text=True)
+        try:
+            first = p.stdout.readline()   # it comes as soon as the row is sent, not at the end of the pass
+            self.assertIsNone(p.poll())
+            self.assertEqual(first, "issue-652: s71 waits for you; notified the owner's phone\n")
+            for _ in range(200):
+                owes = {s['endpoint'].split('/')[-1]: s.get('owes', []) for s in self.record()['subscriptions']}
+                if not owes['phone']:
+                    break
+                time.sleep(0.02)
+        finally:
+            p.kill()
+            p.communicate()
+        self.assertEqual(self.asked(), ['desk', 'desk', 'phone', 'phone'])
+        self.sender.hang.clear()
+        self.watch()   # neither line reached the log: both are written now, and the one row owed is sent to its browser
+        self.assertEqual(self.asked(), ['desk'])
+        self.assertEqual(sorted(self.waits()), [self.SENT, "issue-652: s71 waits for you; notified the owner's phone"])
+        self.watch()
+        self.assertEqual(self.asked(), [])
+        self.assertEqual(len(self.waits()), 2)
+
+    def test_a_subscription_that_is_gone_is_said_without_its_address(self):
+        self.sender.paths[f'/{SECRET}/old'] = 410
+        self.second()
+        self.on(self.sender.endpoint('old'), self.sender.endpoint('phone'))
+        self.watch()
+        self.assertEqual([x for x in self.logged() if 'gone' in x], ["a browser's subscription is gone; removed"])
+        self.assertEqual(self.asked(), ['old', 'phone', 'phone'])
 
     def test_one_that_is_gone_is_removed_and_nothing_is_said_sent(self):
         for status in (404, 410):

@@ -39,7 +39,7 @@ class Text(unittest.TestCase):
 
     def test_the_page_opens_what_the_worker_says_and_heals_a_lost_file_at_its_load(self):
         self.assertRegex(self.js, r"navigator\.serviceWorker\.addEventListener\('message'")
-        self.assertRegex(self.js, r'(?m)^healPush\(\);$')
+        self.assertRegex(self.js, r'(?m)^healed = healPush\(\);.*\nfromHash\(\);$')   # the section, where it is opened, waits for it
 
     def test_the_stylesheet_has_the_classes(self):
         css = self.css.replace('\\', '')
@@ -52,6 +52,8 @@ class Text(unittest.TestCase):
 # The browser the functions run in: what is asked of it is kept in `did`, in its order.
 BROWSER = r'''
 const did = [];
+const store = {}, PUSH_KEY = 'bosun-web.push';
+let healed = Promise.resolve(), pushTap = 0;
 let pushState = null, pushNote = '', pushGen = 0, kept = 'tok', typed = null, inBrowser = null;
 const b64 = (s) => Uint8Array.from(Buffer.from(s, 'base64url')).buffer;
 const KEY = Buffer.from(Array.from({ length: 65 }, (_, i) => i ? i : 4)).toString('base64url');
@@ -62,15 +64,16 @@ const reg = { pushManager: { getSubscription: async () => inBrowser,
 const env = { permission: 'default', grant: 'granted', api: { key: KEY, writable: true }, save: [200, { ok: true }] };
 const navigator = { userAgent: 'X11; Linux', serviceWorker: { register: async (u) => { did.push('register ' + u); return reg; }, ready: Promise.resolve(reg),
   getRegistration: async () => reg } };
-const Notification = { get permission() { return env.permission; }, requestPermission: () => { did.push('ask'); env.permission = env.grant; return Promise.resolve(env.grant); } };
+let Notification = { get permission() { return env.permission; }, requestPermission: () => { did.push('ask'); env.permission = env.grant; return Promise.resolve(env.grant); } };
 const window = { isSecureContext: true, PushManager: {}, Notification, matchMedia: () => ({ matches: false }) };
 const TOKEN_KEY = 'bosun-web.token';
-const localStorage = { setItem: (k, v) => { kept = v; }, removeItem: () => { kept = ''; } };
+const localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { if (k === TOKEN_KEY) kept = v; else store[k] = v; },
+  removeItem: (k) => { if (k === TOKEN_KEY) kept = ''; else delete store[k]; } };
 const storedToken = () => kept;
 const forgetToken = () => { kept = ''; loadPush(); };   // it draws the section anew, which loads it again
 const $ = (id) => id === 'token' && typed !== null ? { value: typed } : null;
 const renderPush = () => {};
-const fetch = async (url, init) => {
+let fetch = async (url, init) => {
   if (url === '/api/push') { if (env.api === null) throw new TypeError('down'); return { ok: true, json: async () => env.api }; }
   did.push(['post', url, init.headers.Authorization, JSON.parse(init.body)]);
   if (env.save === null) throw new TypeError('down');
@@ -226,7 +229,43 @@ class Run(unittest.TestCase):
         got = self.run_js('await loadPush(); const slow = loadPush(); turnOnPush(); await settle(); await slow; await settle(); return pushView().saved;')
         self.assertIs(got, True)
 
+    def test_a_load_during_the_tap_drops_neither_its_result_nor_its_note(self):
+        # the section is left and opened again while the browser asks; the load ends before the answer, or after it
+        for late in ('', 'const was = env.api; let go; const api = new Promise((r) => { go = r; }); const f0 = fetch;'
+                         'fetch = async (u, i) => { if (u === "/api/push") { await api; } return f0(u, i); };'):
+            for grant, saved, words in (('denied', None, 'the permission was not given'), ('granted', True, '')):
+                got = self.run_js(f'await loadPush(); let answer; Notification.requestPermission = () => new Promise((r) => {{ answer = r; }});'
+                                  f'turnOnPush(); {late} const load = loadPush(); await settle(); const mid = pushNote;'
+                                  f'env.permission = "{grant}"; answer("{grant}"); await settle();'
+                                  + ('go(); ' if late else '') + 'await load; await settle(); return [mid, pushNote, pushView().saved];')
+                self.assertEqual(got[0], 'Turning on…')
+                self.assertEqual(got[2], saved)
+                self.assertIn(words, got[1])
+                self.assertNotIn('Turning on', got[1])
+
     # ---- the page's load ----
+    def test_a_lost_subscription_is_made_again_where_the_owner_turned_it_on(self):
+        post = ['post', '/api/push/subscribe', 'Bearer tok', {'endpoint': 'https://web.push.example/x'}]
+        on = 'await loadPush(); turnOnPush(); await settle(); did.length = 0; '
+        self.assertEqual(self.run_js(on + 'inBrowser = null; await healPush(); return did;'), [['subscribe', True, True], post])
+        self.assertEqual(self.run_js(on + 'inBrowser = sub("BBBB"); await healPush(); return did;'),
+                         ['unsubscribe', ['subscribe', True, True], post])
+        for lost in ('env.permission = "default";', 'kept = "";', 'env.api = null;', 'env.api = { key: null, error: "x" };'):
+            self.assertEqual(self.run_js(on + f'inBrowser = null; {lost} await healPush(); return did;'), [], lost)
+
+    def test_turn_off_keeps_it_off(self):
+        got = self.run_js('await loadPush(); turnOnPush(); await settle(); await turnOffPush(); did.length = 0; await healPush();'
+                          'return [did, pushStatus(pushView()).text, inBrowser];')
+        self.assertEqual(got, [[], 'Off in this browser.', None])
+
+    def test_one_never_turned_on_here_is_not_made(self):
+        self.assertEqual(self.run_js('env.permission = "granted"; await healPush(); return did;'), [])
+
+    def test_the_section_waits_for_what_the_load_mends(self):
+        got = self.run_js('await loadPush(); turnOnPush(); await settle(); inBrowser = null; healed = healPush(); await loadPush();'
+                          'return pushStatus(pushView()).text;')
+        self.assertIn('On in this browser', got)
+
     def test_a_subscription_of_this_key_is_given_to_the_server_again(self):
         got = self.run_js('inBrowser = sub(); env.permission = "granted"; await healPush(); return did;')
         self.assertEqual(got, [['post', '/api/push/subscribe', 'Bearer tok', {'endpoint': 'https://web.push.example/x'}]])

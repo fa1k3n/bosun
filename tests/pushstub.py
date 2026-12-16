@@ -9,17 +9,26 @@ SECRET = 'secret-device-7f3a9c'   # in each endpoint: it may stand in no log and
 
 
 class PushService:
-    """It keeps each request, and answers with the status it is given: one for all, or one for each path."""
+    """It keeps each request, and answers with the status it is given: one for all, or one for each path. hang: of a path,
+    how many it answers before it answers no more; delay: seconds before each answer; seen: called with each path, before
+    its answer."""
 
-    def __init__(self, status=201, paths=None, headers=None):
+    def __init__(self, status=201, paths=None, headers=None, hang=None, delay=0, seen=None):
         got = self.got = []
         self.status, self.paths = status, paths or {}
+        self.hang, self.delay, self.seen, self.over = hang or {}, delay, seen, threading.Event()
         me = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 n = int(self.headers.get('Content-Length') or 0)
                 got.append({'path': self.path, 'body': self.rfile.read(n), 'headers': dict(self.headers.items())})
+                if me.seen:
+                    me.seen(self.path)
+                if self.path in me.hang and sum(1 for g in got if g['path'] == self.path) > me.hang[self.path]:
+                    me.over.wait(60)
+                    return
+                me.over.wait(me.delay)
                 self.send_response(me.paths.get(self.path, me.status))
                 for k, v in (headers or {}).items():
                     self.send_header(k, v)
@@ -41,6 +50,7 @@ class PushService:
         return f'{self.url}/{SECRET}/{name}'
 
     def close(self):
+        self.over.set()
         self.srv.shutdown()
         self.srv.server_close()
 

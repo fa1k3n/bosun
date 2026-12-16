@@ -95,6 +95,17 @@ class Worker(unittest.TestCase):
                           'const two = world({ fetch: says([A, B]), store }); await two.fire("push"); return two.shown;')
         self.assertEqual([n['title'] for n in got], ['issue-10'])
 
+    def test_the_row_sent_last_is_shown_before_one_that_stopped_later(self):
+        # B waited before this browser was turned on, and never showed here; the push is for A, which stopped earlier
+        rows = '[{ ...B, sent: 100 }, { ...A, sent: 200 }, { ...B, id: "n1", title: "never" }]'
+        got = self.shown(f'{{ fetch: says({rows}) }}', pushes=4)
+        self.assertEqual([n['title'] for n in got], ['Question: issue-790', 'issue-10', 'never', 'Bosun'])
+
+    def test_rows_with_no_time_of_sending_keep_their_order(self):
+        rows = '[{ ...A, sent: null }, { ...B, sent: "x" }]'
+        got = self.shown(f'{{ fetch: says({rows}) }}', pushes=2)
+        self.assertEqual([n['title'] for n in got], ['Question: issue-790', 'issue-10'])
+
     def test_two_pushes_together_show_two_rows(self):
         got = self.run_js('const w = world({ fetch: async () => { await sleep(5); return says([A, B])(); } });'
                           'await Promise.all([w.fire("push"), w.fire("push")]); return w.shown;')

@@ -13,6 +13,10 @@
 @custom-variant wide {
   @media (width >= 48rem) and (pointer: fine), (width >= 48rem) and (pointer: none), (width >= 48rem) and (height >= 500px) { @slot; }
 }
+/* A table of the Activity page as narrow as a phone's, on a wide page (#159): the last step of its columns (stepsOf). */
+@custom-variant tight {
+  @container (width < 40rem) { @slot; }
+}
 
 /* Motion (#56). An element of these classes animates as it enters the page, once: a live update patches the page and
    keeps what stays (app.js, morph), so only what is new plays. Transitions ease what changes. 150–300 ms. */

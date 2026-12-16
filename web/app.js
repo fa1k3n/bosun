@@ -734,7 +734,7 @@ function outsideBox(o) {
 // An outside wb start of a role Bosun has seen run three times or more has the bar of its median and an ETA, as a
 // session (#109); the server sends median, eta and over for it alone.
 function outsideTable(list) {
-  const head = ['Kind', 'Command', 'Needs', 'Time', 'Of its median', 'ETA', 'Memory', 'Terminal', 'State'], n = narrowOf(head);
+  const head = ['Kind', 'Command', 'Needs', 'Time', 'Of its median', 'ETA', 'Memory', 'Terminal', 'State'], n = columnsOf(head);
   const rows = list.filter((o) => !filter.q || filter.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => `${o.cmd} ${o.terminal} pid ${o.pid} outside`.toLowerCase().includes(w)))
     .map((o) => `<tr data-key="outside/${o.pid}" class="anim-in max-md:h-11">${[
       `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${OUTSIDE};color:${OUTSIDE}">outside</span>`,
@@ -780,17 +780,19 @@ function pie(slices, r = 40) {
 // ---- tables ----
 const TH = 'px-2 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500';
 const TD = 'px-2 py-1.5 align-middle';
-// A table; n (narrowOf) says the columns a phone does without, for the groups of the page.
+// A table; n (columnsOf) says the columns it does without as it narrows, for the groups of the page.
 function table(head, rows, empty, n) {
   if (!rows.length) return `<div class="rounded-lg border border-slate-800 px-3 py-2 text-slate-500">${esc(empty)}</div>`;
-  return `<div class="overflow-hidden rounded-lg border border-slate-800"><table class="w-full border-collapse">
-    <thead class="bg-slate-900"><tr>${head.map((h, i) => `<th class="${TH}${h === 'Kind' ? ' w-20 max-md:w-0' : ''}${n && n.hide.includes(i) ? ' hidden md:table-cell' : ''}">${esc(h)}</th>`).join('')}</tr></thead>
+  return `<div class="${n ? '@container ' : ''}overflow-hidden rounded-lg border border-slate-800"><table class="w-full border-collapse">
+    <thead class="bg-slate-900"><tr>${head.map((h, i) => `<th class="${TH}${h === 'Kind' ? ' w-20 max-md:w-0 tight:w-0' : ''}${n && n.hide.includes(i) ? ' hidden md:table-cell' : ''}${dropAt(n, i)}">${esc(h)}</th>`).join('')}</tr></thead>
     <tbody class="divide-y divide-slate-800">${rows.join('')}</tbody></table></div>`;
 }
 // On a phone (#92), below Tailwind's md, the groups show the columns that matter, a row is 44 px high, and the
 // activity (or the command) is cut with an ellipsis, so that nothing scrolls sideways. A table with a bar (#111) shows
 // the bar in place of the time, with its ETA under it (barCell): no column of its own, for want of room.
-const WIDE_ONLY = new Set(['Needs', 'Of its median', 'ETA', 'Length', 'Tokens', 'Pull request', 'Memory', 'Terminal']);
+// They are in the order they drop as a table narrows (#159), the first first, and a phone is the last step of it: see
+// stepsOf.
+const WIDE_ONLY = new Set(['Load', 'Model', 'Needs', 'Pull request', 'Terminal', 'Memory', 'Tokens', 'Length', 'ETA', 'Place', 'Why', 'Of its median']);
 function narrowOf(head) {
   const bar = head.includes('Of its median');
   return { hide: head.flatMap((h, i) => (WIDE_ONLY.has(h) && !(bar && h === 'Of its median')) || (bar && h === 'Time') ? [i] : []),
@@ -798,10 +800,33 @@ function narrowOf(head) {
 }
 function narrowCell(n, i) {
   if (!n) return '';
-  if (n.hide.includes(i)) return ' hidden md:table-cell';
-  if (i === n.cut) return ' max-md:w-full max-md:max-w-0 max-md:truncate max-md:py-0';
-  return i === n.cap ? ' max-md:max-w-24 max-md:truncate max-md:py-0' : ' max-md:whitespace-nowrap max-md:py-0';
+  if (n.hide.includes(i)) return ' hidden md:table-cell' + (n.drop ? dropAt(n, i) : '');
+  if (i === n.cut) return ' max-md:w-full max-md:max-w-0 max-md:truncate max-md:py-0' + (n.drop ? ' tight:w-full tight:max-w-0 tight:truncate' : '');
+  return (i === n.cap ? ' max-md:max-w-24 max-md:truncate max-md:py-0' : ' max-md:whitespace-nowrap max-md:py-0') +
+    (n.drop ? (i === n.cap ? ' tight:max-w-24 tight:truncate' : ' tight:whitespace-nowrap') : '');
 }
+// Columns by priority (#159). A column shows where its table is as wide as the columns that outlast it and itself need
+// (REM, in rem, about what each holds), so the table's own width decides, whatever is open beside it: a container query
+// of the table's frame. The least of the steps is tight (input.css, 40rem), the phone's layout on a wide page: the bar
+// in place of the time and the ETA, and the activity cut. Gives each column that drops its width: { column: rem }.
+const REM = { Activity: 14, Command: 14, 'Long-running': 12, 'Of its median': 9, Outcome: 10, Load: 8, ETA: 8, Why: 7, Terminal: 7, Model: 6, Waits: 6, Place: 4, Needs: 4, Time: 4, CPU: 4 };
+const TIGHT = 40;
+function stepsOf(head) {
+  const bar = head.includes('Of its median'), goes = [...WIDE_ONLY].filter((h) => head.includes(h) && !(bar && h === 'Of its median'));
+  if (bar) goes.push('Time');
+  const rem = (h) => REM[h] ?? 5, out = {};
+  let w = head.filter((h) => !goes.includes(h)).reduce((a, h) => a + rem(h), 0);
+  for (const h of goes.reverse()) {
+    w += rem(h);
+    out[head.indexOf(h)] = bar && (h === 'Time' || h === 'ETA') ? TIGHT : Math.max(TIGHT, Math.ceil(w / 4) * 4);
+  }
+  return out;
+}
+const columnsOf = (head) => ({ ...narrowOf(head), drop: stepsOf(head) });
+// The classes of the steps, each whole, as Tailwind reads them from here.
+const DROP = { 40: 'tight:hidden', 44: '@max-[44rem]:hidden', 48: '@max-[48rem]:hidden', 52: '@max-[52rem]:hidden', 56: '@max-[56rem]:hidden',
+  60: '@max-[60rem]:hidden', 64: '@max-[64rem]:hidden', 68: '@max-[68rem]:hidden', 72: '@max-[72rem]:hidden', 76: '@max-[76rem]:hidden', 80: '@max-[80rem]:hidden' };
+const dropAt = (n, i) => n && n.drop && n.drop[i] ? ' ' + DROP[n.drop[i]] : '';
 function tr(key, cells, sub, n) {
   const sel = key === detailKey ? ' bg-slate-800' : sub ? ' bg-slate-900/50' : '';
   return `<tr data-job="${esc(key)}"${sub ? ` data-parent="${esc(sub)}"` : ''} class="anim-in cursor-pointer hover:bg-slate-800/60${sel}${n ? ' max-md:h-11' : ''}${n && sub ? ' phone:hidden' : ''}">${cells.map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`;
@@ -837,6 +862,56 @@ function outcomePill(j) {
   const m = j.waits_aged ? ['left after 7 days', 'bg-slate-800 text-slate-400'] : ['waits for you', 'bg-amber-950 text-amber-300'], w = j.waits != null ? ` <span class="rounded px-1.5 py-0.5 text-[11px] cursor-help ${m[1]}" title="${esc(j.waits)}">${esc(m[0])}</span>` : '';
   return (o ? pill(o, bad ? 'bg-rose-950 text-rose-300' : 'bg-slate-800 text-slate-300') : '') + w;
 }
+// Why a job failed (#159), short, beside its outcome: the fault of the machine that ended a build (#78), else the exit of
+// a session or planner round, else, where its exit is gone with its queue's entry, that it was killed for memory (#155);
+// the whole on hover. Empty for a job that did not fail: a build whose command exited by itself is one (#78), and so is
+// a session that waits for the owner.
+function whyFailed(j) {
+  let n = j.exit == null ? null : Number(j.exit);
+  if (n < -1) n += 256;   // task-spooler 1.0.3 gives an exit over 127 as a byte with a sign: 137 as -119
+  const sig = n > 128 && n <= 192 ? n - 128 : null;
+  if (j.fault) return [j.fault, `${j.fault}${j.exit != null && !j.fault.includes('exit') ? `, exit ${j.exit}` : ''}`];
+  if (j.queue === 'builds' || !j.failed) return null;
+  if (n != null && n !== 0) {
+    const what = n === -1 ? 'it could not run, or a signal ended it' : sig ? `killed by signal ${sig}` : '';
+    return [`exit ${n}`, [`exit ${n}`, what, j.outcome].filter(Boolean).join('; ')];
+  }
+  return j.exit == null && j.outcome === 'killed (OOM)' ? [j.outcome, `${j.outcome}: the machine's memory, or the cap of its window, ran out`] : null;
+}
+function whyCell(j) {
+  const w = whyFailed(j);
+  return w ? `<span title="${esc(w[1])}" class="block max-w-40 truncate text-xs text-rose-300">${esc(w[0])}</span>` : '';
+}
+// A job's models, by their family's name (opus, sonnet), the one that took the most tokens first; whole on hover.
+const modelName = (m) => (/claude-(?:\d[\d-]*-)?([a-z]+)/.exec(m) || [m, m])[1];
+function modelCell(j) {
+  const ms = j.models || [];
+  return ms.length ? `<span title="${esc(ms.join(', '))}" class="block max-w-32 truncate text-xs">${esc([...new Set(ms.map(modelName))].join(', '))}</span>` : '';
+}
+const tokensCell = (j) => j.tokens != null ? `<span class="tabular-nums">${est(j.tokens, `Cache reads ≈${tok(j.cache_read)}.`)}</span>` : '';
+// ---- the load of a running job (#159): its CPU and memory over the last minutes, live, as two thin lines ----
+// The server samples it every few seconds (load.py) and sends it as an event of its own, { job: [[when, cores, bytes]] }.
+// The lines are in the colours the page gives cores and memory, from 0, each to its own scale: CPU to its highest, one
+// core at least, so that a quiet job reads as quiet; memory to somewhat over its highest. The cell is patched as the
+// samples come, apart from the rows.
+const LOAD_SPAN = 300;   // seconds, as load.py's SPAN
+let loads = {};
+const coresText = (v) => `${v < 10 ? v.toFixed(1) : Math.round(v)} core${v.toFixed(1) === '1.0' ? '' : 's'}`;
+function sparkline(points) {
+  if (!points || points.length < 2) return '';
+  const W = 96, H = 20, last = points[points.length - 1], cpu = points.filter((p) => p[1] != null);
+  const top = Math.max(1, ...cpu.map((p) => p[1])), most = Math.max(...points.map((p) => p[2]));
+  const line = (ps, f, c) => ps.length < 2 ? '' : `<polyline points="${ps.map((p) => `${(W * (1 - (last[0] - p[0]) / LOAD_SPAN)).toFixed(1)},${(H - 1 - (H - 2) * f(p)).toFixed(1)}`).join(' ')}" fill="none" stroke="${c}" stroke-width="1.2" stroke-linejoin="round"/>`;
+  const old = now() - last[0] > 45;   // its machine has not answered for a while
+  const tip = `${old ? 'At ' + at(last[0]) : 'Now'}: CPU ${last[1] == null ? 'not known' : coresText(last[1])} (blue), memory ${memText(last[2])} (green)\n` +
+    `At most in these ${dur(last[0] - points[0][0])}: ${cpu.length ? coresText(Math.max(...cpu.map((p) => p[1]))) + ', ' : ''}${memText(most)}`;
+  return `<span title="${esc(tip)}" class="block${old ? ' opacity-40' : ''}"><svg viewBox="0 0 ${W} ${H}" class="block h-5 w-24" role="img" aria-label="${esc(tip)}">` +
+    line(points, (p) => p[2] / (most * 1.25 || 1), resColour('memory')) + line(cpu, (p) => p[1] / top, resColour('cores')) + '</svg></span>';
+}
+const loadCell = (key) => `<span data-load="${esc(key)}" class="block w-24">${sparkline(loads[key])}</span>`;
+function drawLoads() {
+  document.querySelectorAll('[data-load]').forEach((e) => morph(e, sparkline(loads[e.dataset.load])));
+}
 const prLink = (pr) => pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${pr.number}</a> <span class="text-[11px] text-slate-500">${esc(pr.state.toLowerCase())}</span>` : '';
 
 const barStyle = (f) => `width:${Math.min(100, Math.max(0, f) * 100).toFixed(1)}%;background-color:${f > 1 ? '#f97316' : '#38bdf8'}`;
@@ -847,14 +922,14 @@ function etaCell(j) {
 function progress(j) {
   if (!j.median) return '';
   const f = (now() - j.start) / j.median;
-  return `<div class="h-1.5 w-32 max-md:w-16 overflow-hidden rounded bg-slate-800"><div data-bar="${j.start}" data-median="${j.median}" class="bar-fill h-full rounded" style="${barStyle(f)}"></div></div>`;
+  return `<div class="h-1.5 w-32 max-md:w-16 tight:w-16 overflow-hidden rounded bg-slate-800"><div data-bar="${j.start}" data-median="${j.median}" class="bar-fill h-full rounded" style="${barStyle(f)}"></div></div>`;
 }
-// The cell of the bar (#111): on a phone it stands in place of the time, with the ETA under it ("over" past the
+// The cell of the bar (#111): on a phone, and in a table as narrow (#159), it stands in place of the time, with the ETA under it ("over" past the
 // median); a row with no median shows its time there.
 function barCell(j) {
   const bar = progress(j);
-  if (!bar) return `<span class="md:hidden">${since(j.start)}</span>`;
-  return bar + (j.eta ? `<span class="block text-[11px] leading-4 tabular-nums md:hidden${j.over ? ' text-orange-400' : ' text-slate-400'}">${j.over ? 'over' : '~' + at(j.eta)}</span>` : '');
+  if (!bar) return `<span class="md:hidden tight:inline">${since(j.start)}</span>`;
+  return bar + (j.eta ? `<span class="block text-[11px] leading-4 tabular-nums tight:block md:hidden${j.over ? ' text-orange-400' : ' text-slate-400'}">${j.over ? 'over' : '~' + at(j.eta)}</span>` : '');
 }
 const KIND = { sessions: 'session', plans: 'plan', builds: 'build', held: 'session', outside: 'outside' };
 const kindTag = (q) => { const c = q === 'outside' ? OUTSIDE : QUEUE[q === 'held' ? 'sessions' : q];
@@ -951,10 +1026,10 @@ const since = (t) => `<span data-since="${t}" class="tabular-nums"></span>`;
 // than the group's: it says its own (a finished build in Running, a running one in History).
 function runningCells(x) {
   const j = x.j, on = onBackend(j, state && state.backends);   // a job on a backend over ssh names it (#126)
-  const head = [kindTag(j.queue), activity(x) + (on ? ` <span title="It runs on the backend ${esc(on)}" class="ml-1 whitespace-nowrap rounded border border-slate-700 px-1 text-[10px] text-slate-400">on ${esc(on)}</span>` : ''), icons(j)];
-  if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', outcomePill(j)]);
-  if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
-  return head.concat([since(j.start), barCell(j), etaCell(j),
+  const head = [kindTag(j.queue), activity(x) + (on ? ` <span title="It runs on the backend ${esc(on)}" class="ml-1 whitespace-nowrap rounded border border-slate-700 px-1 text-[10px] text-slate-400">on ${esc(on)}</span>` : ''), icons(j), modelCell(j)];
+  if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', tokensCell(j), '', outcomePill(j)]);
+  if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
+  return head.concat([since(j.start), barCell(j), etaCell(j), tokensCell(j), loadCell(`${j.queue}/${j.id}`),
     (j.question ? pill('waits for you', 'bg-amber-950 text-amber-300') : j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
 }
 // What a running session or planner round waits on, where it has waited on one command longer than a few minutes
@@ -970,18 +1045,29 @@ function waitNote(w, whole) {
 function withWait(cells, w) {
   return w ? cells.slice(0, -1).concat(cells[cells.length - 1] + waitNote(w)) : cells;
 }
-function queuedCells(x) {
-  const j = x.j, head = [`<span class="inline-flex items-center whitespace-nowrap">${rowGrip(x)}${kindTag(j.queue)}</span>`, activity(x), icons(j)];
+// Each waiting job's place in its own queue (#159), 1 the job that starts next: the server gives the waiting jobs in their
+// queue's order, whatever the filter shows; a queue a drop has just ordered is counted as dropped. { key: place }.
+function placesOf(queued, drop) {
+  const out = {};
+  for (const q of new Set(queued.map((j) => j.queue))) {
+    const keys = queued.filter((j) => j.queue === q).map((j) => `${q}/${j.id}`);
+    (drop && drop.queue === q ? heldOrder(keys, drop.order) : keys).forEach((k, i) => { out[k] = i + 1; });
+  }
+  return out;
+}
+function queuedCells(x, place) {
+  const j = x.j, n = (place || {})[`${j.queue}/${j.id}`];
+  const head = [`<span class="inline-flex items-center whitespace-nowrap">${rowGrip(x)}${kindTag(j.queue)}</span>`, activity(x),
+    n ? `<span title="${n === 1 ? 'The next to start' : `Number ${n} to start`} of the ${esc(j.queue)} queue" class="tabular-nums">${n}</span>` : '', icons(j)];
   if (x.where === 'running') return head.concat([`running ${since(j.start)}`, '']);
   if (x.where === 'history') return head.concat([outcomePill(j), '']);
   return head.concat([`waited ${since(j.enqueued)}`, j.eta ? `~${at(j.eta_start)} → ~${at(j.eta)}` : '']);
 }
 function historyCells(x) {
   const j = x.j, head = [kindTag(j.queue), activity(x), icons(j)];
-  if (x.where === 'running') return head.concat(['', since(j.start), pill('running', 'bg-sky-950 text-sky-300'), '', '']);
-  if (x.where === 'queued') return head.concat(['', '', pill('queued', 'bg-slate-800 text-slate-400'), '', '']);
-  return head.concat([at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j),
-    j.tokens != null ? `<span class="tabular-nums">${est(j.tokens, `Cache reads ≈${tok(j.cache_read)}.`)}</span>` : '', prLink(j.pr)]);
+  if (x.where === 'running') return head.concat(['', since(j.start), pill('running', 'bg-sky-950 text-sky-300'), '', '', '']);
+  if (x.where === 'queued') return head.concat(['', '', pill('queued', 'bg-slate-800 text-slate-400'), '', '', '']);
+  return head.concat([at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j), whyCell(j), tokensCell(j), prLink(j.pr)]);
 }
 // ---- Waits for you (#83): every finished session that stopped for the owner, until its piece moves on (server.py's
 // for_you works it out each time). A row: the session, its decision in one line, a link to the comment or the pull
@@ -1020,23 +1106,24 @@ function renderTables() {
 function drawTables() {
   const s = state, byKey = rowsByKey(s);
   drawWaits(s.waits_for_you || []);
-  const run = arrange('running', byKey), rh = ['Kind', 'Activity', 'Needs', 'Time', 'Of its median', 'ETA', ''], rn = narrowOf(rh);
+  const run = arrange('running', byKey), rh = ['Kind', 'Activity', 'Needs', 'Model', 'Time', 'Of its median', 'ETA', 'Tokens', 'Load', ''], rn = columnsOf(rh);
   morph($('running'), table(rh,
-    run.rows.map((x) => x.fold ? foldRow(x, 7) : tr(x.key, withWait(withStop(runningCells(x), x), x.j.wait), x.parent, rn)), empty('Nothing runs in the queues.', run.all), rn) +
+    run.rows.map((x) => x.fold ? foldRow(x, rh.length) : tr(x.key, withWait(withStop(runningCells(x), x), x.j.wait), x.parent, rn)), empty('Nothing runs in the queues.', run.all), rn) +
     longTable(s.long || []) + outsideTable(s.outside || []));
   renderPins();
 
   const que = arrange('queued', byKey), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
-  const qh = ['Kind', 'Activity', 'Needs', 'Waits', 'ETA', ''], qn = narrowOf(qh);
+  const qh = ['Kind', 'Activity', 'Place', 'Needs', 'Waits', 'ETA', ''], qn = columnsOf(qh);
   const h = hel.map((j) => tr(`held/${j.issue}`, [
-    kindTag('held'), `<span class="inline-block w-4"></span><span class="text-slate-100">${esc(j.label)}</span>`, icons({ icons: ['claude'] }),
+    kindTag('held'), `<span class="inline-block w-4"></span><span class="text-slate-100">${esc(j.label)}</span>`, '', icons({ icons: ['claude'] }),
     pill('held', 'bg-slate-800 text-slate-400') + ' after ' + j.blockers.map((b) => '#' + b).join(', '), j.start ? `~${at(j.start)} → ~${at(j.end)}` : ''], null, qn));
   if (!held('rows')) {   // a job is dragged: Queued is patched after the drop
-    morph($('queued'), table(qh, pendingRows(que.rows).map((x) => tr(x.key, queuedCells(x).concat(rowStop(stopButton(x.key, x.j.queue, x.where))), x.parent, qn)).concat(h),
+    const rows = pendingRows(que.rows), place = placesOf(s.queued, pending);   // pendingRows first: it ends a drop the queue shows
+    morph($('queued'), table(qh, rows.map((x) => tr(x.key, queuedCells(x, place).concat(rowStop(stopButton(x.key, x.j.queue, x.where))), x.parent, qn)).concat(h),
       empty('Nothing waits.', que.all + s.held.length), qn));
   }
 
-  const his = arrange('history', byKey), hh = ['Kind', 'Activity', 'Needs', 'Ended', 'Length', 'Outcome', 'Tokens', 'Pull request'], hn = narrowOf(hh);
+  const his = arrange('history', byKey), hh = ['Kind', 'Activity', 'Needs', 'Ended', 'Length', 'Outcome', 'Why', 'Tokens', 'Pull request'], hn = columnsOf(hh);
   morph($('history-rows'), table(hh,
     his.rows.map((x) => tr(x.key, historyCells(x), x.parent, hn)), empty('Nothing finished.', his.all), hn));
   $('history-note').textContent = historyNote(s.history_from);
@@ -3014,7 +3101,7 @@ function longButtons(j) {
 }
 // Under Running: each person's long-running jobs, the label, since when, the backend, memory and CPU used, running or not.
 function longTable(list) {
-  const head = ['Kind', 'Long-running', 'Since', 'Backend', 'Memory', 'CPU', 'State', ''], n = narrowOf(head);
+  const head = ['Kind', 'Long-running', 'Since', 'Backend', 'Memory', 'CPU', 'State', ''], n = columnsOf(head);
   const words = filter.q ? filter.q.toLowerCase().split(/\s+/).filter(Boolean) : [];
   const rows = longList(list).filter((j) => words.every((w) => `${j.label} ${j.user} ${j.cmd} long`.toLowerCase().includes(w)))
     .map((j) => { const key = `${j.user}/${j.label}`;
@@ -3083,6 +3170,7 @@ function connect() {
   const es = new EventSource('/events');
   const dot = $('dot');
   es.onopen = () => { dot.style.background = '#34d399'; dot.title = 'live'; };
+  es.addEventListener('load', (ev) => { loads = JSON.parse(ev.data); drawLoads(); });
   es.onmessage = (ev) => {
     const next = JSON.parse(ev.data);
     notify(state, next);

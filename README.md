@@ -623,8 +623,9 @@ reads only what the watcher keeps and the plans' refs in the checkout (their sub
 so it asks no network.
 
 In the middle, three groups by when, each holding every kind of activity (session, planner round, build), each row
-tagged with its kind: **Running** (time against the median of its label, orange past it, and the ETA), **Queued**
-(queued and held), and **History** (finished; a session ended on a report that waits for the owner is marked
+tagged with its kind: **Running** (time against the median of its label, orange past it, the ETA, and the job's model,
+tokens and load), **Queued** (queued and held, each waiting job with its place in its queue), and **History** (finished,
+with why a failed job failed; a session ended on a report that waits for the owner is marked
 **waits for you**, with the report's first lines on hover). The history holds the newest `BOSUN_KEEP` (50) finished jobs of each queue,
 as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
 and no build); the page says how far back each goes, and shows the newest 300. Every group is folded but Running by
@@ -670,6 +671,42 @@ Under a running session, its finished builds but the newest fold into one line, 
 builds, 2 failed", below the build that runs or waits (or, where none does, the newest finished one), so that many short
 builds do not read as something restarting; a click on the line unfolds them, and a failed build stays in sight folded
 or not. Two or more earlier builds fold; while the filter picks rows, nothing folds.
+
+**Columns by priority** (#159). Each group shows the columns its table has room for: the table's own width decides (a
+container query), not the window's nor what is open beside it, so a wide screen with the left panel and a pane open and
+a narrow window with neither both get what fits. As a table narrows its columns drop in one order, the same for every
+table: Load, Model, Needs, Pull request, Terminal, Memory, Tokens, Length, ETA, Place, Why. The last step, under 640 px,
+is the phone's layout (#92, below): the bar in place of the time and the ETA, and a long label cut. What the rows hold
+since then:
+
+- **Model** and **Tokens** of a running job: its models by their family's name (opus, sonnet), the one that took the
+  most tokens first, and the session's tokens so far, counted as in History, with the cache reads on hover.
+- **Place** of a waiting job: 1 for the one that starts next in its own queue, in the queue's order, which a move changes.
+  The filter does not change it, and a held piece, which is in no queue yet, has none.
+- **Why** a finished job failed, short, the whole on hover: the fault of the machine that ended a build (#78, below),
+  else the exit of a session or planner round. It is empty for a job that did not fail: a build whose command exited by
+  itself did not, and its exit is under Outcome.
+- **Load** of a running job: its CPU (blue) and memory (green) over the last 5 minutes as two thin lines, live, with the
+  values now and the highest on hover. CPU is in cores, its line against the highest, one core at least; the memory's is
+  against somewhat over its own highest. A job with fewer than two samples, or whose processes are not found, has an
+  empty cell.
+
+**The load of a job** (`web/load.py`, #159) is that of its own processes: what runs under its window's shell, under the
+pid task-spooler gives for a build, or under the caller of a `bosun run`, with every process of a systemd scope it
+entered on the way (a build's cap, a window's own scope), so that a container's processes count too. A container podman
+started outside all of these is found by the name in the environment of its `conmon`: `BOSUN_JOB=b<id>`, which `bosun
+run-build` gives a build's processes, `BOSUN_JOB=s<id>` of a `bosun run`, or `BOSUN_SESSION=<label>` of a session's
+window. Each process is one job's alone: a build's container is not counted in the row of the session that queued it.
+Any other process that left its job's tree and scope is not counted, but for a `bosun run` on a backend, whose processes
+are all found by its name. Where a build has no scope of its own (it set its own `--memory`, or there is no user
+systemd) and was queued from a session's window, what it leaves outside its tree is in the window's scope, and counts as
+the session's; so does a container a build left running, once the build has ended. The server reads the process table every 5 seconds here, and every 10 on a backend with a
+running job: one `ssh` (`BatchMode`, given up after 10 seconds) for all its jobs, whether or not a page is open. A
+backend that does not answer is said once in the server's output and asked again each minute; its jobs' lines fade, and
+go when they are 5 minutes old. A tmux that hangs is ended after 5 seconds, and costs the sessions' lines alone. Memory
+is resident memory, summed, so what processes share counts more than once. The samples are in the server's memory alone,
+at most 5 minutes of each job, and go when the job ends or the server restarts: they are no record. The page gets them
+as an event of their own on `/events` (`load`), and the state (`/api/state`) does not hold them.
 
 **A build's exit status is shown plainly** (#78). A build's tests that fail are its session's: it runs them, reads them
 and acts on them, and a session built tests first fails its builds on purpose. So a finished build shows its exit
@@ -725,7 +762,7 @@ no median keeps its time there. A session's builds are folded on a phone, its ro
 tap opens its pane, which lists them. A row's detail opens over the page, full screen, with a back button at its top;
 closing it returns to the list where it was. Rows and buttons are at least 44 px high. A waiting job is dragged on the
 wide page only: on a phone a row's Stop, and Move up and Move down for a waiting job, are in its pane. At 768 px and
-over the page is as before, but for the panel's button.
+over the page is as before, but for the panel's button, and each table shows the columns it has room for (#159).
 
 **The pane's bar** (#94). The title and the close of the pane stay at its top while it scrolls, with a thin line under
 them once scrolled; on a phone the bar holds the back button. Escape closes the pane (not while a text box is typed
@@ -869,8 +906,9 @@ attach -t watchbill:<label>`. Its window's lines are read there (`ssh -o BatchMo
 capture-pane …`) only while its pane is open, kept 10 seconds; a backend that does not answer gives no lines, and its
 row no "no window". A question in it, as the watcher found it there, is answered with the same line.
 
-It reads what `bosun` reads, and changes no job: task-spooler is asked only with `-l`, `-i` and `-S`, and tmux only for
-a window's lines (`capture-pane`, over ssh for a session on a backend over SSH). The ETA follows the
+It reads what `bosun` reads, and changes no job: task-spooler is asked only with `-l`, `-i`, `-p` and `-S`, and tmux only for
+a window's lines (`capture-pane`, over ssh for a session on a backend over SSH) and its windows and panes. It reads the
+process table here, and that of a backend with a running job over ssh (the load of a job, above). The ETA follows the
 same rule, from `web/eta.py`; the resources', from `web/resources.py`. It writes its samples of load, memory, swap (with `pswpin` and `pswpout`), slots and
 Claude's usage, every 30 seconds, to `/var/tmp/bosun/web/samples.jsonl`, keeping 7 days, and the settings' file.
 
@@ -926,7 +964,7 @@ charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start 
 the lead time, per milestone, the 15-minute cache of the project), the notifications (sent to a
 stand-in push service on `127.0.0.1`, never the network; the signature checked against its public key, which needs
 `python3-cryptography`), the sessions outside the queues (on a process table
-of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
+of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the samples kept, a backend over a stand-in `ssh`), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list, what Settings → Notifications says and does) and its
 service worker, with stand-ins of a browser, run in node where it is installed; `bosun` itself

@@ -210,6 +210,11 @@ class Logs(Base):
         self.assertEqual(self.read('b7.log'), 'out\nerr\n')
         self.assertEqual(sorted(os.listdir(self.logs())), ['b7.log'])   # nothing else is left beside it
 
+    def test_its_processes_have_its_name_in_their_environment(self):
+        # so that the page finds those of a container, which podman starts beside the command (#159, load.py)
+        r = self.run_build(['sh', '-c', 'echo "$BOSUN_JOB"'], env={'BOSUN_JOB': 's12'})   # queued from a bosun run
+        self.assertEqual(r.stdout, 'b7\n')
+
     def test_a_file_its_command_wrote_is_copied_into_the_log_at_its_end(self):
         f = os.path.join(self.dir, 'wb-11-test.txt')
         r = self.run_build(['sh', '-c', f'echo before; echo inside > {f} 2>&1'])

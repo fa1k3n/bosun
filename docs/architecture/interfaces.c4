@@ -19,7 +19,7 @@ model {
     events = route 'GET /events' {
       #read
       technology 'Server-Sent Events'
-      description 'The whole state, pushed on each change, a keep-alive every 15 seconds. The page lives on it. Guard: none'
+      description 'The whole state, pushed on each change; the event load, the CPU and memory of each running job over the last 5 minutes, at each sample (#159); a keep-alive every 15 seconds. The page lives on it. Guard: none'
     }
 
     state = route 'GET /api/state' {

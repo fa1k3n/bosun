@@ -26,7 +26,10 @@ keeping 7 days, and, from its settings page with the token, ~/.config/bosun/reso
 with tsp -S on its next pass. Settings → Trackers (#132) runs `bosun tracker`, writes a tracker's brief (only inside the
 config folder), and runs gh for Connect with GitHub (github.py), which never holds a token. A person's long-running jobs
 (#143) are read from their records and /proc (longjobs.py); their Stop runs `bosun stop l:<user>:<label>`, and Pin and
-Unpin write a record of their own, each with the token. Python's standard library only.
+Unpin write a record of their own, each with the token. Settings → Notifications (#158) keeps, with the token, the
+address of a browser's push service in ~/.config/bosun/push-subscriptions.json, and the key a push is signed with is
+made once there (push.py); the watcher's pass sends. Python's standard library only, but for that key, which needs
+python3-cryptography: without it the page runs, and says so there.
 """
 import hashlib
 import json
@@ -56,6 +59,7 @@ import backends  # noqa: E402  the backends sessions and builds are sent to, the
 import runs  # noqa: E402  the jobs of bosun run, which run in their caller's terminal (#128)
 import trackers  # noqa: E402  the trackers, where work is queued from (#132)
 import longjobs  # noqa: E402  a person's long-running jobs, outside the slots, their records and their pins (#143)
+import push  # noqa: E402  Web Push: its key and the browsers subscribed (#158)
 import github  # noqa: E402  Connect with GitHub: gh's device flow, its accounts, the repositories one sees (#132)
 
 PORT = int(os.environ.get('BOSUN_WEB_PORT', '8642'))
@@ -1242,7 +1246,8 @@ def waiting(sessions, done, log, issues, now=None):
 
 def for_you_now():
     """The rows of Waits for you as the page has them, without the rest of the page: the sessions' queue, the watcher's
-    log and files, and the reports. The watcher's pass reads them for the notification to the owner's phone (#90)."""
+    log and files, and the reports. The watcher's pass reads them for the notification to the owner's phone (#90), and
+    the page's service worker is given them on its push (#158)."""
     log, issues = LOG.get(), ISSUES.get()
     sessions = read_queue('sessions')
     done = [{'queue': 'sessions', 'id': j['id'], 'label': j['label'], 'issue': issue_of(j['label']),
@@ -2269,6 +2274,52 @@ def github_action(auth, method, action, body):
     return 404, {'error': 'no such action'}
 
 
+# ---- the notifications of the page itself, by Web Push (#158) ----
+
+def push_page():
+    """GET /api/push: the public key a browser subscribes with, made at the first ask, or why there is none; and whether
+    the token is set, without which no browser can be subscribed."""
+    out = {'key': None, 'writable': res.token() is not None}
+    try:
+        out['key'] = push.public_key()
+    except push.Trouble as e:
+        out['error'] = str(e)
+    return out
+
+
+def push_waiting():
+    """GET /api/push/waiting: what the service worker shows on a push, the rows of Waits for you, the newest first. They
+    are worked out at the request: the page's own state may be from before the row came. An id is of one stop alone, so
+    that a browser shows each once."""
+    rows = []
+    for w in for_you_now():
+        key = f"{w['queue']}/{w['id']}"
+        rows.append({'key': key, 'id': f"{key}/{w['stopped']}", 'text': w['text'],
+                     'title': f"Question: {w['label']}" if w['why'] == 'question' else w['label']})
+    return {'rows': rows}
+
+
+def push_subscribe(auth, body):
+    """Keep a browser's subscription, of which only its endpoint: (HTTP status, answer). It needs the token. No endpoint
+    is in an answer."""
+    no = token_refusal(auth, 'turning notifications on')
+    if no:
+        return no
+    try:
+        d = json.loads(body)
+    except ValueError:
+        return 400, {'error': 'not JSON'}
+    endpoint = d.get('endpoint') if isinstance(d, dict) else None
+    why = push.refusal(endpoint)
+    if why:
+        return 400, {'error': why}
+    try:
+        push.add(endpoint)
+    except push.Trouble as e:
+        return 500, {'error': str(e)}
+    return 200, {'ok': True}
+
+
 # ---- the server ----
 
 class Hub:
@@ -2344,7 +2395,9 @@ STATIC = {'/': ('index.html', 'text/html; charset=utf-8'), '/index.html': ('inde
           '/app.css': ('app.css', 'text/css; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
           # the home screen's icon and the manifest (#104): made once from docs/bosun.svg, see the README
           '/icon-180.png': ('icon-180.png', 'image/png'), '/icon-512.png': ('icon-512.png', 'image/png'),
-          '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json; charset=utf-8')}
+          '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json; charset=utf-8'),
+          # the service worker, at the root so that it is the whole page's (#158)
+          '/sw.js': ('sw.js', 'text/javascript; charset=utf-8')}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2410,6 +2463,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.events()
         if p == '/api/settings':
             return self.json(settings())
+        if p == '/api/push':
+            return self.json(push_page())
+        if p == '/api/push/waiting':
+            return self.json(push_waiting())
         if p == '/api/trackers':
             return self.json(trackers_page())
         if p == '/api/tracker/brief':
@@ -2473,7 +2530,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 code, obj = tracker_action(auth, m.group(2), data)
             return self.json(obj, code)
-        if urlparse(self.path).path != '/api/settings':
+        p = urlparse(self.path).path
+        if p not in ('/api/settings', '/api/push/subscribe'):
             return self.send(404, b'not found', 'text/plain')
         try:
             n = int(self.headers.get('Content-Length') or 0)
@@ -2481,7 +2539,8 @@ class Handler(BaseHTTPRequestHandler):
             n = -1
         if not 0 <= n <= 4096:
             return self.json({'error': 'too long'}, 413)
-        code, obj = change_settings(self.headers.get('Authorization'), self.rfile.read(n))
+        act = change_settings if p == '/api/settings' else push_subscribe
+        code, obj = act(self.headers.get('Authorization'), self.rfile.read(n))
         self.json(obj, code)
 
     def events(self):

@@ -65,9 +65,9 @@ const navigator = { userAgent: 'X11; Linux', serviceWorker: { register: async (u
 const Notification = { get permission() { return env.permission; }, requestPermission: () => { did.push('ask'); env.permission = env.grant; return Promise.resolve(env.grant); } };
 const window = { isSecureContext: true, PushManager: {}, Notification, matchMedia: () => ({ matches: false }) };
 const TOKEN_KEY = 'bosun-web.token';
-const localStorage = { setItem: (k, v) => { kept = v; } };
+const localStorage = { setItem: (k, v) => { kept = v; }, removeItem: () => { kept = ''; } };
 const storedToken = () => kept;
-const forgetToken = () => { did.push('forget'); kept = ''; };
+const forgetToken = () => { kept = ''; loadPush(); };   // it draws the section anew, which loads it again
 const $ = (id) => id === 'token' && typed !== null ? { value: typed } : null;
 const renderPush = () => {};
 const fetch = async (url, init) => {
@@ -196,6 +196,10 @@ class Run(unittest.TestCase):
                           'await settle(); return [kept, pushNote, pushView().saved];')
         self.assertEqual((got[0], got[2]), ('', False))
         self.assertIn('the token is not right', got[1])
+        # one kept from before that is no longer right is asked again, and what the tap said stays
+        got = self.run_js('env.save = [401, { error: "the token is not right" }]; await loadPush(); kept = "old"; turnOnPush();'
+                          'await settle(); return [kept, pushNote];')
+        self.assertEqual(got, ['', 'Not turned on: the token is not right.'])
 
     def test_a_refused_permission_subscribes_nothing(self):
         got = self.run_js('await loadPush(); did.length = 0; env.grant = "denied"; turnOnPush(); await settle(); return [did, pushStatus(pushView())];')

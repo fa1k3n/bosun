@@ -1355,7 +1355,7 @@ function renderResources() {
 // ---- the settings: shown to all; changed only with the token, asked once and kept in this browser ----
 const TOKEN_KEY = 'bosun-web.token';
 let settingsData = null, settingsNote = '';
-let settingsSection = 'general';   // the section of Settings shown: general, backends (#126) or trackers (#132)
+let settingsSection = 'general';   // the section of Settings shown: general, backends (#126), trackers (#132) or notifications (#158)
 const storedToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } };
 function forgetToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* nothing kept */ } renderSettings(); }
 async function loadSettings() {
@@ -1382,11 +1382,12 @@ function renderSettings() {
   if (view !== 'settings') return;
   // its sections in a list on the left, as the mock-up of the backends (#126); on a phone, a row over the section
   const item = (on) => `block rounded px-3 py-1.5 max-md:py-2 ${on ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'}`;
-  const nav = `<nav aria-label="Sections of the settings" class="w-44 shrink-0 space-y-0.5 max-md:flex max-md:w-auto max-md:gap-1 max-md:space-y-0">
-    <a href="#settings" data-section="general" class="${item(settingsSection === 'general')}">General</a><a href="#settings/backends" data-section="backends" class="${item(settingsSection === 'backends')}">Backends</a><a href="#settings/trackers" data-section="trackers" class="${item(settingsSection === 'trackers')}">Trackers</a></nav>`;
+  const nav = `<nav aria-label="Sections of the settings" class="w-44 shrink-0 flex-wrap space-y-0.5 max-md:flex max-md:w-auto max-md:gap-1 max-md:space-y-0">
+    <a href="#settings" data-section="general" class="${item(settingsSection === 'general')}">General</a><a href="#settings/backends" data-section="backends" class="${item(settingsSection === 'backends')}">Backends</a><a href="#settings/trackers" data-section="trackers" class="${item(settingsSection === 'trackers')}">Trackers</a><a href="#settings/notifications" data-section="notifications" class="${item(settingsSection === 'notifications')}">Notifications</a></nav>`;
   const page = (body) => { $('view-settings').innerHTML = `<div class="flex gap-6 max-md:flex-col max-md:gap-3">${nav}<div class="min-w-0 flex-1">${body}</div></div>`; };
   if (settingsSection === 'backends') { page('<div id="settings-backends"></div>'); renderBackends(); return; }
   if (settingsSection === 'trackers') { page('<div id="settings-trackers"></div>'); renderTrackers(); loadTrackers(); return; }
+  if (settingsSection === 'notifications') { page('<div id="settings-notifications"></div>'); renderPush(); loadPush(); return; }
   const d = settingsData;
   const notices = `<div class="mb-4 max-w-2xl">${noticeSettings(noticeKinds)}</div>` +
     `<div class="mb-4 max-w-2xl rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">Version</div>
@@ -2394,7 +2395,7 @@ function fromHash() {
   const parts = location.hash.replace(/^#/, '').split(';');
   const was = view, wasSection = settingsSection, [v0, sub] = parts[0].split('/');
   view = VIEWS.includes(v0) ? v0 : 'main';
-  settingsSection = view === 'settings' && ['backends', 'trackers'].includes(sub) ? sub : 'general';   // #settings/backends (#126), #settings/trackers (#132)
+  settingsSection = view === 'settings' && ['backends', 'trackers', 'notifications'].includes(sub) ? sub : 'general';   // #settings/backends (#126), #settings/trackers (#132), #settings/notifications (#158)
   const pane = parts.find((p) => /^(job|resource|kpi|long)\//.test(p)) || '';
   const m = pane.match(/^job\/((?:builds|sessions|plans|held)\/\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
   detailKey = m ? m[1] : null;
@@ -2570,7 +2571,8 @@ async function loadRange() {
 
 // ---- notices (#112): a job added, failed or done while the page is open gives a short notice in the page's corner
 // that closes by itself; the bell in the header lists the last 20. Worked out in the page from one state of the stream
-// and the next; nothing is kept on the server, and the browser's own notifications stay ntfy's (#90). A build's exit is
+// and the next; nothing is kept on the server, and the browser's own notifications, which come with the
+// page closed too, are the service worker's (#90, #158). A build's exit is
 // its result: it is in the bell, and a build gives a toast only where a fault of the machine ended it (#155). ----
 const NOTICE_KINDS = ['added', 'failed', 'done'];
 const BELL_MAX = 20;
@@ -2777,6 +2779,149 @@ document.addEventListener('change', (e) => {
 });
 renderBell();
 
+// ---- the notifications of this browser (#158): Settings → Notifications turns them on and off. The page added to a
+// phone's home screen, or a browser on a desk, is subscribed, each by itself, at its own push service, and the server
+// keeps the address; the watcher's push then wakes the service worker (sw.js), with the page closed too. iOS asks for the
+// permission only in the tap itself, so the worker and the key are ready before it, and nothing is awaited before. ----
+let pushState = null;   // what the section knows: {key, writable, error, trouble, reg, sub, saved}; null until it is loaded
+let pushNote = '', pushGen = 0;   // pushGen: a load begun before a tap is dropped when it ends after it
+// What this browser has of it.
+function pushHere() {
+  const ua = navigator.userAgent || '';
+  return { here: 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window, secure: !!window.isSecureContext,
+    phone: /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1),   // an iPad says it is a Mac
+    standalone: window.matchMedia('(display-mode: standalone)').matches };
+}
+function pushView() {
+  const h = pushHere(), p = pushState;
+  return { ...h, permission: h.here ? Notification.permission : null, loaded: !!p, key: !!(p && p.key), writable: !!(p && p.writable),
+    error: (p && p.error) || null, trouble: (p && p.trouble) || null, subscribed: !!(p && p.sub), saved: p && p.sub ? !!p.saved : null };
+}
+// What the section says, and which of its buttons it has.
+function pushStatus(p) {
+  const no = (text) => ({ text, on: false, off: false });
+  if (!p.secure) return no('Not here: this page is open over plain HTTP, and a browser gives notifications only to a page over HTTPS. Open it at its https address and turn them on there.');
+  if (!p.here && p.phone && !p.standalone) return no('On an iPhone or iPad, the notifications are those of the app on the home screen: with this page open at its HTTPS address, choose Share, then Add to Home Screen, open it from there, and turn them on in it (iOS 16.4 or later).');
+  if (!p.here) return no('This browser, or its private window, gives a page no push notifications. Open this page in a window that is not private, or in another browser.');
+  if (p.permission === 'denied') return no('Notifications are refused for this page. Allow them in this browser\'s settings for the site, or in the phone\'s settings (on an iPhone: Settings, Notifications, Bosun), then open this section again.');
+  if (!p.loaded) return no('Loading…');
+  if (p.trouble) return { ...no(p.trouble), off: p.subscribed };
+  if (p.error) return { ...no('The server cannot send notifications: ' + p.error + '.'), off: p.subscribed };
+  if (p.subscribed && p.saved) return { text: 'On in this browser. Each row that comes into Waits for you gives one notification, with the page closed too.', on: false, off: true };
+  if (!p.writable) return { ...no('Read-only: there is no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env on the server. Set one there to turn notifications on from this page.'), off: p.subscribed };
+  if (p.subscribed) return { text: 'This browser is subscribed, but the server has not said that it keeps the subscription: turn them on again.', on: true, off: true };
+  return { text: 'Off in this browser.', on: true, off: false };
+}
+function keyBytes(key) {
+  return Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+}
+// Whether a subscription was made with this key of the server's: with another, no push of ours would be taken.
+function sameKey(sub, key) {
+  const a = sub.options && sub.options.applicationServerKey;
+  if (!a) return false;
+  const x = new Uint8Array(a), y = keyBytes(key);
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+}
+// Give the server a subscription's address: null where it keeps it, else why not.
+async function savePush(sub, token) {
+  try {
+    const r = await fetch('/api/push/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify({ endpoint: sub.endpoint }) });
+    if (r.ok) return null;
+    if (r.status === 401) { try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* nothing kept */ } }   // asked again; what the tap said stays
+    return (await r.json()).error || String(r.status);
+  } catch (e) { return 'the server did not answer'; }
+}
+// All that the tap needs, made ready while the section is shown.
+async function loadPush() {
+  if (!pushHere().here) { renderPush(); return; }
+  const gen = ++pushGen, p = {};
+  try { Object.assign(p, await (await fetch('/api/push')).json()); } catch (e) { p.trouble = 'The server did not answer. Open this section again.'; }
+  if (p.key) {
+    try {
+      await navigator.serviceWorker.register('/sw.js');
+      p.reg = await navigator.serviceWorker.ready;
+      const sub = await p.reg.pushManager.getSubscription();
+      if (sub && sameKey(sub, p.key)) {
+        p.sub = sub;
+        if (p.writable && storedToken()) p.saved = await savePush(sub, storedToken()) === null;
+      }
+    } catch (e) { p.trouble = 'This browser could not start the page\'s service worker, which shows the notifications. Open this section again.'; }
+  }
+  if (gen !== pushGen) return;
+  pushState = p;
+  renderPush();
+}
+// At the page's load: the server is given this browser's subscription again, quietly, so that a lost file heals.
+async function healPush() {
+  try {
+    if (!pushHere().here || Notification.permission !== 'granted' || !storedToken()) return;
+    const reg = await navigator.serviceWorker.getRegistration('/'), sub = reg && await reg.pushManager.getSubscription();
+    if (!sub) return;
+    const d = await (await fetch('/api/push')).json();
+    if (d.key && sameKey(sub, d.key)) await savePush(sub, storedToken());
+  } catch (e) { /* the section says what is wrong, where it is opened */ }
+}
+// The tap on Turn on. It asks for the permission at once: after an await, iOS no longer takes it as the tap's.
+function turnOnPush() {
+  const t = $('token') ? $('token').value.trim() : storedToken(), p = pushState;
+  if (!t) { pushNote = 'The token is needed to turn notifications on.'; renderPush(); return; }
+  if (!p || !p.key || !p.reg) { pushNote = 'This page is not ready yet: try again in a moment.'; renderPush(); loadPush(); return; }
+  finishPush(Notification.requestPermission(), p, t);
+}
+async function finishPush(asked, was, token) {
+  const gen = ++pushGen, p = { ...was };
+  pushNote = 'Turning on…';
+  renderPush();
+  let note = '';
+  try {
+    if (await asked !== 'granted') note = 'Not turned on: the permission was not given.';
+    else {
+      const old = await p.reg.pushManager.getSubscription();
+      if (old && !sameKey(old, p.key)) await old.unsubscribe();
+      p.sub = await p.reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(p.key) });
+      const why = await savePush(p.sub, token);
+      p.saved = why === null;
+      if (p.saved) { try { localStorage.setItem(TOKEN_KEY, token); } catch (e) { /* asked again next time */ } }
+      else note = `Not turned on: ${why}.`;
+    }
+  } catch (e) { note = 'Not turned on: the browser could not subscribe at its push service.'; }
+  if (gen !== pushGen) return;
+  pushState = p; pushNote = note;
+  renderPush();
+}
+// Turn off: in this browser alone. Its push service then says the address is gone, and the watcher removes it.
+async function turnOffPush() {
+  const p = pushState;
+  if (!p || !p.sub) return;
+  pushGen++;
+  try { await p.sub.unsubscribe(); pushState = { ...p, sub: null, saved: null }; pushNote = ''; } catch (e) { pushNote = 'Not turned off: the browser refused. Try again.'; }
+  renderPush();
+}
+function renderPush() {
+  const el = $('settings-notifications');
+  if (!el) return;
+  const v = pushView(), s = pushStatus(v);
+  const field = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none';
+  const token = s.on && !storedToken() ? `<label data-key="token" class="mt-3 flex flex-wrap items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-64 ${field}"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>` : '';
+  morph(el, `<div data-key="push" class="max-w-2xl rounded-lg border border-slate-800 bg-slate-900 p-3">
+    <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Notifications</h2>
+    <p class="mt-1 text-[11px] text-slate-500">A row that comes into Waits for you gives a notification with its label and its one line, and a click on it opens the row. Each browser is turned on by itself, on a desk or a phone, and each gets every notification. The words are fetched from this page: the browser's push service is told only that something happened.</p>
+    <p data-key="status" class="mt-3 text-slate-300">${esc(s.text)}</p>${token}
+    <div data-key="buttons" class="mt-3 flex flex-wrap items-center gap-2">${s.on ? '<button type="button" data-key="on" data-push-on class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600 phone:min-h-11">Turn on notifications</button>' : ''}${s.off ? '<button type="button" data-key="off" data-push-off class="rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800 phone:min-h-11">Turn off</button>' : ''}</div>
+    <p data-key="note" class="mt-3 text-[11px] text-slate-300">${esc(pushNote)}</p></div>`);
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-push-on]')) turnOnPush();
+  else if (e.target.closest('[data-push-off]')) turnOffPush();
+});
+// The pane a word of the service worker names, after a tap on a notification with the page open; null for anything else.
+function paneOfWorker(d) {
+  return d && typeof d.open === 'string' && /^job\/sessions\/\d+$/.test(d.open) ? d.open : null;
+}
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', (e) => { const pane = paneOfWorker(e.data); if (pane) openPane(pane); });
+}
+
 // ---- which Bosun runs, and the wb it watches (#122): at the foot of the left panel and on the Settings page. Bosun's
 // version links to its commit on GitHub where it names one. An install restarts the server, which then reports its new
 // version: a page open from before, whose scripts are the old ones, says once that it should be reloaded. ----
@@ -2938,4 +3083,5 @@ readFilter();
 renderFilter();
 renderCardMenu();
 fromHash();
+healPush();
 connect();

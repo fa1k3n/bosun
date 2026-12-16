@@ -107,8 +107,11 @@ if [ ! -e "$NEW_CONFIG/trackers" ]; then
 fi
 install -D -m 0644 bosun-watch.service "$UNITS/bosun-watch.service"
 install -D -m 0644 bosun-watch.timer "$UNITS/bosun-watch.timer"
-for f in server.py eta.py resources.py kpi.py buildlog.py outside.py notify.py waits.py question.py backends.py runs.py longjobs.py trackers.py github.py index.html app.js app.css icon-180.png icon-512.png manifest.webmanifest; do install -D -m 0644 "web/$f" "$HOME/.local/share/bosun/web/$f"; done
+for f in server.py eta.py resources.py kpi.py buildlog.py outside.py notify.py push.py waits.py question.py backends.py runs.py longjobs.py trackers.py github.py index.html app.js sw.js app.css icon-180.png icon-512.png manifest.webmanifest; do install -D -m 0644 "web/$f" "$HOME/.local/share/bosun/web/$f"; done
 install -D -m 0644 bosun-web.service "$UNITS/bosun-web.service"
+# The page's notifications (#158) are signed with it; all else runs without.
+python3 -c 'import cryptography' 2>/dev/null ||
+  echo "the page's notifications need python3-cryptography: sudo dnf install python3-cryptography"
 systemctl --user daemon-reload
 if systemctl --user -q is-active bosun-web.service; then
   systemctl --user restart bosun-web.service && echo "restarted bosun-web"

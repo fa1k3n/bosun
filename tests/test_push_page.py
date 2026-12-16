@@ -81,7 +81,7 @@ let fetch = async (url, init) => {
 };
 const settle = async () => { for (let i = 0; i < 50; i++) await null; };
 '''
-PARTS = ['pushHere', 'pushStatus', 'pushView', 'keyBytes', 'sameKey', 'savePush', 'loadPush', 'healPush', 'turnOnPush', 'finishPush', 'turnOffPush',
+PARTS = ['pushHere', 'pushStatus', 'pushView', 'keyBytes', 'sameKey', 'savePush', 'loadPush', 'subscribePush', 'healPush', 'turnOnPush', 'finishPush', 'turnOffPush',
          'paneOfWorker']
 
 

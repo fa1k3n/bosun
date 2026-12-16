@@ -3,6 +3,8 @@
 // shown: the row's label and its one line, and a tap opens its pane. Whatever fails, a push shows exactly one
 // notification, the plain one where nothing better is known: iOS takes the permission from a web app whose push shows
 // none. It serves nothing from a cache: the page is always the server's own.
+// It does not listen to pushsubscriptionchange: the server keeps a new subscription only with the token, which the page
+// holds and a worker cannot read. The page makes a lost one again when it is next loaded (healPush in app.js).
 const WAITING = '/api/push/waiting';
 const ASK_MS = 8000;     // the longest the page may take to answer; a browser soon ends a worker that shows nothing
 const CACHE_MS = 2000;   // the longest the memory of what was shown may take
@@ -40,10 +42,13 @@ async function keepShown(ids) {
 }
 // The pane a row or a message names, "job/sessions/<id>"; null for anything else, so that a tap never leaves the page.
 const paneOf = (s) => typeof s === 'string' && /^job\/sessions\/\d+$/.test(s) ? s : null;
-// One push: the newest row not yet shown on this device, else the plain notification.
+// Of the rows not yet shown on this device, the one the push was for: the one the watcher sent last, else the newest.
+const sentAt = (x) => typeof x.sent === 'number' ? x.sent : 0;
+const pick = (rows, before) => rows.filter((x) => !before.includes(x.id)).sort((a, b) => sentAt(b) - sentAt(a))[0];
+// One push: its row, else the plain notification.
 async function show(rows) {
   const before = rows.length ? await shownBefore() : [];
-  const row = rows.find((x) => !before.includes(x.id));
+  const row = pick(rows, before);
   if (row) {
     try {
       await self.registration.showNotification(row.title, { body: String(row.text || 'waits for you'), tag: row.id, renotify: true,

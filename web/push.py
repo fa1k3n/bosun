@@ -9,9 +9,12 @@ and when; the page's service worker (sw.js) then fetches the words from the page
 Kept in ~/.config/bosun (BOSUN_CONFIG for the folder), each for this user alone (0600):
   push-key.pem             the private key (P-256, PEM), made once, where it is first asked for. A new one ends every
                            subscription, so a file that cannot be read is said, and never replaced
-  push-subscriptions.json  the endpoints, each with when it was added; the page's server adds one, the watcher's pass
-                           removes one its push service says is gone (404 or 410). push-subscriptions.lock keeps the two
-                           apart. A file that cannot be read is said, and never replaced
+  push-subscriptions.json  "subscriptions": the endpoints, each with when it was added and the rows of Waits for you it
+                           is still owed ("owes"); "rows": of each row sent, when it first was and whether a browser has
+                           taken it. Nothing is kept of a row that has left. The page's server adds a browser, the
+                           watcher's pass removes one its push service says is gone (404 or 410).
+                           push-subscriptions.lock keeps the two apart, held for a change of the file and never while a
+                           push is sent. A file that cannot be read is said, and never replaced
 An endpoint is a secret of sorts: it is never printed, logged or put in an error's words.
 
 Python's standard library, and python3-cryptography (Fedora's own package) for the key and the signature alone. It is
@@ -23,9 +26,11 @@ import fcntl
 import http.client
 import json
 import os
+import queue
 import re
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -43,8 +48,11 @@ SUBJECT = 'https://github.com/fa1k3n/bosun'   # whom a push service may turn to:
 EXPIRES = 12 * 3600   # seconds a signature holds; a service refuses one of more than 24 hours
 TTL = 86400           # seconds a service keeps a push for a phone that is off
 TIMEOUT = 10          # seconds a send may take
+STEP = 30             # seconds the sends of one pass may take in all; none is begun in the last TIMEOUT of them
 ENDPOINT_MAX = 2048   # characters
 GONE = 'gone'         # what send() says of a subscription that is no more
+UNREACHED = 'it could not be reached'
+LATE = 'the pass had no time left for it'
 
 
 class Trouble(Exception):
@@ -139,26 +147,32 @@ def locked():
 
 
 def read():
-    """The file's rows, [{endpoint, added}]; none where there is no file."""
+    """The file, {'subscriptions': [{endpoint, added, owes}], 'rows': {id: {sent, taken}}}; empty where there is none."""
     try:
         with open(path(SUBSCRIPTIONS), encoding='utf-8') as f:
-            rows = json.load(f)['subscriptions']
-        if not isinstance(rows, list) or not all(isinstance(r['endpoint'], str) for r in rows):
+            d = json.load(f)
+        subs, rows = d['subscriptions'], d.get('rows', {})
+        if not (isinstance(subs, list) and isinstance(rows, dict) and all(isinstance(r, dict) for r in rows.values()) and
+                all(isinstance(x['endpoint'], str) and isinstance(x.get('owes', []), list) and
+                    all(isinstance(i, str) for i in x.get('owes', [])) for x in subs)):
             raise ValueError
     except FileNotFoundError:
-        return []
-    except (OSError, ValueError, KeyError, TypeError):
+        return {'subscriptions': [], 'rows': {}}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise Trouble(f'{SUBSCRIPTIONS} cannot be read') from None
-    return rows
+    return {'subscriptions': subs, 'rows': rows}
 
 
-def write(rows):
-    """The rows into the file, whole: written beside it and moved over it, so a reader never sees half."""
+def write(d):
+    """The file anew, whole: written beside it and moved over it, so a reader never sees half."""
+    out = {'subscriptions': [{k: v for k, v in x.items() if k != 'owes' or v} for x in d['subscriptions']]}
+    if d['rows']:
+        out['rows'] = d['rows']
     tmp = None
     try:
         fd, tmp = tempfile.mkstemp(prefix=SUBSCRIPTIONS + '.', dir=res.config_dir())   # 0600
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump({'subscriptions': rows}, f, indent=1)
+            json.dump(out, f, indent=1)
             f.write('\n')
         os.replace(tmp, path(SUBSCRIPTIONS))
     except OSError:
@@ -168,8 +182,19 @@ def write(rows):
         raise Trouble(f'{SUBSCRIPTIONS} cannot be written') from None
 
 
+@contextlib.contextmanager
+def changed():
+    """The file as it is now, to be changed: written where it was, under the lock, so that no other's change is lost."""
+    with locked():
+        d = read()
+        was = json.dumps(d)
+        yield d
+        if json.dumps(d) != was:
+            write(d)
+
+
 def endpoints():
-    return [r['endpoint'] for r in read()]
+    return [x['endpoint'] for x in read()['subscriptions']]
 
 
 def refusal(endpoint):
@@ -192,18 +217,50 @@ def add(endpoint, now=None):
     why = refusal(endpoint)
     if why:
         raise Trouble(why)
-    with locked():
-        rows = read()
-        if all(r['endpoint'] != endpoint for r in rows):
-            write(rows + [{'endpoint': endpoint, 'added': int(time.time() if now is None else now)}])
+    with changed() as d:
+        if all(x['endpoint'] != endpoint for x in d['subscriptions']):
+            d['subscriptions'].append({'endpoint': endpoint, 'added': int(time.time() if now is None else now)})
 
 
 def remove(endpoint):
-    with locked():
-        rows = read()
-        left = [r for r in rows if r['endpoint'] != endpoint]
-        if len(left) != len(rows):
-            write(left)
+    with changed() as d:
+        d['subscriptions'] = [x for x in d['subscriptions'] if x['endpoint'] != endpoint]
+
+
+# ---- what each browser is owed ----
+
+def owe(ids, told):
+    """At a pass, with the rows that wait now (ids) and those of them the watcher's log says were notified (told):
+    (what each browser is owed, {endpoint: [id]}, and the rows that a browser has taken, by the file's own record).
+    A row neither told nor taken is owed to every browser, one subscribed since too. Any other is owed only where it was
+    before: a new browser is not sent what others have had, and where the record is lost, the log still holds."""
+    with changed() as d:
+        d['rows'] = {i: r for i, r in d['rows'].items() if i in ids}
+        taken = {i for i, r in d['rows'].items() if r.get('taken')}
+        for x in d['subscriptions']:
+            x['owes'] = [i for i in ids if i in x.get('owes', []) or (i not in told and i not in taken)]
+        return {x['endpoint']: list(x['owes']) for x in d['subscriptions'] if x['owes']}, taken
+
+
+def sending(i):
+    """This row is about to be sent: when it first was is kept, before the push, so that the browser the push wakes
+    finds it."""
+    with changed() as d:
+        d['rows'].setdefault(i, {}).setdefault('sent', round(time.time(), 3))
+
+
+def took(endpoint, i):
+    """This browser took the push of this row: it is owed it no more."""
+    with changed() as d:
+        d['rows'].setdefault(i, {})['taken'] = True
+        for x in d['subscriptions']:
+            if x['endpoint'] == endpoint:
+                x['owes'] = [o for o in x.get('owes', []) if o != i]
+
+
+def sent():
+    """When each row that waits was first sent, {id: epoch}."""
+    return {i: r['sent'] for i, r in read()['rows'].items() if isinstance(r.get('sent'), (int, float))}
 
 
 # ---- the send ----
@@ -244,25 +301,54 @@ def send(key, endpoint):
         e.close()
         return GONE if e.code in (404, 410) else f'HTTP {e.code}'
     except (OSError, ValueError, http.client.HTTPException):
-        return 'it could not be reached'
+        return UNREACHED
 
 
-def to_all(to):
-    """One push to each of these endpoints, whatever becomes of another: (how many were taken, how many failed, why the
-    first of those did or None). One that is gone is neither: it is removed from the file, and from this list, so that
-    the pass asks it no more."""
-    key, taken, failed, why = private_key(), 0, 0, None
-    for e in list(to):
-        said = send(key, e)
-        if said is None:
-            taken += 1
-        elif said == GONE:
-            to.remove(e)
+def ask(key, endpoint, ids, end, out):
+    """The pushes of one browser, one after another: each (id, what send() said) is put in out. One that cannot be
+    reached is not asked again in this pass, nor is any once there is no time for it: what is left stays owed."""
+    why = None
+    for i in ids:
+        if not why and time.monotonic() > end - TIMEOUT:
+            why = LATE
+        said = why
+        if not why:
             try:
-                remove(e)
-            except Trouble as t:   # still in the file: asked again, and removed, on a later pass
+                sending(i)
+            except Trouble as t:   # nothing is sent that could not be remembered: it would be sent again on each pass
+                said = why = str(t)
+        if not why:
+            said = send(key, endpoint)
+            try:
+                if said is None:
+                    took(endpoint, i)   # at once: a pass ended midway does not send it again
+                elif said == GONE:
+                    remove(endpoint)
+                    out.put((None, GONE))
+            except Trouble as t:
                 print(f'push.py: {t}', file=sys.stderr)
-        else:
-            failed += 1
-            why = why or said
-    return taken, failed, why
+        if said in (GONE, UNREACHED):
+            why = said
+        out.put((i, said))
+
+
+def deliver(owed):
+    """The pushes owed ({endpoint: [id]}), the browsers side by side, so that one that does not answer keeps no other
+    waiting. It yields (id, what send() said) as each is answered, and (None, GONE) for each browser removed. All of it
+    takes STEP seconds at most (30): what is not answered by then is said LATE, and stays owed."""
+    if not owed:
+        return
+    key, out, end = private_key(), queue.SimpleQueue(), time.monotonic() + STEP
+    for e, ids in owed.items():
+        threading.Thread(target=ask, args=(key, e, ids, end, out), daemon=True).start()
+    left = [i for ids in owed.values() for i in ids]
+    while left:
+        try:
+            i, said = out.get(timeout=max(0, end - time.monotonic()))
+        except queue.Empty:
+            break
+        if i is not None:
+            left.remove(i)
+        yield i, said
+    for i in left:
+        yield i, LATE

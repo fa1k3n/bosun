@@ -2287,14 +2287,23 @@ def push_page():
     return out
 
 
+def stop_id(w):
+    """What names a row of Waits for you among the pushes: its session and when it stopped, as one stop is told once."""
+    return f"{w['queue']}/{w['id']}/{w['stopped']}"
+
+
 def push_waiting():
-    """GET /api/push/waiting: what the service worker shows on a push, the rows of Waits for you, the newest first. They
-    are worked out at the request: the page's own state may be from before the row came. An id is of one stop alone, so
-    that a browser shows each once."""
+    """GET /api/push/waiting: what the service worker shows on a push, the rows of Waits for you, the newest first, each
+    with when the watcher first sent it, or null: the push a browser has just had is of the row sent last. They are
+    worked out at the request: the page's own state may be from before the row came. An id is of one stop alone, so that
+    a browser shows each once."""
+    try:
+        sent = push.sent()
+    except push.Trouble:   # the watcher's log says it; the rows are still to be shown
+        sent = {}
     rows = []
     for w in for_you_now():
-        key = f"{w['queue']}/{w['id']}"
-        rows.append({'key': key, 'id': f"{key}/{w['stopped']}", 'text': w['text'],
+        rows.append({'key': f"{w['queue']}/{w['id']}", 'id': stop_id(w), 'text': w['text'], 'sent': sent.get(stop_id(w)),
                      'title': f"Question: {w['label']}" if w['why'] == 'question' else w['label']})
     return {'rows': rows}
 

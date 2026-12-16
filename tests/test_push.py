@@ -335,6 +335,13 @@ class Owed(Folder):
         self.assertEqual(sum(1 for g in s.got if g['path'].endswith('/hung')), 1)
         self.assertEqual(push.owe(rows, set())[0], {s.endpoint('hung'): rows})
 
+    def test_a_push_that_could_not_be_remembered_is_not_sent(self):
+        s = self.service()
+        subscribe(self.dir, s.endpoint())
+        with mock.patch.object(push, 'sending', side_effect=push.Trouble('no room')):
+            self.assertEqual(self.deliver({s.endpoint(): ['r1', 'r2']}), [('r1', 'no room'), ('r2', 'no room')])
+        self.assertEqual(s.got, [])
+
     def test_the_whole_step_has_a_bound(self):
         s = self.service(delay=0.2)
         subscribe(self.dir, s.endpoint())

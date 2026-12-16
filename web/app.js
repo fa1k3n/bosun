@@ -2784,7 +2784,10 @@ renderBell();
 // keeps the address; the watcher's push then wakes the service worker (sw.js), with the page closed too. iOS asks for the
 // permission only in the tap itself, so the worker and the key are ready before it, and nothing is awaited before. ----
 let pushState = null;   // what the section knows: {key, writable, error, trouble, reg, sub, saved}; null until it is loaded
-let pushNote = '', pushGen = 0;   // pushGen: a load begun before a tap is dropped when it ends after it
+let pushNote = '', pushTap = 0;   // pushTap: the last tap on a button, whose result is the one that counts
+let pushGen = 0;   // the last load or end of a tap: what a load found before it is dropped. A load never drops a tap's
+const PUSH_KEY = 'bosun-web.push';   // kept while notifications are turned on here: one lost is then made again
+let healed = Promise.resolve();   // the page's own mending at its load, which the section waits for
 // What this browser has of it.
 function pushHere() {
   const ua = navigator.userAgent || '';
@@ -2835,6 +2838,7 @@ async function savePush(sub, token) {
 async function loadPush() {
   if (!pushHere().here) { renderPush(); return; }
   const gen = ++pushGen, p = {};
+  await healed;
   try { Object.assign(p, await (await fetch('/api/push')).json()); } catch (e) { p.trouble = 'The server did not answer. Open this section again.'; }
   if (p.key) {
     try {
@@ -2851,14 +2855,26 @@ async function loadPush() {
   pushState = p;
   renderPush();
 }
-// At the page's load: the server is given this browser's subscription again, quietly, so that a lost file heals.
+async function subscribePush(reg, key) {
+  return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
+}
+// At the page's load, quietly: the server is given this browser's subscription again, so that a lost file heals; and
+// where they were turned on here and the subscription is gone, or is of another key, a new one is made. Turn off ends that.
 async function healPush() {
   try {
     if (!pushHere().here || Notification.permission !== 'granted' || !storedToken()) return;
-    const reg = await navigator.serviceWorker.getRegistration('/'), sub = reg && await reg.pushManager.getSubscription();
-    if (!sub) return;
+    const on = localStorage.getItem(PUSH_KEY) !== null;
+    let reg = await navigator.serviceWorker.getRegistration('/');
+    let sub = reg ? await reg.pushManager.getSubscription() : null;
+    if (!sub && !on) return;
     const d = await (await fetch('/api/push')).json();
-    if (d.key && sameKey(sub, d.key)) await savePush(sub, storedToken());
+    if (!d.key) return;
+    if (sub && !sameKey(sub, d.key)) { if (!on) return; await sub.unsubscribe(); sub = null; }
+    if (!sub) {
+      if (!reg) { await navigator.serviceWorker.register('/sw.js'); reg = await navigator.serviceWorker.ready; }
+      sub = await subscribePush(reg, d.key);
+    }
+    if (await savePush(sub, storedToken()) === null) localStorage.setItem(PUSH_KEY, '1');
   } catch (e) { /* the section says what is wrong, where it is opened */ }
 }
 // The tap on Turn on. It asks for the permission at once: after an await, iOS no longer takes it as the tap's.
@@ -2869,7 +2885,8 @@ function turnOnPush() {
   finishPush(Notification.requestPermission(), p, t);
 }
 async function finishPush(asked, was, token) {
-  const gen = ++pushGen, p = { ...was };
+  const tap = ++pushTap, p = { ...was };
+  pushGen++;
   pushNote = 'Turning on…';
   renderPush();
   let note = '';
@@ -2878,14 +2895,15 @@ async function finishPush(asked, was, token) {
     else {
       const old = await p.reg.pushManager.getSubscription();
       if (old && !sameKey(old, p.key)) await old.unsubscribe();
-      p.sub = await p.reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(p.key) });
+      p.sub = await subscribePush(p.reg, p.key);
       const why = await savePush(p.sub, token);
       p.saved = why === null;
-      if (p.saved) { try { localStorage.setItem(TOKEN_KEY, token); } catch (e) { /* asked again next time */ } }
+      if (p.saved) { try { localStorage.setItem(TOKEN_KEY, token); localStorage.setItem(PUSH_KEY, '1'); } catch (e) { /* asked again next time */ } }
       else note = `Not turned on: ${why}.`;
     }
   } catch (e) { note = 'Not turned on: the browser could not subscribe at its push service.'; }
-  if (gen !== pushGen) return;
+  if (tap !== pushTap) return;   // tapped again meanwhile
+  pushGen++;
   pushState = p; pushNote = note;
   renderPush();
 }
@@ -2893,8 +2911,13 @@ async function finishPush(asked, was, token) {
 async function turnOffPush() {
   const p = pushState;
   if (!p || !p.sub) return;
+  pushTap++;
+  try {
+    await p.sub.unsubscribe();
+    pushState = { ...p, sub: null, saved: null }; pushNote = '';
+    try { localStorage.removeItem(PUSH_KEY); } catch (e) { /* nothing kept */ }
+  } catch (e) { pushNote = 'Not turned off: the browser refused. Try again.'; }
   pushGen++;
-  try { await p.sub.unsubscribe(); pushState = { ...p, sub: null, saved: null }; pushNote = ''; } catch (e) { pushNote = 'Not turned off: the browser refused. Try again.'; }
   renderPush();
 }
 function renderPush() {
@@ -3082,6 +3105,6 @@ function connect() {
 readFilter();
 renderFilter();
 renderCardMenu();
+healed = healPush();   // before fromHash, which may open the section
 fromHash();
-healPush();
 connect();

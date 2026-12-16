@@ -207,8 +207,8 @@ on_host() { rh_=$1; shift; if [ -z "$rh_" ]; then "$@"; else bssh "$rh_" "$(shq 
 scope_of() { # $1 the host ("" here), $2 a pid
   on_host "$1" sed -n 's|.*/\(tmux-spawn-[^/]*\.scope\)$|\1|p' "${BOSUN_PROC:-/proc}/$2/cgroup" 2>/dev/null
 }
-# Reads what new-window printed, "<window> <pane's pid> <server's pid>": the window in $w, its pane's scope in $scope,
-# empty where it has none of its own.
+# Reads what new-window printed, "<window> <pane's pid> <server's pid>": the window in $w, the server's pid in
+# $server_, the pane's scope in $scope, empty where it has none of its own.
 opened() { # $1 the host ("" here), $2 the line
   w=${2%% *}; scope=""; pids_=${2#"$w"}; pids_=${pids_# }; pane_=${pids_%% *}; server_=${pids_#* }
   case $pane_$server_ in ''|*[!0-9]*) return 0 ;; esac
@@ -219,7 +219,7 @@ opened() { # $1 the host ("" here), $2 the line
   done
 }
 # Opens a job's window (#152), the same here and on a backend over ssh: a window of the tmux session watchbill, made where it
-# is not, with its window home in the checkout; as opened leaves it, in $w and $scope. Where it cannot be opened, the job's
+# is not, with its window home in the checkout; as opened leaves it, in $w, $server_ and $scope. Where it cannot be opened, the job's
 # output says why, in the line no_window reads. -t =watchbill is that session alone, not one of a longer name; of two jobs
 # that make it at once, one is told it is a duplicate, and takes it. A tmux server started here gives its environment to
 # every window opened later, the person's own too, so it gets none of what bosun sets for task-spooler and for a job.
@@ -233,6 +233,14 @@ open_window() { # $1 the host ("" here), $2 the window's name, $3 its folder
   if [ -n "$1" ] && [ $rc_ = 255 ]; then w="$pl_name ($1) does not answer"; fi   # ssh's own, whose message is above it
   echo "bosun: no window: $(printf '%s' "${w:-tmux said nothing, exit $rc_}" | tr -s '[:cntrl:]' ' ')" >&2
   return 1
+}
+# Whether the window open_window opened is still there: 0 there, 1 gone, 255 where ssh did not reach the host. It is the
+# window $w of the server $server_, by its pid: a new server numbers its windows from @0 again, so the number alone may be
+# another job's by now (#152).
+window_there() { # $1 the host ("" here)
+  l=$(on_host "$1" tmux list-windows -a -F '#{pid} #{window_id}' 2>/dev/null); rc_=$?
+  if [ -n "$1" ] && [ $rc_ = 255 ]; then return 255; fi
+  printf '%s\n' "$l" | grep -qxF "$server_ $w"
 }
 # Why a finished job has no window, "failed: no window: <why>", from its output file ($1, as tsp -l names it); nothing
 # where it had one. The file is the job's alone, so the reason is never another's that has its id after a queue started anew.
@@ -1199,7 +1207,7 @@ case "${1:-show}" in
     h=$(holder "$n") || { echo "bosun session: the sessions queue did not answer; nothing was queued" >&2; exit 1; }
     [ -z "$h" ] || { echo "bosun session: $n is already $h" >&2; exit 1; }
     q "$S" -L "$n" "$0" run-session ${o_on:+--on "$o_on"} ${o_needs:+--needs "$o_needs"} "$n" -- "$@" ;;
-  run-session) # the job of a session, run by tsp: its window is held by id, never by name
+  run-session) # the job of a session, run by tsp: its window is held by its server and id, never by name
     shift; on=-; needs=-
     while :; do case ${1:-} in --on) on=$2; shift 2 ;; --needs) needs=$2; shift 2 ;; *) break ;; esac; done
     n=$1; shift; [ "${1:-}" = -- ] && shift
@@ -1229,11 +1237,11 @@ case "${1:-show}" in
       rsh "$pl_host" "tmux send-keys -t $w -l $(shq "$line") && tmux send-keys -t $w Enter"
       lost=""
       while :; do
-        l=$(rsh "$pl_host" "tmux list-windows -a -F '#{window_id}'" 2>/dev/null); rc=$?
+        window_there "$pl_host"; rc=$?
         if [ $rc = 255 ]; then   # ssh did not reach it
           [ -n "$lost" ] || { log "$n: $pl_name ($pl_host) does not answer; the session is held as running there"; lost=1; }
         else   # an answer without the window (or without a tmux server there): the window is gone
-          lost=""; printf '%s\n' "$l" | grep -qx "$w" || break
+          lost=""; [ $rc = 0 ] || break
         fi
         sleep "${BOSUN_POLL:-30}"
       done
@@ -1242,13 +1250,13 @@ case "${1:-show}" in
     fi
     open_window "" "$n" "$CHECKOUT" || exit 1
     tmux send-keys -t "$w" -l "$line"; tmux send-keys -t "$w" Enter
-    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep "${BOSUN_POLL:-30}"; done
+    while window_there ""; do sleep "${BOSUN_POLL:-30}"; done
     if oom_ended "" "$scope" "$n"; then exit 137; fi ;;
-  run-plan) # the job of a planner round, run by tsp: its window is held by id, never by name
+  run-plan) # the job of a planner round, run by tsp: its window is held by its server and id, never by name
     n=$2; p=$3; dry=0
     open_window "" "$n" "$CHECKOUT" || exit 1
     tmux send-keys -t "$w" -l "wb start planner $p"; tmux send-keys -t "$w" Enter
-    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep "${BOSUN_POLL:-30}"; done
+    while window_there ""; do sleep "${BOSUN_POLL:-30}"; done
     if oom_ended "" "$scope" "$n"; then exit 137; fi ;;
   plan) shift; plan "$@" ;;
   enqueue) shift; dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }

@@ -685,7 +685,8 @@ since then:
   else the exit of a session or planner round. It is empty for a job that did not fail: a build whose command exited by
   itself did not, and its exit is under Outcome.
 - **Load** of a running job: its CPU (blue) and memory (green) over its whole run (#162) as two thin lines across the cell,
-  live, with the values now, the length of time shown and the highest in it on hover. Where a time is not known the line
+  live, with the values now, the length of time shown and the highest in it (of the CPU, a mean over some
+  seconds or minutes, which it names) on hover. Where a time is not known the line
   breaks; a job that began before Bosun did is shown from when Bosun started, which the hover says. CPU is in cores, its
   line against the highest, one core at least; the memory's is against somewhat over its own highest. A job with fewer
   than two samples, or whose processes are not found, has an empty cell.
@@ -705,12 +706,14 @@ backend that does not answer is said once in the server's output and asked again
 stop where it last answered. A tmux that hangs is ended after 5 seconds, and costs the sessions' lines alone. Memory
 is resident memory, summed, so what processes share counts more than once. The samples are in the server's memory alone,
 at most 100 points of each job however long it runs, and go when the job ends or the server restarts: they are no record.
-The last 5 minutes keep every sample; older ones are joined two by two into buckets as the room is needed, the older the
-wider, with the CPU as the mean over the bucket's time, from the CPU time used, and the memory as its highest. Where a
-machine did not answer or started again, a job's processes were not found, or more than 45 seconds went between two
-samples, there is a gap. No bucket is joined across one but on a backend that comes and goes for hours, where those too
-short to see in the line go. The page gets them
-as an event of their own on `/events` (`load`), and the state (`/api/state`) does not hold them.
+The last 5 minutes keep every sample; older ones are joined two by two into buckets as the room is needed, each a small
+share of the run and the oldest the widest, with the CPU as the mean over the bucket's time, from the CPU time used, and
+the memory as its highest. Where a machine did not answer or started again, a job's processes were not found, or more
+than 45 seconds went between two samples, there is a gap. On a backend that comes and goes for hours, the gaps too short
+to see in the line are joined across as the room is needed; one that shows goes, the shortest first, only where such gaps
+and the last 5 minutes take more than the 100 points. The page gets the points as an event of their own on `/events`
+(`load`), where a gap and the start of the line after it are entries too, at most 300 for a job; the state
+(`/api/state`) does not hold them.
 
 **A build's exit status is shown plainly** (#78). A build's tests that fail are its session's: it runs them, reads them
 and acts on them, and a session built tests first fails its builds on purpose. So a finished build shows its exit
@@ -861,7 +864,7 @@ the issue and pull request, the window, its builds, the watcher's lines on it, i
 head of its report; for a planner round, the rounds on the plan's ref. A running job's load (#162) is there too, from the
 samples of its row's line and live as that is: CPU (its scale, in cores, at the left) and memory (at the right) from the
 job's start to now, and under it, in words, the values now and the highest. A job that ended keeps the last it had while
-the page is open; after a restart of Bosun, or on a page opened later, the pane says that its load is not kept. The page updates in place as the server pushes a
+the page is open, with the time of its last sample where that is from before the end; after a restart of Bosun, or on a page opened later, the pane says that its load is not kept. The page updates in place as the server pushes a
 new state (Server-Sent Events), within a few seconds of a change.
 
 **A build's log, as a CI job's** (#59). A build's detail has its command, exit, times and the session it is of, then

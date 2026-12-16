@@ -24,8 +24,7 @@ ended is counted by what its parent was given of it, less what was counted befor
 began before the last sample counts from now on.
 
 A job's points are buckets of time, at most MOST however long it runs. The last SPAN seconds keep every sample; older
-ones are joined two by two, and those two by two again, as room is needed: the older a bucket the wider, each width twice
-the next. A bucket has the CPU time used in it and the time it is of, and the highest memory. Where the time between two
+ones are joined two by two, and those two by two again, as room is needed, each a small share of the run and the oldest the widest. A bucket has the CPU time used in it and the time it is of, and the highest memory. Where the time between two
 samples is not known (the machine did not answer, the processes were not found, Bosun or the machine slept or started
 again) the line has a gap, which no bucket is joined across but where that is too short to show and the room is needed.
 """
@@ -41,6 +40,7 @@ import backends  # noqa: E402  how a backend is reached
 
 SPAN = 300          # seconds in which every sample of a job is kept; older ones are joined
 MOST = 100          # points kept of a job, however long it runs
+WIDE = 288          # pixels of a run's line in the widest place it is drawn, a job's pane: how long a gap shows
 LAPSE = 45          # seconds between two samples, over which the time between them is not known
 EVERY = 5           # seconds between two samples of this machine
 EVERY_REMOTE = 10   # and of a backend: each is an ssh
@@ -186,31 +186,31 @@ def read(host, text, proc=None):
 
 class Bucket:
     """The load of a job over a stretch of its run: one sample, from the one before it, or several joined."""
-    __slots__ = ('start', 'end', 'used', 'secs', 'mem', 'level', 'gap')
+    __slots__ = ('start', 'end', 'used', 'secs', 'mem', 'gap')
 
-    def __init__(self, start, end, used, secs, mem, level=0, gap=False):
+    def __init__(self, start, end, used, secs, mem, gap=False):
         self.start, self.end = start, end
         self.used, self.secs = used, secs   # seconds of CPU, and the seconds they were used in, by the machine's own clock
         self.mem = mem        # bytes, the highest
-        self.level = level    # how many times it was joined: each is twice as wide
         self.gap = gap        # whether the time before it is not known
 
     def joined(self, b):
         """This one and the next, b, as one."""
-        return Bucket(self.start, b.end, self.used + b.used, self.secs + b.secs, max(self.mem, b.mem),
-                      self.level + 1 if self.level == b.level else max(self.level, b.level), self.gap)
+        return Bucket(self.start, b.end, self.used + b.used, self.secs + b.secs, max(self.mem, b.mem), self.gap)
 
 
 def compact(points, now):
     """Join the samples older than SPAN, in place, while there are more than MOST points: each time the two beside each
-    other that are the least wide for their age, so what is joined shows least. Two of unlike width, or with a gap
-    between them, which is then lost, only before others much wider: a gap too short to see in the line goes before a
-    build that shows."""
-    old = sum(b.end <= now - SPAN for b in points)
+    other whose joining shows least in the line, which has the whole run across it. That is by how wide the two are, in
+    the older half of the run for their age, so that the oldest grow to about twice the others; and, where a gap is
+    between them, which is then lost, by how long it is on the line: one under a pixel costs next to nothing, one of two
+    pixels more than any detail, so it goes only where such gaps and the last SPAN seconds take more than MOST points."""
+    old, run = sum(b.end <= now - SPAN for b in points), max(1, now - points[0].start)
 
     def cost(i):
         a, b = points[i], points[i + 1]
-        return (b.end - a.start) * (4 if b.gap else 1 if a.level == b.level else 16) / max(1, now - a.start)
+        gap = (b.start - a.end) / run * WIDE if b.gap else 0
+        return (b.end - a.start) / max(now - a.start, run / 2) + 0.02 * gap ** 4
 
     while len(points) > MOST and old > 1:
         i = min(range(old - 1), key=cost)
@@ -304,7 +304,7 @@ class Loads:
         """{job: the points of its run, [when, cores, bytes] each}, of each job that has one. A point's figures are those
         of the time from the point before to its own. The first after a gap has no cores: it is where the line begins
         again. A gap is [when, None, None], from that time to the next point; a job that began before Bosun opens with
-        one, from when Bosun started."""
+        one, from when Bosun started. So a bucket after a gap takes three entries, and a job at most three times MOST."""
         out = {}
         with self.lock:
             for job, k in self.jobs.items():

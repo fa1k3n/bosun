@@ -921,16 +921,18 @@ function spanText(s) {
   return m < 120 ? n(m, 'minute') : n(Math.floor(m / 60), 'hour') + (m % 60 ? ' ' + n(m % 60, 'minute') : '');
 }
 // What the row and the pane say of a job's samples: the time they are of, the scales' tops and the values in words, now
-// and the highest. Of a job that ended, its last. null where there are fewer than two.
-function loadOf(points, ended) {
+// and the highest: of the memory the highest sample, of the CPU the highest point, which is a mean over its time, and is
+// said as one. Of a job that ended (d, in its pane) its last, "at its end" only where it is from there. null where there
+// are fewer than two.
+function loadOf(points, d) {
   const real = (points || []).filter((p) => p[2] != null);
   if (real.length < 2) return null;
-  const from = points[0][0], last = real[real.length - 1], cpu = real.filter((p) => p[1] != null).map((p) => p[1]);
-  const old = !ended && now() - last[0] > 45;   // its machine has not answered for a while
-  const high = Math.max(...real.map((p) => p[2]));
-  return { points, from, to: old ? now() : last[0], old, cores: Math.max(1, ...cpu), bytes: high * 1.25 || 1, words: [
-    `${ended ? 'At its end' : old ? 'At ' + at(last[0]) : 'Now'}: CPU ${last[1] == null ? 'not known' : coresText(last[1])} (blue), memory ${memText(last[2])} (green)`,
-    `At most in these ${spanText(last[0] - from)}${points[0][2] == null ? `, from ${at(from)}, when Bosun started` : ''}: ${cpu.length ? coresText(Math.max(...cpu)) + ', ' : ''}${memText(high)}`] };
+  const from = points[0][0], last = real[real.length - 1], high = Math.max(...real.map((p) => p[2]));
+  const top = points.reduce((a, p, i) => p[1] != null && (!a || p[1] > a.cores) ? { cores: p[1], secs: p[0] - (points[i - 1] || p)[0] } : a, null);
+  const end = d ? d.end : now(), late = end != null && end - last[0] > 45;   // its machine did not answer, or the page was away
+  return { points, from, to: late ? end : last[0], old: late && !d, cores: Math.max(1, top ? top.cores : 0), bytes: high * 1.25 || 1, words: [
+    `${late || end == null ? 'At ' + at(last[0]) : d ? 'At its end' : 'Now'}: CPU ${last[1] == null ? 'not known' : coresText(last[1])} (blue), memory ${memText(last[2])} (green)`,
+    `At most in these ${spanText(last[0] - from)}${points[0][2] == null ? `, from ${at(from)}, when Bosun started` : ''}: memory ${memText(high)}${top ? `, CPU ${coresText(top.cores)} as a mean over ${spanText(top.secs)}` : ''}`] };
 }
 // The two lines of what loadOf gives, W by H, from a time to its end: in steps, broken at each gap; a sample alone
 // between two gaps is a dot.
@@ -956,7 +958,7 @@ function sparkline(points) {
 function loadPane(d) {
   const ended = !['running', 'stalled'].includes(d.state);
   if (ended && d.state !== 'finished') return '';
-  const l = loadOf(loadsFor(d), ended), note = (t) => h3('Load') + `<p class="text-slate-500">${t}</p>`;
+  const l = loadOf(loadsFor(d), ended ? d : null), note = (t) => h3('Load') + `<p class="text-slate-500">${t}</p>`;
   if (!l) return note(ended ? 'Its load is not kept: it is in memory only, while the job runs and this page is open.' : 'No load yet: it takes two samples of its processes.');
   const from = Math.min(d.start || l.from, l.from), H = 96;
   const scale = (top, text, name, side) => `<div class="flex flex-col justify-between whitespace-nowrap text-[11px] leading-none ${side}" style="color:${resColour(name)}"><span>${text(top)}</span><span>${text(top / 2)}</span><span>0</span></div>`;

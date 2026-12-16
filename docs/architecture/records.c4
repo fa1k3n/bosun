@@ -203,8 +203,8 @@ model {
   }
 
   wbRefs = record "wb's records in the checkout" {
-    technology 'refs/watchbill/jobs/*, refs/watchbill/plans/* in BOSUN_CHECKOUT'
-    description 'The jobs and plans wb records in git; the plans refs are fetched from origin into the checkout by the watcher'
+    technology 'refs/watchbill/plans/* in BOSUN_CHECKOUT'
+    description 'The plans wb records in git, with their jobs; the plans refs are fetched from origin into the checkout by the watcher'
   }
 
   ghStore = secret "gh's store" {
@@ -284,7 +284,6 @@ model {
   bosun.server.tokens -> transcripts 'reads the usage fields'
   bosun.server.wbFiles -> orgFile 'reads with a reader of its own'
   bosun.server.wbFiles -> wbRefs 'reads the subjects of the plans refs'
-  bosun.command -> wbRefs 'reads job.yml and plan.yml (bosun plan)'
   bosun.watcher -> wbRefs "reads [end] and [stamp]; fetches the plans' refs"
   gh -> ghStore 'keeps the tokens'
 

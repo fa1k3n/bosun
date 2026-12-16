@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The load of each running job (#159): the CPU and memory of its own processes over the last minutes, for the thin line
-in its row. Python's standard library only. Nothing of it is written: the samples are in memory, at most SPAN seconds of
-each job, and go when the job ends. It is not a record.
+"""The load of each running job (#159): the CPU and memory of its own processes over its whole run (#162), for the thin
+line in its row. Python's standard library only. Nothing of it is written: the samples are in memory, at most MOST points
+of each job, and go when the job ends. It is not a record.
 
 One script of sh reads a machine's process table, here as it is and on a backend over ssh (one call per backend and
 sample, whatever runs there), and one parser reads what it prints: of each process its parent, start, CPU time and memory
@@ -22,6 +22,13 @@ CPU is in cores, from the CPU time used between two samples over the time betwee
 process is its pid and its start, so a pid used again is another process. One that came in between counts whole; one that
 ended is counted by what its parent was given of it, less what was counted before. One seen for the first time that
 began before the last sample counts from now on.
+
+A job's points are buckets of time, at most MOST however long it runs. The last SPAN seconds keep every sample; older
+ones are joined two by two, and those two by two again, as room is needed, each a small share of the run and the oldest
+the widest. A bucket has the CPU time used in it and the time it is of, and the highest memory. Where the time between
+two samples is not known (the machine did not answer, the processes were not found, Bosun or the machine slept or
+started again) the line has a gap, which no bucket is joined across but where that is too short to show and the room is
+needed.
 """
 import os
 import re
@@ -29,12 +36,14 @@ import subprocess
 import sys
 import threading
 import time
-from collections import deque
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import backends  # noqa: E402  how a backend is reached
 
-SPAN = 300          # seconds of samples kept of a job
+SPAN = 300          # seconds in which every sample of a job is kept; older ones are joined
+MOST = 100          # points kept of a job, however long it runs
+WIDE = 288          # the units a job's pane draws its line in (app.js, CW), whatever its size on the screen: how long a gap shows
+LAPSE = 45          # seconds between two samples, over which the time between them is not known
 EVERY = 5           # seconds between two samples of this machine
 EVERY_REMOTE = 10   # and of a backend: each is an ssh
 RETRY = 60          # seconds before a backend that did not answer is asked again
@@ -177,13 +186,49 @@ def read(host, text, proc=None):
     return r.stdout if r.returncode == 0 else None
 
 
+class Bucket:
+    """The load of a job over a stretch of its run: one sample, from the one before it, or several joined."""
+    __slots__ = ('start', 'end', 'used', 'secs', 'mem', 'gap')
+
+    def __init__(self, start, end, used, secs, mem, gap=False):
+        self.start, self.end = start, end
+        self.used, self.secs = used, secs   # seconds of CPU, and the seconds they were used in, by the machine's own clock
+        self.mem = mem        # bytes, the highest
+        self.gap = gap        # whether the time before it is not known
+
+    def joined(self, b):
+        """This one and the next, b, as one."""
+        return Bucket(self.start, b.end, self.used + b.used, self.secs + b.secs, max(self.mem, b.mem), self.gap)
+
+
+def compact(points, now):
+    """Join the samples older than SPAN, in place, while there are more than MOST points: each time the two beside each
+    other whose joining shows least in the line, which has the whole run across it. That is by how wide the two are, in
+    the older half of the run for their age, so that the oldest grow to about twice the others; and, where a gap is
+    between them, which is then lost, by how long it is on the line: one under a pixel costs next to nothing, one of two
+    pixels more than any detail, so it goes only where such gaps and the last SPAN seconds take more than MOST points."""
+    old, run = sum(b.end <= now - SPAN for b in points), max(1, now - points[0].start)
+
+    def cost(i):
+        a, b = points[i], points[i + 1]
+        gap = (b.start - a.end) / run * WIDE if b.gap else 0
+        return (b.end - a.start) / max(now - a.start, run / 2) + 0.02 * gap ** 4
+
+    while len(points) > MOST and old > 1:
+        i = min(range(old - 1), key=cost)
+        points[i:i + 2] = [points[i].joined(points[i + 1])]
+        old -= 1
+
+
 class Loads:
     """The samples of every running job. wants, of each call: {job: {'host': None for this machine or user@host, 'run':
-    what tells this run of the id from another, and where it starts: 'pid', 'window', 'unit', 'env'}}."""
+    what tells this run of the id from another, 'start': when it began, if that is known, and where its processes start: 'pid',
+    'window', 'unit', 'env'}}."""
     def __init__(self, read=read, changed=lambda: None, say=lambda s: print(s, file=sys.stderr)):
         self.read, self.changed, self.say = read, changed, say
         self.lock = threading.Lock()
-        self.jobs = {}     # job -> {'run', 'points': deque of (t, cores or None, bytes), 'last': the sample before}
+        self.began = time.time()   # when Bosun started: nothing is known of a job before it
+        self.jobs = {}     # job -> {'run', 'late': began before Bosun, 'points': its Buckets, 'last': the sample before}
         self.hosts = {}    # host -> {'next': when it may be asked, 'busy', 'lost'}
 
     def keep(self, wants):
@@ -217,6 +262,10 @@ class Loads:
                 self.add(t, mine, time.time())
         finally:
             with self.lock:
+                if not ok:   # what its jobs do until it answers is not known
+                    for j in mine:
+                        if j in self.jobs:
+                            self.jobs[j]['last'] = None
                 h = self.hosts[host]
                 lost, h['lost'] = h['lost'], not ok
                 h['next'] = began + (RETRY if not ok else EVERY if host is None else EVERY_REMOTE)
@@ -231,16 +280,20 @@ class Loads:
             with self.lock:
                 k = self.jobs.get(job)
                 if k is None or k['run'] != wants[job]['run']:
-                    k = self.jobs[job] = {'run': wants[job]['run'], 'points': deque(maxlen=SPAN // EVERY + 1), 'last': None}
+                    k = self.jobs[job] = {'run': wants[job]['run'], 'late': (wants[job].get('start') or self.began) < self.began,
+                                          'points': [], 'last': None}
                 if not procs:   # not found: no figure, and the next one found begins anew
                     k['last'] = None
                     continue
-                last, cores = k['last'], None
-                if last and t['up'] > last['up']:
+                last, points, at = k['last'], k['points'], round(now, 1)
+                mem = int(sum(p['pages'] for p in procs.values()) * t['page'])
+                if last and 0 < t['up'] - last['up'] <= LAPSE:
                     n = used(last['procs'], procs, t['procs'], last['up'] * t['hz'])
-                    cores = round(n / t['hz'] / (t['up'] - last['up']), 2)
+                    points.append(Bucket(points[-1].end, at, n / t['hz'], t['up'] - last['up'], mem))
+                else:
+                    points.append(Bucket(at, at, 0, 0, mem, gap=bool(points)))
                 k['last'] = {'up': t['up'], 'procs': procs}
-                k['points'].append((round(now, 1), cores, int(sum(p['pages'] for p in procs.values()) * t['page'])))
+                compact(points, now)
 
     def step(self, wants, now):
         """One pass: what ended is dropped, and each machine whose time it is is asked, in a thread of its own, so one
@@ -249,8 +302,23 @@ class Loads:
         for host in self.due(wants, now):
             threading.Thread(target=self.ask, args=(host, wants), daemon=True).start()
 
-    def series(self, now):
-        """{job: its samples of the last SPAN seconds, [when, cores, bytes] each}, of each job that has one."""
+    def series(self):
+        """{job: the points of its run, [when, cores, bytes] each}, of each job that has one. A point's figures are those
+        of the time from the point before to its own. The first after a gap has no cores: it is where the line begins
+        again. A gap is [when, None, None], from that time to the next point; a job that began before Bosun opens with
+        one, from when Bosun started. So a bucket after a gap takes three entries, and a job at most three times MOST."""
+        out = {}
         with self.lock:
-            out = {j: [list(p) for p in k['points'] if p[0] > now - SPAN] for j, k in self.jobs.items()}
-        return {j: v for j, v in out.items() if v}
+            for job, k in self.jobs.items():
+                ps = []
+                for i, b in enumerate(k['points']):
+                    if b.gap:
+                        ps.append([k['points'][i - 1].end, None, None])
+                    elif i == 0 and k['late']:
+                        ps.append([round(self.began, 1), None, None])
+                    if (b.gap or i == 0) and b.end > b.start:
+                        ps.append([b.start, None, b.mem])
+                    ps.append([b.end, round(b.used / b.secs, 2) if b.secs else None, b.mem])
+                if ps:
+                    out[job] = ps
+        return out

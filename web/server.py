@@ -19,7 +19,8 @@ lines, states, start times, memory, CPU time and terminals, and tmux list-panes 
 same table it reads what a running session or planner round waits on (#89): the command of its claude's newest tool
 call, and since when, where that is longer than a few minutes. It does nothing to the session.
 Every few seconds it reads the CPU time and memory of each running job's processes (#159, load.py), here and, for the jobs
-on a backend, over one ssh to it; the last minutes are kept in memory, until the job ends, and never written.
+on a backend, over one ssh to it; a job's whole run is kept in memory, in at most 100 points (#162), until it ends, and
+never written.
 It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py and load.py) and -S, and a
 queue whose socket is not there is not asked at all (tsp would start a server for it). It shows its own version, which
 `bosun --version` gives, read once at its start (an install restarts it), and the watchbill package installed, which
@@ -61,7 +62,7 @@ import backends  # noqa: E402  the backends sessions and builds are sent to, the
 import runs  # noqa: E402  the jobs of bosun run, which run in their caller's terminal (#128)
 import trackers  # noqa: E402  the trackers, where work is queued from (#132)
 import longjobs  # noqa: E402  a person's long-running jobs, outside the slots, their records and their pins (#143)
-import load  # noqa: E402  the CPU and memory of each running job over the last minutes (#159)
+import load  # noqa: E402  the CPU and memory of each running job over its run (#159)
 import push  # noqa: E402  Web Push: its key and the browsers subscribed (#158)
 import github  # noqa: E402  Connect with GitHub: gh's device flow, its accounts, the repositories one sees (#132)
 
@@ -2399,7 +2400,8 @@ def load_wants():
             ident = f"{ID_OF[q]}{j['id']}"
             b = raw.get(where.get(ident)) if q != 'plans' else None
             host = None if b is None or backends.is_local(b) else b['host']
-            w, name = {'host': host, 'run': (tsp_info(j)['start'], j['label'])}, f'BOSUN_JOB={ident}'
+            start = tsp_info(j)['start']
+            w, name = {'host': host, 'run': (start, j['label']), 'start': start}, f'BOSUN_JOB={ident}'
             if q == 'builds':
                 w.update({'pid': job_pid(j), 'env': name} if host is None else {'unit': f'bosun-{ident}.scope'})
             elif runs.of_label(j['label']):   # a job of bosun run: in its caller's terminal, or over ssh from there
@@ -2629,13 +2631,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
         try:
-            self.wfile.write(b'retry: 3000\n\n')
+            # the stream's id says which Bosun this is: after a restart the page drops the load it kept of finished jobs (#162)
+            self.wfile.write(f'retry: 3000\nid: {LOADS.began}\n\n'.encode())
             seen, loads, last = -1, -1, time.time()
             while True:
                 s, v = HUB.get()
                 n = HUB.loads
                 if n != loads and s is not None:   # the jobs' load (#159), an event of its own, before a state that shows it
-                    self.wfile.write(b'event: load\ndata: ' + json.dumps(LOADS.series(time.time()), separators=(',', ':')).encode() + b'\n\n')
+                    self.wfile.write(b'event: load\ndata: ' + json.dumps(LOADS.series(), separators=(',', ':')).encode() + b'\n\n')
                     self.wfile.flush()
                     loads, last = n, time.time()
                 if s is not None and v != seen:

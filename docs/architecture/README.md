@@ -100,8 +100,9 @@ Waits for you.
 
 **The load of the running jobs** (#159). Every 5 seconds here, and every 10 on a backend with a running job, one script of
 sh reads the process table, over one ssh there, and `load.py` works out each job's CPU and memory from its own processes.
-The last 5 minutes of each running job are in the server's memory alone: no record. They go to the page as an event of
-their own, apart from the state.
+The whole run of each running job (#162), in at most 100 points, older ones joined, is in the server's memory alone: no
+record. The points go to the page as an event of their own, apart from the state, and the page draws both the line in the
+job's row and the larger one in its pane from them. Of a job that ended the page alone keeps the last, until Bosun restarts.
 
 **A person's long-running jobs** (#143). `bosun run --detach --label <label> [--pin] -- <command…>` starts one with
 `systemd-run --user --collect --unit=bosun-long-<user>:<label>`, `MemoryMax` the pool's cap and no swap, its output
@@ -170,7 +171,7 @@ the page shows no button for it. No route checks a login, a session, an origin o
 | Element | Role | What it does | Guard today | Role by #137 |
 |---|---|---|---|---|
 | `GET the page files` | read | `/`, `/index.html`, `/app.css`, `/app.js`, `/sw.js`, the two icons, the manifest | none | team |
-| `GET /events` | read | The whole state as Server-Sent Events, pushed on each change; and the event `load`, the running jobs' CPU and memory of the last 5 minutes | none | team |
+| `GET /events` | read | The whole state as Server-Sent Events, pushed on each change; and the event `load`, the running jobs' CPU and memory over their whole run (#162). The stream's `id` is when this Bosun started, so that a page knows a restart | none | team |
 | `GET /api/state` | read | The same state once; the page does not call it | none | team |
 | `GET /api/samples` | read | The host's samples, `?hours=` up to 7 days | none | team |
 | `GET /api/job/<queue>/<id>` | read | A job's detail: issue, pull request, builds, the watcher's lines, tokens, outcome, report head | none | team |

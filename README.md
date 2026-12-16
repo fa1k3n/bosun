@@ -624,7 +624,7 @@ so it asks no network.
 
 In the middle, three groups by when, each holding every kind of activity (session, planner round, build), each row
 tagged with its kind: **Running** (time against the median of its label, orange past it, the ETA, and the job's model,
-tokens and load), **Queued** (queued and held, each waiting job with its place in its queue), and **History** (finished,
+tokens and load), **Queued** (queued and held, in the order they start), and **History** (finished,
 with why a failed job failed; a session ended on a report that waits for the owner is marked
 **waits for you**, with the report's first lines on hover). The history holds the newest `BOSUN_KEEP` (50) finished jobs of each queue,
 as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
@@ -675,21 +675,21 @@ or not. Two or more earlier builds fold; while the filter picks rows, nothing fo
 **Columns by priority** (#159). Each group shows the columns its table has room for: the table's own width decides (a
 container query), not the window's nor what is open beside it, so a wide screen with the left panel and a pane open and
 a narrow window with neither both get what fits. As a table narrows its columns drop in one order, the same for every
-table: Load, Model, Needs, Pull request, Terminal, Memory, Tokens, Length, ETA, Place, Why. The last step, under 640 px,
+table: Load, Model, Needs, Pull request, Terminal, Memory, Tokens, Length, ETA, Why. The last step, under 640 px,
 is the phone's layout (#92, below): the bar in place of the time and the ETA, and a long label cut. What the rows hold
 since then:
 
 - **Model** and **Tokens** of a running job: its models by their family's name (opus, sonnet), the one that took the
   most tokens first, and the session's tokens so far, counted as in History, with the cache reads on hover.
-- **Place** of a waiting job: 1 for the one that starts next in its own queue, in the queue's order, which a move changes.
-  The filter does not change it, and a held piece, which is in no queue yet, has none.
 - **Why** a finished job failed, short, the whole on hover: the fault of the machine that ended a build (#78, below),
   else the exit of a session or planner round. It is empty for a job that did not fail: a build whose command exited by
   itself did not, and its exit is under Outcome.
-- **Load** of a running job: its CPU (blue) and memory (green) over the last 5 minutes as two thin lines, live, with the
-  values now and the highest on hover. CPU is in cores, its line against the highest, one core at least; the memory's is
-  against somewhat over its own highest. A job with fewer than two samples, or whose processes are not found, has an
-  empty cell.
+- **Load** of a running job: its CPU (blue) and memory (green) over its whole run (#162) as two thin lines across the cell,
+  live, with the values now, the length of time shown and the highest in it (of the CPU, a mean over some
+  seconds or minutes, which it names) on hover. Where a time is not known the line
+  breaks; a job that began before Bosun did is shown from when Bosun started, which the hover says. CPU is in cores, its
+  line against the highest, one core at least; the memory's is against somewhat over its own highest. A job with fewer
+  than two samples, or whose processes are not found, has an empty cell.
 
 **The load of a job** (`web/load.py`, #159) is that of its own processes: what runs under its window's shell, under the
 pid task-spooler gives for a build, or under the caller of a `bosun run`, with every process of a systemd scope it
@@ -703,10 +703,17 @@ systemd) and was queued from a session's window, what it leaves outside its tree
 the session's; so does a container a build left running, once the build has ended. The server reads the process table every 5 seconds here, and every 10 on a backend with a
 running job: one `ssh` (`BatchMode`, given up after 10 seconds) for all its jobs, whether or not a page is open. A
 backend that does not answer is said once in the server's output and asked again each minute; its jobs' lines fade, and
-go when they are 5 minutes old. A tmux that hangs is ended after 5 seconds, and costs the sessions' lines alone. Memory
+stop where it last answered. A tmux that hangs is ended after 5 seconds, and costs the sessions' lines alone. Memory
 is resident memory, summed, so what processes share counts more than once. The samples are in the server's memory alone,
-at most 5 minutes of each job, and go when the job ends or the server restarts: they are no record. The page gets them
-as an event of their own on `/events` (`load`), and the state (`/api/state`) does not hold them.
+at most 100 points of each job however long it runs, and go when the job ends or the server restarts: they are no record.
+The last 5 minutes keep every sample; older ones are joined two by two into buckets as the room is needed, each a small
+share of the run and the oldest the widest, with the CPU as the mean over the bucket's time, from the CPU time used, and
+the memory as its highest. Where a machine did not answer or started again, a job's processes were not found, or more
+than 45 seconds went between two samples, there is a gap. On a backend that comes and goes for hours, the gaps too short
+to see in the line are joined across as the room is needed; one that shows goes, the shortest first, only where such gaps
+and the last 5 minutes take more than the 100 points. The page gets the points as an event of their own on `/events`
+(`load`), where a gap and the start of the line after it are entries too, at most 300 for a job; the state
+(`/api/state`) does not hold them.
 
 **A build's exit status is shown plainly** (#78). A build's tests that fail are its session's: it runs them, reads them
 and acts on them, and a session built tests first fails its builds on purpose. So a finished build shows its exit
@@ -854,7 +861,10 @@ a session Claude, a build a container, a planner round its runner's model (Claud
 tooltip names the model (from the job's tokens, else the plan's stamp, else the runner's planner).
 A click on a row opens its detail on the right:
 the issue and pull request, the window, its builds, the watcher's lines on it, its tokens by model, its outcome and the
-head of its report; for a planner round, the rounds on the plan's ref. The page updates in place as the server pushes a
+head of its report; for a planner round, the rounds on the plan's ref. A running job's load (#162) is there too, from the
+samples of its row's line and live as that is: CPU (its scale, in cores, at the left) and memory (at the right) from the
+job's start to now, and under it, in words, the values now and the highest. A job that ended keeps the last it had while
+the page is open, with the time of its last sample where that is from before the end; after a restart of Bosun, or on a page opened later, the pane says that its load is not kept. The page updates in place as the server pushes a
 new state (Server-Sent Events), within a few seconds of a change.
 
 **A build's log, as a CI job's** (#59). A build's detail has its command, exit, times and the session it is of, then
@@ -964,7 +974,7 @@ charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start 
 the lead time, per milestone, the 15-minute cache of the project), the notifications (sent to a
 stand-in push service on `127.0.0.1`, never the network; the signature checked against its public key, which needs
 `python3-cryptography`), the sessions outside the queues (on a process table
-of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the samples kept, a backend over a stand-in `ssh`), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
+of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list, what Settings → Notifications says and does) and its
 service worker, with stand-ins of a browser, run in node where it is installed; `bosun` itself

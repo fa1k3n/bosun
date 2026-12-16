@@ -792,7 +792,7 @@ function table(head, rows, empty, n) {
 // the bar in place of the time, with its ETA under it (barCell): no column of its own, for want of room.
 // They are in the order they drop as a table narrows (#159), the first first, and a phone is the last step of it: see
 // stepsOf.
-const WIDE_ONLY = new Set(['Load', 'Model', 'Needs', 'Pull request', 'Terminal', 'Memory', 'Tokens', 'Length', 'ETA', 'Place', 'Why', 'Of its median']);
+const WIDE_ONLY = new Set(['Load', 'Model', 'Needs', 'Pull request', 'Terminal', 'Memory', 'Tokens', 'Length', 'ETA', 'Why', 'Of its median']);
 function narrowOf(head) {
   const bar = head.includes('Of its median');
   return { hide: head.flatMap((h, i) => (WIDE_ONLY.has(h) && !(bar && h === 'Of its median')) || (bar && h === 'Time') ? [i] : []),
@@ -809,7 +809,7 @@ function narrowCell(n, i) {
 // (REM, in rem, about what each holds), so the table's own width decides, whatever is open beside it: a container query
 // of the table's frame. The least of the steps is tight (input.css, 40rem), the phone's layout on a wide page: the bar
 // in place of the time and the ETA, and the activity cut. Gives each column that drops its width: { column: rem }.
-const REM = { Activity: 14, Command: 14, 'Long-running': 12, 'Of its median': 9, Outcome: 10, Load: 8, ETA: 8, Why: 7, Terminal: 7, Model: 6, Waits: 6, Place: 4, Needs: 4, Time: 4, CPU: 4 };
+const REM = { Activity: 14, Command: 14, 'Long-running': 12, 'Of its median': 9, Outcome: 10, Load: 8, ETA: 8, Why: 7, Terminal: 7, Model: 6, Waits: 6, Needs: 4, Time: 4, CPU: 4 };
 const TIGHT = 40;
 function stepsOf(head) {
   const bar = head.includes('Of its median'), goes = [...WIDE_ONLY].filter((h) => head.includes(h) && !(bar && h === 'Of its median'));
@@ -889,28 +889,90 @@ function modelCell(j) {
   return ms.length ? `<span title="${esc(ms.join(', '))}" class="block max-w-32 truncate text-xs">${esc([...new Set(ms.map(modelName))].join(', '))}</span>` : '';
 }
 const tokensCell = (j) => j.tokens != null ? `<span class="tabular-nums">${est(j.tokens, `Cache reads ≈${tok(j.cache_read)}.`)}</span>` : '';
-// ---- the load of a running job (#159): its CPU and memory over the last minutes, live, as two thin lines ----
-// The server samples it every few seconds (load.py) and sends it as an event of its own, { job: [[when, cores, bytes]] }.
+// ---- the load of a running job (#159): its CPU and memory over its whole run (#162), live, as two thin lines ----
+// The server samples it every few seconds (load.py) and sends it as an event of its own, { job: [[when, cores, bytes]] }: a
+// point's figures are those of the time since the point before, so a line goes in steps; [when, null, null] is a gap, the
+// time from then to the next point not known, where the line breaks; and one that comes first is when Bosun started, after
+// the job did. The run is drawn across the whole cell, to now where the last sample is old.
 // The lines are in the colours the page gives cores and memory, from 0, each to its own scale: CPU to its highest, one
 // core at least, so that a quiet job reads as quiet; memory to somewhat over its highest. The cell is patched as the
 // samples come, apart from the rows.
-const LOAD_SPAN = 300;   // seconds, as load.py's SPAN
-let loads = {};
+// A job's pane draws the same samples larger, with scales. A job that ended has no samples at the server: the page keeps
+// the last it had of it, of LOADS_GONE jobs at most, until Bosun restarts, which the id of the stream tells.
+let loads = {}, loadsOf = null;   // the samples, and the Bosun they are of
+const goneLoads = new Map();
+const LOADS_GONE = 50;
+function newLoads(next, bosun) {
+  if (bosun !== loadsOf) goneLoads.clear();
+  else for (const k of Object.keys(loads)) if (!next[k]) { goneLoads.delete(k); goneLoads.set(k, loads[k]); }
+  for (const k of [...goneLoads.keys()].slice(0, Math.max(0, goneLoads.size - LOADS_GONE))) goneLoads.delete(k);
+  loads = next; loadsOf = bosun;
+}
+// The samples of the job in the pane: those of its own run, not of another that had its id before.
+function loadsFor(d) {
+  const k = `${d.queue}/${d.id}`;
+  return [loads[k], goneLoads.get(k)].find((ps) => ps && ps.length && ps[ps.length - 1][0] >= (d.start || 0));
+}
 const coresText = (v) => `${v < 10 ? v.toFixed(1) : Math.round(v)} core${v.toFixed(1) === '1.0' ? '' : 's'}`;
+// A length of time in words: "40 seconds", "52 minutes", "3 hours 5 minutes".
+function spanText(s) {
+  const n = (v, unit) => `${v} ${unit}${v === 1 ? '' : 's'}`, m = Math.floor(Math.round(s) / 60);
+  if (m < 2) return n(Math.round(s), 'second');
+  return m < 120 ? n(m, 'minute') : n(Math.floor(m / 60), 'hour') + (m % 60 ? ' ' + n(m % 60, 'minute') : '');
+}
+// What the row and the pane say of a job's samples: the time they are of, the scales' tops and the values in words, now
+// and the highest: of the memory the highest sample, of the CPU the highest point, which is a mean over its time, and is
+// said as one. Of a job that ended (d, in its pane) its last, "at its end" only where it is from there. null where there
+// are fewer than two.
+function loadOf(points, d) {
+  const real = (points || []).filter((p) => p[2] != null);
+  if (real.length < 2) return null;
+  const from = points[0][0], last = real[real.length - 1], high = Math.max(...real.map((p) => p[2]));
+  const top = points.reduce((a, p, i) => p[1] != null && (!a || p[1] > a.cores) ? { cores: p[1], secs: p[0] - (points[i - 1] || p)[0] } : a, null);
+  const end = d ? d.end : now(), late = end != null && end - last[0] > 45;   // its machine did not answer, or the page was away
+  return { points, from, to: late ? end : last[0], old: late && !d, cores: Math.max(1, top ? top.cores : 0), bytes: high * 1.25 || 1, words: [
+    `${late || end == null ? 'At ' + at(last[0]) : d ? 'At its end' : 'Now'}: CPU ${last[1] == null ? 'not known' : coresText(last[1])} (blue), memory ${memText(last[2])} (green)`,
+    `At most in these ${spanText(last[0] - from)}${points[0][2] == null ? `, from ${at(from)}, when Bosun started` : ''}: memory ${memText(high)}${top ? `, CPU ${coresText(top.cores)} as a mean over ${spanText(top.secs)}` : ''}`] };
+}
+// The two lines of what loadOf gives, W by H, from a time to its end: in steps, broken at each gap; a sample alone
+// between two gaps is a dot.
+function loadLines(l, W, H, from) {
+  const x = (t) => (W * (t - from) / (l.to - from || 1)).toFixed(1), runs = [[]];
+  for (const p of l.points) if (p[2] == null) runs.push([]); else runs[runs.length - 1].push(p);
+  const line = (i, top, c) => runs.map((ps) => {
+    const y = (p) => (H - 1 - (H - 2) * p[i] / top).toFixed(1);
+    const xy = ps.flatMap((p, n) => p[i] == null ? [] : [`${x((ps[n - 1] || p)[0])},${y(p)}`, `${x(p[0])},${y(p)}`]).filter((v, n, all) => v !== all[n - 1]);
+    const pen = `fill="none" stroke="${c}" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"`;
+    return !xy.length ? '' : xy.length === 1 ? `<path d="M${xy[0]}h0" ${pen}/>` : `<polyline points="${xy.join(' ')}" ${pen}/>`;
+  }).join('');
+  return line(2, l.bytes, resColour('memory')) + line(1, l.cores, resColour('cores'));
+}
 function sparkline(points) {
-  if (!points || points.length < 2) return '';
-  const W = 96, H = 20, last = points[points.length - 1], cpu = points.filter((p) => p[1] != null);
-  const top = Math.max(1, ...cpu.map((p) => p[1])), most = Math.max(...points.map((p) => p[2]));
-  const line = (ps, f, c) => ps.length < 2 ? '' : `<polyline points="${ps.map((p) => `${(W * (1 - (last[0] - p[0]) / LOAD_SPAN)).toFixed(1)},${(H - 1 - (H - 2) * f(p)).toFixed(1)}`).join(' ')}" fill="none" stroke="${c}" stroke-width="1.2" stroke-linejoin="round"/>`;
-  const old = now() - last[0] > 45;   // its machine has not answered for a while
-  const tip = `${old ? 'At ' + at(last[0]) : 'Now'}: CPU ${last[1] == null ? 'not known' : coresText(last[1])} (blue), memory ${memText(last[2])} (green)\n` +
-    `At most in these ${dur(last[0] - points[0][0])}: ${cpu.length ? coresText(Math.max(...cpu.map((p) => p[1]))) + ', ' : ''}${memText(most)}`;
-  return `<span title="${esc(tip)}" class="block${old ? ' opacity-40' : ''}"><svg viewBox="0 0 ${W} ${H}" class="block h-5 w-24" role="img" aria-label="${esc(tip)}">` +
-    line(points, (p) => p[2] / (most * 1.25 || 1), resColour('memory')) + line(cpu, (p) => p[1] / top, resColour('cores')) + '</svg></span>';
+  const l = loadOf(points);
+  if (!l) return '';
+  const tip = esc(l.words.join('\n'));
+  return `<span title="${tip}" class="block${l.old ? ' opacity-40' : ''}"><svg viewBox="0 0 96 20" class="block h-5 w-24" role="img" aria-label="${tip}">${loadLines(l, 96, 20, l.from)}</svg></span>`;
+}
+// The load in a job's pane: the row's lines at the pane's width, the cores' scale at the left and the memory's at the
+// right, and under it the time, from the job's start, and the values in words.
+function loadPane(d) {
+  const ended = !['running', 'stalled'].includes(d.state);
+  if (ended && d.state !== 'finished') return '';
+  const l = loadOf(loadsFor(d), ended ? d : null), note = (t) => h3('Load') + `<p class="text-slate-500">${t}</p>`;
+  if (!l) return note(ended ? 'Its load is not kept: it is in memory only, while the job runs and this page is open.' : 'No load yet: it takes two samples of its processes.');
+  const from = Math.min(d.start || l.from, l.from), H = 96;
+  const scale = (top, text, name, side) => `<div class="flex flex-col justify-between whitespace-nowrap text-[11px] leading-none ${side}" style="color:${resColour(name)}"><span>${text(top)}</span><span>${text(top / 2)}</span><span>0</span></div>`;
+  const rules = [1, H / 2, H - 1].map((y) => `<line x1="0" x2="${CW}" y1="${y}" y2="${y}" stroke="#1e293b" vector-effect="non-scaling-stroke"/>`).join('');
+  return h3('Load') + `<div class="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-2 gap-y-1">${scale(l.cores, (v) => v === l.cores ? coresText(v) : v.toFixed(1), 'cores', 'text-right')}
+    <div class="min-w-0${l.old ? ' opacity-40' : ''}">${frame(H, rules + loadLines(l, CW, H, from))}</div>${scale(l.bytes, memText, 'memory', '')}
+    <span></span><div class="flex justify-between text-[11px] text-slate-500"><span>${at(from)}</span><span>${at(l.to)}</span></div></div>
+    ${l.words.map((w) => `<p class="text-xs text-slate-400">${esc(w)}</p>`).join('')}`;
 }
 const loadCell = (key) => `<span data-load="${esc(key)}" class="block w-24">${sparkline(loads[key])}</span>`;
 function drawLoads() {
   document.querySelectorAll('[data-load]').forEach((e) => morph(e, sparkline(loads[e.dataset.load])));
+  const p = document.querySelector('[data-load-pane]');
+  if (p && lastDetail && p.dataset.loadPane === `${lastDetail.queue}/${lastDetail.id}`) morph(p, loadPane(lastDetail));
 }
 const prLink = (pr) => pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${pr.number}</a> <span class="text-[11px] text-slate-500">${esc(pr.state.toLowerCase())}</span>` : '';
 
@@ -1045,20 +1107,8 @@ function waitNote(w, whole) {
 function withWait(cells, w) {
   return w ? cells.slice(0, -1).concat(cells[cells.length - 1] + waitNote(w)) : cells;
 }
-// Each waiting job's place in its own queue (#159), 1 the job that starts next: the server gives the waiting jobs in their
-// queue's order, whatever the filter shows; a queue a drop has just ordered is counted as dropped. { key: place }.
-function placesOf(queued, drop) {
-  const out = {};
-  for (const q of new Set(queued.map((j) => j.queue))) {
-    const keys = queued.filter((j) => j.queue === q).map((j) => `${q}/${j.id}`);
-    (drop && drop.queue === q ? heldOrder(keys, drop.order) : keys).forEach((k, i) => { out[k] = i + 1; });
-  }
-  return out;
-}
-function queuedCells(x, place) {
-  const j = x.j, n = (place || {})[`${j.queue}/${j.id}`];
-  const head = [`<span class="inline-flex items-center whitespace-nowrap">${rowGrip(x)}${kindTag(j.queue)}</span>`, activity(x),
-    n ? `<span title="${n === 1 ? 'The next to start' : `Number ${n} to start`} of the ${esc(j.queue)} queue" class="tabular-nums">${n}</span>` : '', icons(j)];
+function queuedCells(x) {
+  const j = x.j, head = [`<span class="inline-flex items-center whitespace-nowrap">${rowGrip(x)}${kindTag(j.queue)}</span>`, activity(x), icons(j)];
   if (x.where === 'running') return head.concat([`running ${since(j.start)}`, '']);
   if (x.where === 'history') return head.concat([outcomePill(j), '']);
   return head.concat([`waited ${since(j.enqueued)}`, j.eta ? `~${at(j.eta_start)} → ~${at(j.eta)}` : '']);
@@ -1113,13 +1163,12 @@ function drawTables() {
   renderPins();
 
   const que = arrange('queued', byKey), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
-  const qh = ['Kind', 'Activity', 'Place', 'Needs', 'Waits', 'ETA', ''], qn = columnsOf(qh);
+  const qh = ['Kind', 'Activity', 'Needs', 'Waits', 'ETA', ''], qn = columnsOf(qh);
   const h = hel.map((j) => tr(`held/${j.issue}`, [
-    kindTag('held'), `<span class="inline-block w-4"></span><span class="text-slate-100">${esc(j.label)}</span>`, '', icons({ icons: ['claude'] }),
+    kindTag('held'), `<span class="inline-block w-4"></span><span class="text-slate-100">${esc(j.label)}</span>`, icons({ icons: ['claude'] }),
     pill('held', 'bg-slate-800 text-slate-400') + ' after ' + j.blockers.map((b) => '#' + b).join(', '), j.start ? `~${at(j.start)} → ~${at(j.end)}` : ''], null, qn));
   if (!held('rows')) {   // a job is dragged: Queued is patched after the drop
-    const rows = pendingRows(que.rows), place = placesOf(s.queued, pending);   // pendingRows first: it ends a drop the queue shows
-    morph($('queued'), table(qh, rows.map((x) => tr(x.key, queuedCells(x, place).concat(rowStop(stopButton(x.key, x.j.queue, x.where))), x.parent, qn)).concat(h),
+    morph($('queued'), table(qh, pendingRows(que.rows).map((x) => tr(x.key, queuedCells(x).concat(rowStop(stopButton(x.key, x.j.queue, x.where))), x.parent, qn)).concat(h),
       empty('Nothing waits.', que.all + s.held.length), qn));
   }
 
@@ -2094,6 +2143,7 @@ function renderDetail(d) {
     ['Plan', d.plan ? `<code class="text-xs">${esc(d.plan)}</code>` : ''],
     ['Command', d.cmd ? `<code class="break-all text-xs text-slate-400">${esc(d.cmd)}</code>` : ''],
   ]);
+  html += `<div data-key="load-${esc(d.queue)}/${d.id}" data-load-pane="${esc(d.queue)}/${d.id}">${loadPane(d)}</div>`;   // each sample patches it (drawLoads)
   // its log (a build's) or its window's last lines (a session's, a planner round's), drawn by the log's own code
   if (d.queue !== 'held') html += `<div data-key="log-${esc(d.queue)}/${d.id}" data-own="log-${esc(d.queue)}/${d.id}"></div>`;
   if (d.tokens) {
@@ -3170,7 +3220,7 @@ function connect() {
   const es = new EventSource('/events');
   const dot = $('dot');
   es.onopen = () => { dot.style.background = '#34d399'; dot.title = 'live'; };
-  es.addEventListener('load', (ev) => { loads = JSON.parse(ev.data); drawLoads(); });
+  es.addEventListener('load', (ev) => { newLoads(JSON.parse(ev.data), ev.lastEventId); drawLoads(); });
   es.onmessage = (ev) => {
     const next = JSON.parse(ev.data);
     notify(state, next);

@@ -192,7 +192,7 @@ model {
       }
 
       load = component 'Load of the running jobs' {
-        description "The CPU and memory of each running job's own processes (#159), from a machine's process table: every 5 seconds here, every 10 over one ssh on a backend with a running job. The last 5 minutes are kept in memory alone, and go when the job ends"
+        description "The CPU and memory of each running job's own processes (#159), from a machine's process table: every 5 seconds here, every 10 over one ssh on a backend with a running job. Its whole run is kept in memory alone, in at most 100 points (#162), and goes when the job ends"
         metadata {
           paths ['web/load.py']
         }

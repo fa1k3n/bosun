@@ -204,7 +204,7 @@ class Pure(unittest.TestCase):
         self.assertEqual(cpu, [(0, 19), (48, 19), (48, 1), (96, 1)])
         self.assertEqual([x for x, _ in mem], [0, 48, 48, 96])
         self.assertGreater(mem[0][1], mem[-1][1])
-        self.assertEqual(self.tip(s), 'Now: CPU 4.0 cores (blue), memory 2.0 GiB (green)\nAt most in these 5 minutes: 4.0 cores, 2.0 GiB')
+        self.assertEqual(self.tip(s), 'Now: CPU 4.0 cores (blue), memory 2.0 GiB (green)\nAt most in these 5 minutes: memory 2.0 GiB, CPU 4.0 cores as a mean over 2 minutes')
 
     def test_the_line_spans_the_run_however_long_or_short(self):
         t = time.time()
@@ -214,7 +214,7 @@ class Pure(unittest.TestCase):
             for k in ('cpu', 'mem'):
                 xs = [x for x, _ in self.lines(s)[k][0]]
                 self.assertEqual((xs[0], xs[-1]), (0, 96), (span, k))
-            self.assertIn(f'At most in these {said}: 1.0 core, ', self.tip(s))
+            self.assertIn(f'At most in these {said}: memory ', self.tip(s))
 
     def test_an_hour_with_a_build_ten_minutes_in_shows_it_at_the_left(self):
         points = hour()
@@ -226,7 +226,7 @@ class Pure(unittest.TestCase):
         self.assertTrue(high and 11 < min(high) < 17 and 23 < max(high) < 30, cpu)   # 16 to 24 of 96
         self.assertGreater(min(y for x, y in cpu if x > 30), 18)
         self.assertIn('At most in these 60 minutes: ', self.tip(s))
-        self.assertIn(', 2.0 GiB', self.tip(s))
+        self.assertRegex(self.tip(s), r'memory 2\.0 GiB, CPU 4\.0 cores as a mean over \d+ (seconds|minutes)$')   # of its bucket, not of a sample
 
     def test_a_gap_breaks_the_line_and_is_in_no_figure(self):
         t = time.time()
@@ -235,7 +235,7 @@ class Pure(unittest.TestCase):
         for k in ('cpu', 'mem'):
             self.assertEqual([(p[0][0], p[-1][0]) for p in ln[k]], [(0, 24), (72, 96)], k)
         self.assertNotIn('NaN', s)
-        self.assertIn('At most in these 100 seconds: 2.0 cores, 1.0 GiB', self.tip(s))
+        self.assertIn('At most in these 100 seconds: memory 1.0 GiB, CPU 2.0 cores as a mean over 25 seconds', self.tip(s))
 
     def test_one_sample_between_two_gaps_is_a_dot(self):
         t = time.time()
@@ -247,7 +247,7 @@ class Pure(unittest.TestCase):
         t = time.time()
         pts = [[t - 600, None, None], [t - 600, None, 2 ** 30], [t, 1, 2 ** 30]]
         hm = time.strftime('%H:%M', time.gmtime(t - 600))
-        self.assertRegex(self.tip(self.spark(pts)), r'\nAt most in these 10 minutes, from (\w+ )?%s, when Bosun started: 1\.0 core, 1\.0 GiB$' % hm)
+        self.assertRegex(self.tip(self.spark(pts)), r'\nAt most in these 10 minutes, from (\w+ )?%s, when Bosun started: memory 1\.0 GiB, CPU 1\.0 core as a mean over 10 minutes$' % hm)
         self.assertNotIn('Bosun', self.tip(self.spark(pts[1:])))
         self.assertEqual(self.spark(pts[:2]), '')   # one sample still
 

@@ -87,7 +87,7 @@ class Pure(unittest.TestCase):
         row, pane = self.run_js(self.send({'builds/7': self.points}), f'[sparkline(loads["builds/7"]), loadPane({self.job()})]')
         for line in html.unescape(re.search(r'title="([^"]*)"', row).group(1)).split('\n'):
             self.assertIn(line, self.text(pane))
-        self.assertIn('At most in these 10 minutes: 2.0 cores, 2.0 GiB', self.text(pane))
+        self.assertIn('At most in these 10 minutes: memory 2.0 GiB, CPU 2.0 cores as a mean over 5 minutes', self.text(pane))
 
     def test_the_time_before_bosun_started_is_left_blank_and_said(self):
         pts = [[self.t - 600, None, None]] + self.points
@@ -117,6 +117,17 @@ class Pure(unittest.TestCase):
         s = self.run_js(self.send({'builds/7': pts}), self.send({}), f'loadPane({self.job(state="finished", start=9600, end=self.t - 9000)})')
         self.assertNotIn('opacity-40', s)
         self.assertEqual({p[-1][0] for _, p in self.lines(s)}, {288})
+
+    def test_a_last_sample_from_long_before_the_end_is_not_said_to_be_the_end(self):
+        pts = [[p[0] - 10800, *p[1:]] for p in self.points]   # the page was away, or the backend silent, for the last three hours
+        hm = time.strftime('%H:%M', time.gmtime(self.t - 10800))
+        s, unknown = (self.run_js(self.send({'builds/7': pts}), self.send({}), f'loadPane({self.job(state="finished", start=11400, **end)})')
+                      for end in ({'end': self.t}, {}))
+        for x in (s, unknown):
+            self.assertNotIn('At its end', self.text(x))
+            self.assertRegex(self.text(x), r'\|At (\w+ )?%s: CPU 0\.5 cores' % hm)
+        for _, p in self.lines(s):   # and the time after it, to the end, is blank
+            self.assertAlmostEqual(p[-1][0], 288 * 600 / 11400, delta=0.5)
 
     def test_after_a_restart_of_bosun_it_is_not_kept(self):
         done = f'loadPane({self.job(state="finished", end=self.t)})'

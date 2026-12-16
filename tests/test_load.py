@@ -6,6 +6,7 @@ buckets as they age, broken where a time is not known, dropped when it ends), on
 import http.client
 import json
 import os
+import random
 import shutil
 import subprocess
 import tempfile
@@ -297,6 +298,23 @@ class Run:
         self.loads.ask(None, self.wants)
         self.t += after
 
+    def come_and_go(self, hours, up, down, used=lambda t: 0.0, every=10):
+        """A machine that answers for up() minutes and then not for down(), again and again; the times it was away."""
+        away, end = [], self.t + hours * 3600
+        self.sample(after=0)
+        while True:
+            stop = min(end, self.t + up() * 60)
+            while self.t < stop:
+                self.sample(used(self.t - NOW), after=every)
+            if self.t >= end:
+                return away
+            left, gone = round(self.t, 1), down() * 60
+            while gone > 0:
+                self.fail(min(60, gone))
+                gone -= 60
+            self.sample(after=0)
+            away.append((left, round(self.t, 1)))
+
     def series(self):
         return self.loads.series().get(self.JOB)
 
@@ -337,11 +355,11 @@ class Whole(unittest.TestCase):
         widths = [x[1] - x[0] for x in b]
         self.assertEqual(widths[-60:], [5] * 60)
         older = widths[1:-60]   # but the first, which holds the first sample, of no width
-        self.assertEqual(older, sorted(older, reverse=True))
-        self.assertLessEqual(set(older), {5 * 2 ** i for i in range(12)})   # joined two by two: each width is twice another
-        self.assertGreaterEqual(max(older), 640)
-        for start, end, *_ in b[1:-60]:   # none so wide that what was in it cannot be told from what was beside it
-            self.assertLess((end - start) / (r.t - start), 0.2)
+        self.assertGreater(sum(older[:10]), sum(older[-10:]))
+        self.assertGreater(min(older), 20 * 5)
+        self.assertLess(max(older), 0.06 * 6 * 3600)   # a few pixels of the row's 96
+        for a, c in zip(older, older[1:]):   # and none far wider than the one beside it
+            self.assertLess(max(a, c) / min(a, c), 4, older)
 
     def test_at_most_about_100_points_however_long_it_runs(self):
         r, most = Run(), 0
@@ -363,7 +381,7 @@ class Whole(unittest.TestCase):
             r.sample(after=(5, 20, 10, 40)[i % 4], cores=(8, 0, 1, 0.25)[i % 4])   # a mean of means is 2.3, and it used 0.8
             at[r.t] = r.cpu
         b = buckets(r.series())
-        self.assertTrue(any(x[1] - x[0] > 500 for x in b), b)
+        self.assertTrue(any(x[1] - x[0] > 250 for x in b), b)
         for start, end, cores, _ in b:
             self.assertAlmostEqual(cores, (at[end] - at[start]) / (end - start), delta=0.011)
 
@@ -450,8 +468,54 @@ class Whole(unittest.TestCase):
         s = r.series()
         self.assertEqual((s[0][0], s[-1][0]), (NOW + 5, r.t))
         self.assertEqual(sum(t > r.t - 300 for t in gaps(s)), 3)   # the newest are all there
-        used = sum((b - a) * c for a, b, c, _ in buckets(s) if b <= NOW + 4 * 3600)
-        self.assertGreater(used, 0)
+        b = buckets(s)
+        self.assertLess(max(x[1] - x[0] for x in b), 0.03 * (r.t - NOW))
+        high = max(b, key=lambda x: x[2] or 0)   # the build: where it was, and five minutes of 4 cores as that stretch's mean
+        self.assertTrue(high[0] <= NOW + 600 < high[1], high)
+        self.assertAlmostEqual(high[2], 4 * 300 / (high[1] - high[0]), delta=0.1 * high[2])
+
+    def test_gaps_that_show_are_all_kept_where_there_is_room(self):
+        r = Run()
+        away = r.come_and_go(24, lambda: 30, lambda: 30)
+        s = r.series()
+        self.assertEqual(len(away), 24)
+        self.assertEqual(gaps(s), [a for a, _ in away])   # the first ones too
+        for a, c, *_ in buckets(s):
+            self.assertFalse([g for g in away if a < g[1] and c > g[0]], (a, c))
+        self.assertLessEqual(r.kept(), 100)
+
+    def test_gaps_too_short_to_show_cost_no_detail(self):
+        r = Run()
+        r.come_and_go(12, lambda: 10, lambda: 2, lambda t: 4.0 if 7200 <= t < 10800 else 0.0)
+        b = buckets(r.series())
+        self.assertLess(max(x[1] - x[0] for x in b), 0.03 * 12 * 3600)
+        high = [x for x in b if (x[2] or 0) > 3.9]
+        self.assertGreater(sum(x[1] - x[0] for x in high), 2400)   # the hour of four cores, as high as with no gaps
+        self.assertTrue(all(NOW + 7000 < x[0] and x[1] < NOW + 11000 for x in high), high)
+
+    def test_whatever_the_pattern_no_bucket_is_wide_and_no_wide_gap_is_lost(self):
+        rnd = random.Random(162)
+        for name, hours, up, down, every in (
+                ('10 and 10', 24, lambda: 10, lambda: 10, 10), ('6 and 6', 24, lambda: 6, lambda: 6, 10), ('2 and 10', 24, lambda: 2, lambda: 10, 10),
+                ('an hour and 5', 48, lambda: 60, lambda: 5, 10), ('about 15 and 15', 24, lambda: rnd.expovariate(1 / 15), lambda: rnd.expovariate(1 / 15), 10),
+                ('about 20 and 3, every 5 s', 24, lambda: rnd.expovariate(1 / 20), lambda: rnd.expovariate(1 / 3), 5)):
+            with self.subTest(name):
+                r = Run()
+                away = r.come_and_go(hours, up, down, every=every)
+                s, run = r.series(), r.t - NOW
+                self.assertLessEqual(r.kept(), 100)
+                self.assertLessEqual(len(s), 3 * r.kept())
+                self.assertLess(max(x[1] - x[0] for x in buckets(s)), 0.1 * run)
+                wide = {a for a, c in away if (c - a) / run * 288 > 2.5}   # pixels of the pane's 288
+                self.assertEqual(wide - set(gaps(s)), set())
+
+    def test_a_build_shows_in_a_run_of_three_hours_too(self):
+        for at in range(300, 1800, 300):
+            r = Run()
+            r.sample(after=0)
+            while r.t < NOW + 3 * 3600:
+                r.sample(4.0 if at <= r.t - NOW < at + 300 else 0.0)
+            self.assertGreater(max(x[2] for x in buckets(r.series())), 1.4, at)
 
     def test_detail_that_shows_outlasts_gaps_that_do_not(self):
         r = Run()

@@ -1,63 +1,22 @@
 """A notification to the owner's phone (#90): a row coming into Waits for you (#83) sends one, once, from the watcher's
-pass. The rows are the page's own (server.for_you_now, the same as collect()'s). The text is the row's label and "waits
-for you", never words of the decision; a tap opens the page. Off unless the server's address and the topic are set in
-~/.config/bosun/notify.env. The topic is a secret: it is never in the log nor in what the watcher prints.
-Once is remembered in the watcher's log. The sender is a stand-in, an HTTP server on 127.0.0.1; nothing real is asked."""
+pass. The rows are the page's own (server.for_you_now, the same as collect()'s). It is a push with no payload to each
+browser subscribed on the page (#158), which fetches the row's words itself; off where none is subscribed. An endpoint is
+a secret of sorts: it is never in the log nor in what the watcher prints. Once is remembered in the watcher's log. The
+push service is a stand-in, an HTTP server on 127.0.0.1; nothing real is asked."""
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from helpers import NO_PROC, NOW, WEB, eta, on_samples, server
+from pushstub import SECRET, PushService, no_cryptography, subscribe
 from test_watch_report import FAKES, BOSUN
 
 import notify
-
-TOPIC = 'secret-topic-7f3a9c'
-PAGE = 'http://buildhost.lan:8642/'
-
-
-class Sender:
-    """A stand-in for ntfy: it keeps each request, and answers with the status it is given."""
-
-    def __init__(self, status=200):
-        got = self.got = []
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                n = int(self.headers.get('Content-Length') or 0)
-                got.append({'path': self.path, 'body': self.rfile.read(n).decode(), 'click': self.headers.get('Click')})
-                self.send_response(status)
-                self.end_headers()
-
-            def log_message(self, *a):
-                pass
-        self.srv = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        self.url = f'http://127.0.0.1:{self.srv.server_address[1]}'
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
-
-    def close(self):
-        self.srv.shutdown()
-        self.srv.server_close()
-
-
-class Settings(unittest.TestCase):
-    def test_off_unless_the_server_and_the_topic_are_set(self):
-        self.assertIsNone(notify.settings(''))
-        self.assertIsNone(notify.settings('BOSUN_NOTIFY_SERVER=https://ntfy.sh\n'))
-        self.assertIsNone(notify.settings(f'BOSUN_NOTIFY_TOPIC={TOPIC}\n'))
-        self.assertIsNone(notify.settings(f'BOSUN_NOTIFY_SERVER=\nBOSUN_NOTIFY_TOPIC={TOPIC}\n'))
-
-    def test_the_settings(self):
-        self.assertEqual(notify.settings(f'# the phone\nBOSUN_NOTIFY_SERVER=https://ntfy.sh/\nBOSUN_NOTIFY_TOPIC="{TOPIC}"\n'
-                                         f'BOSUN_NOTIFY_PAGE={PAGE}\n'),
-                         {'server': 'https://ntfy.sh', 'topic': TOPIC, 'page': PAGE})
-        self.assertEqual(notify.settings(f'BOSUN_NOTIFY_SERVER=https://ntfy.sh\nBOSUN_NOTIFY_TOPIC={TOPIC}\n')['page'], None)
 
 
 class Once(unittest.TestCase):
@@ -91,8 +50,19 @@ class Rows(unittest.TestCase):
         self.assertEqual(rows, page)
 
 
+class Ntfy(unittest.TestCase):
+    """ntfy left Bosun (#158): its settings do nothing, and none of its code is there."""
+
+    def test_no_setting_of_ntfy_is_read(self):
+        for name in ('settings', 'read', 'KEYS', 'send', 'pane_link'):
+            self.assertFalse(hasattr(notify, name), name)
+        for name in ('notify.py', 'push.py', 'server.py', 'app.js', 'sw.js'):
+            with open(os.path.join(WEB, name), encoding='utf-8') as f:
+                self.assertNotRegex(f.read(), r'(?i)ntfy\.sh|BOSUN_NOTIFY|notify\.env', name)
+
+
 class Watch(unittest.TestCase):
-    """The watcher's pass sends, with task-spooler, tmux and gh as stand-ins and a sender on 127.0.0.1."""
+    """The watcher's pass sends, with task-spooler, tmux and gh as stand-ins and a push service on 127.0.0.1."""
 
     @classmethod
     def setUpClass(cls):
@@ -121,10 +91,12 @@ class Watch(unittest.TestCase):
         self.log('2026-12-09T08:00:00+00:00 issue-651: started as s70; said [started] on #651\n'
                  '2026-12-09T09:00:00+00:00 issue-651: finished (report): waits for the owner; closed its window\n')
         self.report('# 651\n\nWaits for the owner: the first reading or the second?\n')
-        self.sender = Sender()
+        self.sender = self.service()
 
-    def tearDown(self):
-        self.sender.close()
+    def service(self, *a, **kw):
+        s = PushService(*a, **kw)
+        self.addCleanup(s.close)
+        return s
 
     def log(self, text):
         with open(os.path.join(self.root, 'watch', 'watch.log'), 'a') as f:
@@ -134,32 +106,44 @@ class Watch(unittest.TestCase):
         with open(os.path.join(self.root, 'reports', 'wb-651-report.md'), 'w') as f:
             f.write(text)
 
-    def set(self, text):
-        with open(os.path.join(self.root, 'config', 'notify.env'), 'w') as f:
-            f.write(text)
+    def on(self, *endpoints):
+        subscribe(os.path.join(self.root, 'config'), *(endpoints or [self.sender.endpoint()]))
 
-    def on(self, server_url=None):
-        self.set(f'BOSUN_NOTIFY_SERVER={server_url or self.sender.url}\nBOSUN_NOTIFY_TOPIC={TOPIC}\nBOSUN_NOTIFY_PAGE={PAGE}\n')
+    def endpoints(self):
+        with open(os.path.join(self.root, 'config', 'push-subscriptions.json')) as f:
+            return [x['endpoint'] for x in json.load(f)['subscriptions']]
 
-    def watch(self, *args):
+    def watch(self, *args, **env):
         r = subprocess.run([BOSUN, 'watch', *args], env={
             **self.env, 'BOSUN_ROOT': self.root, 'BOSUN_REPORTS': os.path.join(self.root, 'reports'),
-            'BOSUN_CONFIG': os.path.join(self.root, 'config'), 'BOSUN_TEST_TSP': os.path.join(self.root, 'tsp')},
+            'BOSUN_CONFIG': os.path.join(self.root, 'config'), 'BOSUN_TEST_TSP': os.path.join(self.root, 'tsp'), **env},
             capture_output=True, text=True, timeout=60)
-        self.assertNotIn(TOPIC, r.stdout + r.stderr)
+        self.assertNotIn(SECRET, r.stdout + r.stderr)
+        self.assertNotIn('127.0.0.1', r.stdout + r.stderr)
         return r
 
     def logged(self):
         with open(os.path.join(self.root, 'watch', 'watch.log')) as f:
             text = f.read()
-        self.assertNotIn(TOPIC, text)
+        self.assertNotIn(SECRET, text)
+        self.assertNotIn('127.0.0.1', text)
         return [ln.split(' ', 1)[1] for ln in text.splitlines() if re.match(r'^\d{4}-\d\d-\d\dT', ln)]
 
-    def test_a_row_coming_in_sends_one_notification(self):
+    def waits(self):
+        return [x for x in self.logged() if 'waits for you' in x]
+
+    def test_a_row_coming_in_sends_one_push_with_no_word_of_it(self):
         self.on()
         self.watch()
-        self.assertEqual(self.sender.got, [{'path': f'/{TOPIC}', 'body': 'issue-651 waits for you', 'click': PAGE}])
+        self.assertEqual([(g['path'], g['body']) for g in self.sender.got], [(f'/{SECRET}/phone', b'')])
+        self.assertNotIn('651', json.dumps(self.sender.got[0]['headers']))
         self.assertIn("issue-651: s70 waits for you; notified the owner's phone", self.logged())
+
+    def test_each_browser_subscribed_gets_one_and_the_row_is_said_once(self):
+        self.on(self.sender.endpoint('phone'), self.sender.endpoint('desk'))
+        self.watch()
+        self.assertEqual([g['path'] for g in self.sender.got], [f'/{SECRET}/phone', f'/{SECRET}/desk'])
+        self.assertEqual(self.waits(), ["issue-651: s70 waits for you; notified the owner's phone"])
 
     def test_never_again_for_the_same_stop(self):
         self.on()
@@ -174,63 +158,92 @@ class Watch(unittest.TestCase):
         self.log('2026-12-09T10:00:00+00:00 issue-651: started as s71; said [started] on #651\n'
                  '2026-12-09T11:00:00+00:00 issue-651: finished (report): waits for the owner; closed its window\n')
         self.watch()
-        self.assertEqual([g['body'] for g in self.sender.got], ['issue-651 waits for you'] * 2)
+        self.assertEqual(len(self.sender.got), 2)
         self.assertIn("issue-651: s71 waits for you; notified the owner's phone", self.logged())
 
-    def test_off_unless_set(self):
+    def test_off_where_no_browser_is_subscribed(self):
         self.watch()
-        self.set('BOSUN_NOTIFY_SERVER=\n')
+        subscribe(os.path.join(self.root, 'config'))
+        self.watch()
+        with open(os.path.join(self.root, 'config', 'notify.env'), 'w') as f:   # an old install's ntfy: nothing reads it
+            f.write(f'BOSUN_NOTIFY_SERVER={self.sender.url}\nBOSUN_NOTIFY_TOPIC=old\n')
         self.watch()
         self.assertEqual(self.sender.got, [])
-        self.assertFalse([x for x in self.logged() if 'waits for you' in x])
+        self.assertEqual(self.waits(), [])
 
-    def test_without_the_page_no_click(self):
-        self.set(f'BOSUN_NOTIFY_SERVER={self.sender.url}\nBOSUN_NOTIFY_TOPIC={TOPIC}\n')
-        self.watch()
-        self.assertEqual(self.sender.got, [{'path': f'/{TOPIC}', 'body': 'issue-651 waits for you', 'click': None}])
-
-    def test_a_dry_pass_sends_nothing(self):
+    def test_a_dry_pass_sends_and_writes_nothing(self):
         self.on()
         r = self.watch('-n')
         self.assertEqual(self.sender.got, [])
         self.assertIn("would: issue-651: s70 waits for you; notified the owner's phone", r.stdout)
-        self.assertFalse([x for x in self.logged() if 'waits for you' in x])
+        self.assertEqual(self.waits(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.root, 'config', 'push-key.pem')))
 
     def test_a_send_that_fails_is_logged_once_and_tried_again(self):
-        self.sender.close()
-        self.sender = Sender(status=500)
+        self.sender.status = 500
         self.on()
         r1 = self.watch()
         r2 = self.watch()
         self.assertEqual(len(self.sender.got), 2)   # tried again on the next pass
-        self.assertEqual([x for x in self.logged() if 'waits for you' in x],
-                         ['issue-651: s70 waits for you; the notification failed (HTTP 500)'])
-        ok = Sender()
-        try:
-            self.on(ok.url)
-            self.watch()
-            self.assertEqual(len(ok.got), 1)
-        finally:
-            ok.close()
+        self.assertEqual(self.waits(), ['issue-651: s70 waits for you; the notification failed (HTTP 500)'])
+        self.sender.status = 201
+        self.watch()
+        self.assertEqual(len(self.sender.got), 3)
         self.assertIn("issue-651: s70 waits for you; notified the owner's phone", self.logged())
         self.assertEqual(r1.returncode, r2.returncode)
 
-    def test_a_sender_that_is_not_there_does_not_break_the_pass(self):
-        s = socket_free()
-        self.on(f'http://127.0.0.1:{s}')
+    def test_one_that_takes_it_is_enough(self):
+        self.sender.paths[f'/{SECRET}/ill'] = 500
+        self.on(self.sender.endpoint('ill'), self.sender.endpoint('phone'))
+        self.watch()
+        self.assertEqual(self.waits(), ["issue-651: s70 waits for you; notified the owner's phone"])
+        self.assertEqual(len(self.endpoints()), 2)
+
+    def test_one_that_is_gone_is_removed_and_nothing_is_said_sent(self):
+        for status in (404, 410):
+            with self.subTest(status=status):
+                self.sender.status = status
+                self.on()
+                self.watch()
+                self.assertEqual(self.endpoints(), [])
+                self.assertEqual(self.waits(), [])
+        self.assertEqual(len(self.sender.got), 2)
+        self.sender.status = 201   # subscribed again: the row still waits, and is sent
+        self.on()
+        self.watch()
+        self.assertEqual(self.waits(), ["issue-651: s70 waits for you; notified the owner's phone"])
+
+    def test_a_push_service_that_is_not_there_does_not_break_the_pass(self):
+        gone = PushService()
+        self.on(gone.endpoint())
+        gone.close()
         base = self.watch()
-        self.assertEqual([x for x in self.logged() if 'waits for you' in x],
-                         ['issue-651: s70 waits for you; the notification failed (it could not be reached)'])
+        self.assertEqual(self.waits(), ['issue-651: s70 waits for you; the notification failed (it could not be reached)'])
         # the pass went on to its end: the leftovers' step, after it, ran (it reads since; nothing to list)
-        os.remove(os.path.join(self.root, 'config', 'notify.env'))
+        os.remove(os.path.join(self.root, 'config', 'push-subscriptions.json'))
         self.assertEqual(self.watch().returncode, base.returncode)
 
+    def test_without_python3_cryptography_it_is_said_once(self):
+        self.on()
+        env = {'PYTHONPATH': no_cryptography(os.path.join(self.root, 'none'))}
+        base = self.watch(**env)
+        self.watch(**env)
+        self.assertEqual(self.sender.got, [])
+        self.assertEqual(self.waits(), ['issue-651: s70 waits for you; the notification failed '
+                                        '(python3-cryptography is not installed)'])
+        self.assertEqual(self.watch().returncode, base.returncode)   # installed: sent on the next pass
+        self.assertEqual(len(self.sender.got), 1)
 
-def socket_free():
-    import socket
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+    def test_a_broken_file_of_subscriptions_is_said_once_and_left(self):
+        p = os.path.join(self.root, 'config', 'push-subscriptions.json')
+        with open(p, 'w') as f:
+            f.write('{broken')
+        self.watch()
+        self.watch()
+        self.assertEqual(self.waits(), ['issue-651: s70 waits for you; the notification failed '
+                                        '(push-subscriptions.json cannot be read)'])
+        with open(p) as f:
+            self.assertEqual(f.read(), '{broken')
 
 
 if __name__ == '__main__':

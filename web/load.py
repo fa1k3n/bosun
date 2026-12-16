@@ -42,7 +42,7 @@ import backends  # noqa: E402  how a backend is reached
 
 SPAN = 300          # seconds in which every sample of a job is kept; older ones are joined
 MOST = 100          # points kept of a job, however long it runs
-WIDE = 288          # pixels of a run's line in the widest place it is drawn, a job's pane: how long a gap shows
+WIDE = 288          # the units a job's pane draws its line in (app.js, CW), whatever its size on the screen: how long a gap shows
 LAPSE = 45          # seconds between two samples, over which the time between them is not known
 EVERY = 5           # seconds between two samples of this machine
 EVERY_REMOTE = 10   # and of a backend: each is an ssh

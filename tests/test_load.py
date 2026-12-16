@@ -28,10 +28,10 @@ def stat(pid, ppid, own=0, kids=0, start=1000, pages=10, name='x'):
 
 
 def table(procs, up=100.0, scopes=(), panes=(), env=()):
-    """What the script prints: procs each stat()'s arguments, scopes (pid, path), panes (pid, window), env (job, pid)."""
+    """What the script prints: procs each stat()'s arguments, scopes (pid, path), panes (pid, window), env (name, pid)."""
     return '\n'.join([f'hz {HZ}', f'page {PAGE}', f'up {up}', *(stat(*p) if isinstance(p, tuple) else stat(**p) for p in procs),
                       *(f'scope {p} 0::{s}' for p, s in scopes), *(f'pane {p} {w}' for p, w in panes),
-                      *(f'env {j} {p}' for j, p in env)]) + '\n'
+                      *(f'env {p} {n}' for n, p in env)]) + '\n'
 
 
 def of(out, **wants):
@@ -54,16 +54,17 @@ class Processes(unittest.TestCase):
         # container 13 in a scope of its own, under conmon
         out = table([(5, 1), (10, 5), (11, 10), (12, 1), (13, 12), (14, 13), (30, 1)],
                     scopes=[(5, TMUX), (10, TMUX), (30, TMUX), (11, APP), (12, APP), (13, POD + '/container'), (14, POD + '/container')])
-        self.assertEqual(of(out, a={'pid': 10, 'env': 'b7'}), {'a': {10, 11, 12, 13, 14}})   # not 5 nor 30, of the queue's scope
+        self.assertEqual(of(out, a={'pid': 10, 'env': 'BOSUN_JOB=b7'}), {'a': {10, 11, 12, 13, 14}})   # not 5 nor 30, of the queue's scope
 
     def test_a_container_with_a_cap_of_its_own_is_found_by_the_jobs_name(self):
         # no scope of the cap: conmon is in the queue's, and only its environment says whose it is
-        out = table([(5, 1), (10, 5, 0, 0, 2000), (11, 10, 0, 0, 2000), (12, 1, 0, 0, 2001), (13, 12, 0, 0, 2002), (40, 1, 0, 0, 900)],
-                    scopes=[(5, TMUX), (10, TMUX), (11, TMUX), (12, TMUX), (40, TMUX), (13, POD)], env=[('b7', 12), ('b7', 40)])
+        out = table([(5, 1), (10, 5, 0, 0, 2000), (11, 10, 0, 0, 2000), (12, 1, 0, 0, 2001, 1, 'conmon'), (13, 12, 0, 0, 2002),
+                     (40, 1, 0, 0, 900, 1, 'conmon')],
+                    scopes=[(5, TMUX), (10, TMUX), (11, TMUX), (12, TMUX), (40, TMUX), (13, POD)], env=[('BOSUN_JOB=b7', 12), ('BOSUN_JOB=b7', 40)])
         # 40 has the name too, from an earlier job: it began before this one
-        self.assertEqual(of(out, a={'pid': 10, 'env': 'b7'}), {'a': {10, 11, 12, 13}})
+        self.assertEqual(of(out, a={'pid': 10, 'env': 'BOSUN_JOB=b7'}), {'a': {10, 11, 12, 13}})
         # and with its own start not found, nothing tells the two apart: none
-        self.assertEqual(of(out, a={'pid': 99, 'env': 'b7'}), {'a': set()})
+        self.assertEqual(of(out, a={'pid': 99, 'env': 'BOSUN_JOB=b7'}), {'a': set()})
 
     def test_a_sessions_are_its_windows_and_its_windows_scope(self):
         out = table([(3, 1), (10, 3), (11, 10), (12, 1), (20, 3)], panes=[(10, 'watchbill:issue-11'), (20, 'watchbill:issue-12')],
@@ -78,10 +79,35 @@ class Processes(unittest.TestCase):
         self.assertEqual(got['b'], {51, 52})
         self.assertFalse(got['a'] & {51, 52})
 
+    def test_a_builds_container_is_not_its_sessions_too(self):
+        # queued from the session's window 10: the queue's client 50 and the build 51 are in the window's scope, and so is
+        # conmon 12, which only its name ties to the build (#161 f1)
+        out = table([(3, 1), (10, 3), (50, 1), (51, 50), (12, 1, 0, 0, 1000, 1, 'conmon'), (13, 12)], panes=[(10, 'watchbill:a')],
+                    scopes=[(10, TMUX), (50, TMUX), (51, TMUX), (12, TMUX), (13, POD)], env=[('BOSUN_JOB=b7', 12), ('BOSUN_SESSION=a', 12)])
+        want = {'a': {10, 50}, 'b': {51, 12, 13}}
+        for session in ({'window': 'watchbill:a'}, {'window': 'watchbill:a', 'env': 'BOSUN_SESSION=a'}):
+            build = {'pid': 51, 'env': 'BOSUN_JOB=b7'}
+            self.assertEqual(of(out, a=session, b=build), want)
+            self.assertEqual(of(out, b=build, a=session), want)   # whichever is asked first
+
+    def test_a_runs_container_beside_its_caller(self):
+        # bosun run 20 in a terminal 19 beside other work 22; conmon 12 in the terminal's scope, the next in its own (#161 f2)
+        for scope in (TMUX, '/user.slice/libpod-conmon-cc.scope'):
+            out = table([(19, 1), (20, 19), (21, 20), (22, 19), (12, 1, 0, 0, 1000, 1, 'conmon'), (13, 12)],
+                        scopes=[(19, TMUX), (20, TMUX), (21, TMUX), (22, TMUX), (12, scope), (13, POD)], env=[('BOSUN_JOB=s12', 12), ('BOSUN_JOB=s12', 21)])
+            self.assertEqual(of(out, a={'pid': 20, 'env': 'BOSUN_JOB=s12'}), {'a': {20, 21, 12, 13}}, scope)
+
+    def test_a_sessions_own_container_out_of_its_scope(self):
+        # conmon in a scope of its own, with no parent: the window's name leads to it (#161 f3), but not to a server that
+        # has the name because the session started it: what runs under that is others'
+        out = table([(3, 1), (10, 3), (12, 1, 0, 0, 1000, 1, 'conmon'), (13, 12), (70, 1), (71, 70)], panes=[(10, 'watchbill:a')],
+                    scopes=[(10, TMUX), (12, '/user.slice/libpod-conmon-cc.scope'), (13, POD)], env=[('BOSUN_SESSION=a', p) for p in (10, 12, 70)])
+        self.assertEqual(of(out, a={'window': 'watchbill:a', 'env': 'BOSUN_SESSION=a'}), {'a': {10, 12, 13}})
+
     def test_there_a_build_is_its_scope_and_a_run_its_name(self):
         out = table([(8, 1), (9, 8), (10, 1), (11, 1), (12, 1)], scopes=[(8, '/a/bosun-b7.scope'), (9, '/a/bosun-b7.scope'), (10, '/a/bosun-b71.scope')],
-                    env=[('s12', 11)])
-        self.assertEqual(of(out, a={'unit': 'bosun-b7.scope'}, b={'env': 's12'}), {'a': {8, 9}, 'b': {11}})
+                    env=[('BOSUN_JOB=s12', 11)])
+        self.assertEqual(of(out, a={'unit': 'bosun-b7.scope'}, b={'env': 'BOSUN_JOB=s12'}), {'a': {8, 9}, 'b': {11}})
 
     def test_none_found_is_none(self):
         out = table([(1, 0), (10, 1)])
@@ -93,10 +119,13 @@ class Processes(unittest.TestCase):
             self.assertIsNone(load.parse(out))
 
     def test_the_script_reads_no_more_than_a_jobs_name_of_an_environment(self):
-        s = load.script({'a': {'env': 'b7'}, 'b': {'env': 's1; rm -rf x'}, 'c': {'window': 'watchbill:y'}})
-        self.assertIn('for j in b7; do', s)   # words of ours alone are put in it
+        s = load.script({'a': {'env': 'BOSUN_JOB=b7'}, 'b': {'env': 'BOSUN_JOB=s1; rm -rf x'}, 'c': {'env': 'BOSUN_SESSION=$(rm x)'},
+                         'd': {'window': 'watchbill:y', 'env': 'BOSUN_SESSION=issue-11'}, 'e': {'env': 'HOME=/x'}, 'f': {'window': 'watchbill:z'}})
+        # whole lines, and words of ours alone are put in it
+        self.assertIn('grep -aHszxF -e BOSUN_JOB=b7 -e BOSUN_SESSION=issue-11 "$p"/[0-9]*/environ', s)
         self.assertNotIn('rm', s)
-        self.assertIn('grep -lszxF "BOSUN_JOB=$j"', s)
+        self.assertNotIn('HOME', s)
+        self.assertNotIn('environ', load.script({'a': {'window': 'watchbill:y'}}))
 
 
 class Jobs(unittest.TestCase):
@@ -172,6 +201,11 @@ class Jobs(unittest.TestCase):
         n = self.changes
         self.loads.keep({})
         self.assertEqual((self.loads.series(NOW), self.loads.jobs, self.changes), ({}, {}, n + 1))
+
+    def test_a_pass_drops_what_is_no_longer_wanted(self):
+        self.take(procs=[(10, 1)])
+        self.loads.step({}, NOW + 5)   # what the sampler calls
+        self.assertEqual((self.loads.series(NOW), self.loads.jobs), ({}, {}))
 
     def test_an_id_that_is_another_job_begins_anew(self):
         self.take(procs=[(10, 1)], up=100)
@@ -265,12 +299,12 @@ class Reached(unittest.TestCase):
                 f.write(text)
             os.chmod(os.path.join(bin_, name), 0o755)
         self.proc, self.asked = os.path.join(self.dir, 'proc'), os.path.join(self.dir, 'asked')
-        for pid, ppid, scope, env in ((10, 3, TMUX, 'A=b\0'), (11, 10, TMUX, 'X=1\0BOSUN_JOB=b7\0Y=2\0'), (12, 1, None, 'BOSUN_JOB=b77\0')):
+        for pid, ppid, scope, env in ((10, 3, TMUX, 'A=\udcff\0BOSUN_SESSION=issue-11\0'), (11, 10, TMUX, 'X=1\0BOSUN_JOB=b7\0Y=2\0'), (12, 1, None, 'BOSUN_JOB=b77\0')):
             d = os.path.join(self.proc, str(pid))
             os.makedirs(d)
             for name, text in (('stat', stat(pid, ppid, own=pid) + '\n'), ('environ', env),
                                ('cgroup', f'0::{scope or "/init"}\n')):
-                with open(os.path.join(d, name), 'w') as f:
+                with open(os.path.join(d, name), 'w', encoding='utf-8', errors='surrogateescape') as f:
                     f.write(text)
         with open(os.path.join(self.proc, 'uptime'), 'w') as f:
             f.write('321.50 99.00\n')
@@ -280,9 +314,9 @@ class Reached(unittest.TestCase):
         self.addCleanup(e.stop)
 
     def check(self, host):
-        t = load.parse(load.read(host, load.script({'a': {'env': 'b7'}})))
+        t = load.parse(load.read(host, load.script({'a': {'env': 'BOSUN_JOB=b7'}, 'b': {'env': 'BOSUN_SESSION=issue-11'}})))
         self.assertEqual(sorted(t['procs']), [10, 11, 12])
-        self.assertEqual((t['up'], t['panes'], t['env']), (321.5, {'watchbill:issue-11': 10}, {'b7': {11}}))
+        self.assertEqual((t['up'], t['panes'], t['env']), (321.5, {'watchbill:issue-11': 10}, {'BOSUN_JOB=b7': {11}, 'BOSUN_SESSION=issue-11': {10}}))
         self.assertEqual(t['scopes'], {10: TMUX, 11: TMUX})
 
     def test_here(self):
@@ -299,6 +333,25 @@ class Reached(unittest.TestCase):
     def test_a_backend_asleep_is_none(self):
         open(os.environ['BOSUN_TEST_ASLEEP'], 'w').close()
         self.assertIsNone(load.read('me@laptop', load.script({})))
+
+    def test_a_tmux_that_hangs_costs_the_windows_alone_and_leaves_nothing(self):
+        pid = os.path.join(self.dir, 'tmux.pid')
+        with open(os.path.join(self.dir, 'bin', 'tmux'), 'w') as f:
+            f.write(f'#!/bin/sh\necho $$ > {pid}\ntrap "" TERM\nexec sleep 30\n')
+        began = time.monotonic()
+        t = load.parse(load.read(None, load.script({'a': {'env': 'BOSUN_JOB=b7'}})))
+        with open(pid) as f:
+            left = int(f.read())
+        try:
+            self.assertLess(time.monotonic() - began, load.TIMEOUT)
+            self.assertIsNotNone(t, 'the process table is lost')
+            self.assertEqual((sorted(t['procs']), t['panes'], t['env']), ([10, 11, 12], {}, {'BOSUN_JOB=b7': {11}}))
+            self.assertRaises(ProcessLookupError, os.kill, left, 0)
+        finally:
+            try:
+                os.kill(left, 9)
+            except ProcessLookupError:
+                pass
 
     def test_one_that_hangs_is_given_up(self):
         with mock.patch.object(load, 'TIMEOUT', 0.2):
@@ -336,10 +389,10 @@ class Server(unittest.TestCase):
     def test_where_each_running_job_starts(self):
         w = server.load_wants()
         self.assertEqual({k: {a: b for a, b in v.items() if a != 'run'} for k, v in w.items()}, {
-            'sessions/49': {'host': None, 'window': 'watchbill:issue-11'},
-            'sessions/50': {'host': None, 'window': 'watchbill:issue-12'},
-            'plans/3': {'host': None, 'window': 'watchbill:plan-20'},
-            'builds/7': {'host': None, 'pid': 999999, 'env': 'b7'}})
+            'sessions/49': {'host': None, 'window': 'watchbill:issue-11', 'env': 'BOSUN_SESSION=issue-11'},
+            'sessions/50': {'host': None, 'window': 'watchbill:issue-12', 'env': 'BOSUN_SESSION=issue-12'},
+            'plans/3': {'host': None, 'window': 'watchbill:plan-20', 'env': 'BOSUN_SESSION=plan-20'},
+            'builds/7': {'host': None, 'pid': 999999, 'env': 'BOSUN_JOB=b7'}})
 
     def test_on_the_backend_it_was_placed_on(self):
         p = os.path.join(CONFIG, 'backends')
@@ -360,8 +413,26 @@ class Server(unittest.TestCase):
         line = ('12   running    /var/tmp/bosun/ts-out.X                         [run:alice:tests]/x/bosun run-hold --on nuc '
                 '--pid 4242 --key 1796810000-4242\n')
         with mock.patch.object(server, 'tsp', lambda q, *a: 'ID State\n' + line if (q, a) == ('sessions', ('-l',)) else ''):
-            w = server.load_wants()
-        self.assertEqual({k: (v['host'], v['pid']) for k, v in w.items()}, {'sessions/12': (None, 4242)})
+            here = server.load_wants()
+            with mock.patch.object(server.backends, 'load', lambda: ([('laptop', {'host': 'me@laptop'})], True)), \
+                    mock.patch.object(server.backends, 'placed', lambda root: {'s12': 'laptop'}):
+                there = server.load_wants()
+        del here['sessions/12']['run'], there['sessions/12']['run']
+        self.assertEqual(here, {'sessions/12': {'host': None, 'pid': 4242, 'env': 'BOSUN_JOB=s12'}})
+        self.assertEqual(there, {'sessions/12': {'host': 'me@laptop', 'env': 'BOSUN_JOB=s12'}})   # the pid is ssh's, here
+
+    def test_the_server_starts_the_sampler_which_takes_a_pass_of_what_runs(self):
+        class Over(BaseException):
+            pass
+        started, passes = [], []
+        with mock.patch.object(server.threading, 'Thread', lambda target, **k: mock.Mock(start=lambda: started.append(target))), \
+                mock.patch.object(server, 'Samples'), mock.patch.object(server, 'Server'), mock.patch('sys.stderr'):
+            server.main()
+        self.assertIn(server.load_sampler, started)
+        with mock.patch.object(server, 'LOADS', mock.Mock(step=lambda wants, now: passes.append(sorted(wants)))), \
+                mock.patch.object(server.time, 'sleep', side_effect=Over):
+            self.assertRaises(Over, server.load_sampler)
+        self.assertEqual(passes, [['builds/7', 'plans/3', 'sessions/49', 'sessions/50']])
 
     def test_a_queue_that_does_not_answer_ends_no_job(self):
         with mock.patch.object(server, 'tsp', lambda *a: None), mock.patch.object(server, 'SOCKS', {'builds': self.root}):

@@ -243,9 +243,12 @@ class Text(unittest.TestCase):
         self.assertIn('foldRow(x, rh.length)', function(self.js, 'drawTables'))
 
     def test_the_load_is_patched_apart_from_the_rows(self):
-        self.assertIn("es.addEventListener('load'", function(self.js, 'connect'))
+        self.assertRegex(function(self.js, 'connect'), r"es\.addEventListener\('load', \(ev\) => \{ loads = JSON\.parse\(ev\.data\); drawLoads\(\); \}\);")
         self.assertIn('morph(', function(self.js, 'drawLoads'))
         self.assertIn('loadCell(', function(self.js, 'runningCells'))
+
+    def test_the_places_are_of_the_whole_queue_whatever_the_filter_shows(self):
+        self.assertIn('placesOf(s.queued, pending)', function(self.js, 'drawTables'))
 
     def test_every_table_of_the_activity_is_measured(self):
         for f in ('drawTables', 'outsideTable', 'longTable'):

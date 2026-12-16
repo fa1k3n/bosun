@@ -131,10 +131,16 @@ model {
       description 'BOSUN_WEB_TOKEN, the one token of every act of the page; BOSUN_WEB_BIND and BOSUN_WEB_PORT. systemd gives it to the server as its environment; resources.py reads the token from the file at each act'
     }
 
-    notifyEnv = secret 'notify.env' {
+    pushKey = secret 'push-key.pem' {
+      #once
+      technology '~/.config/bosun/push-key.pem, PEM (PKCS8), mode 0600'
+      description "The private key of P-256 that signs each push (#158), made where it is first asked for. A browser subscribes with its public half, so a new key ends every subscription: one that cannot be read is said, never replaced"
+    }
+
+    pushSubscriptions = secret 'push-subscriptions.json' {
       #changed
-      technology '~/.config/bosun/notify.env, written by hand (chmod 600 advised)'
-      description "BOSUN_NOTIFY_SERVER, BOSUN_NOTIFY_TOPIC (a secret: whoever knows it reads the notifications) and BOSUN_NOTIFY_PAGE, read on each pass"
+      technology '~/.config/bosun/push-subscriptions.json, mode 0600; push-subscriptions.lock beside it'
+      description "Each browser that turned notifications on: its address at its own push service, and when it was added (#158). An address is never printed, logged or shown"
     }
 
     enqueueBrief = record 'The brief of a queued issue' {
@@ -233,7 +239,8 @@ model {
   bosun.server.acts -> bosun.resourcesFile 'changes (the Settings page)'
   itAdmin -> bosun.resourcesFile 'changes by hand'
   itAdmin -> bosun.webEnv 'writes by hand'
-  itAdmin -> bosun.notifyEnv 'writes by hand'
+  bosun.server.webPush -> bosun.pushKey 'makes once'
+  bosun.server.webPush -> bosun.pushSubscriptions 'adds a browser (the page), removes one that is gone (the watcher)'
   bosun.installer -> bosun.enqueueBrief 'installs'
   bosun.installer -> bosun.installed 'installs'
   bosun.installer -> bosun.trackersFile "writes once where there is none, from BOSUN_REPO, with no command"
@@ -269,7 +276,8 @@ model {
   bosun.server.resources -> bosun.resourcesFile 'reads'
   bosun.server.resources -> bosun.webEnv 'reads the token at each act'
   systemd -> bosun.webEnv "gives it to the server's environment"
-  bosun.server.notify -> bosun.notifyEnv 'reads on each pass'
+  bosun.server.webPush -> bosun.pushKey 'reads for each push'
+  bosun.server.webPush -> bosun.pushSubscriptions 'reads on each pass'
   bosun.command -> bosun.enqueueBrief 'reads (bosun enqueue)'
   bosun.watcher -> bosun.reports 'reads the time and the first 5 lines, here or over ssh'
   bosun.server.hub -> bosun.reports 'reads the head'

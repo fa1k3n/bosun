@@ -2,7 +2,8 @@
 
 Bosun's architecture in C4, written in [LikeC4](https://likec4.dev) (#140, line 1 of #139). It is drawn from the code on
 `main` at 9e912bf, and brought to #143: Bosun never starts a model itself, the First Mate leaves it, and a person's
-long-running jobs come in. Where the code and an issue's words differ, the code says what is, and the difference is marked.
+long-running jobs come in; and to #158: the notifications go by Web Push to each browser, in place of ntfy. Where
+the code and an issue's words differ, the code says what is, and the difference is marked.
 Every later issue of #137 and #139 names the elements it changes.
 
 The model stands alone. It does not import fa1k3n/watchbill's model, so `wb` is a system of its own here. Joining
@@ -43,7 +44,7 @@ The view `index`.
 | Bosun | Where and when jobs run, the services the work comes from and goes to, a pool for each person's long-running jobs, and a view of each person's jobs. It never starts a model itself. |
 | wb | The rules of the work, on the build server and on each backend. Bosun runs it as a process. |
 | GitHub: the forge and the tracker | Issues, pull requests, reviews, the project of defects. The only tracker and forge today, reached through `gh`. |
-| ntfy | A notification server, which a person's phone subscribes to. |
+| The browsers' push services | Apple's, Mozilla's or Google's: each carries a push to a browser that turned notifications on, on a phone or a desk. A push has no word in it. |
 | Backends over ssh | Machines that run sessions and builds. Nothing of Bosun is installed on them. |
 | Model runners | Claude Code, and the runners of the organisation's file. wb starts them for its roles. Bosun never starts one itself: a session runs the command a person or their tracker gives, which may start one. |
 | tmux | The tmux session `watchbill`, here and on each backend: a window for each session and planner round. |
@@ -64,7 +65,7 @@ browser. Every container is marked `#difference`: each has at least one thing to
 | The queues | builds, sessions (a person's command in a window, and `bosun run`) and plans, each run in order on its slots. A long-running job goes through none of them. | task-spooler: three servers on sockets in `/var/tmp/bosun` |
 | The watcher | One pass every 2 minutes: backends and slots, each tracker that has a command, finished and stalled sessions, questions, charts, notifications. | `bosun watch` (the same shell file) with Python modules; a systemd user timer |
 | The server | `bosun web`: the page, its API, the state as Server-Sent Events, the samples, and an act run as `bosun` or `gh`. | Python 3, the standard library's `http.server`; the user service `bosun-web` |
-| The page | The dashboard: Activity, a person's long-running jobs under Running, a pinned job in the header, the charts, a job's pane, Resources, Settings, Trackers, Backends. | Plain JavaScript, HTML, Tailwind CSS compiled once and committed |
+| The page | The dashboard: Activity, a person's long-running jobs under Running, a pinned job in the header, the charts, a job's pane, Resources, Settings, Trackers, Backends, Notifications; and its service worker (`sw.js`), which shows a notification with the page closed too. | Plain JavaScript, HTML, Tailwind CSS compiled once and committed |
 | The installer | `install.sh`: puts Bosun in the user's home and moves an install of Bosun's old name. | POSIX shell |
 
 The server's modules, in `web/`, keep the rules. The server imports them; the command and the watcher run them as
@@ -88,6 +89,7 @@ programs. The view `serverComponents` shows them.
 | Question dialog | `web/question.py` | line |
 | Build log | `web/buildlog.py` | |
 | Notification | `web/notify.py` | pass |
+| Web Push | `web/push.py` | |
 | Long-running jobs | `web/longjobs.py` | check, record, state, list, mine |
 | Trackers | `web/trackers.py` | list, add, set, remove, watch, why, find, job, main, migrate |
 | Connect with GitHub | `web/github.py` | |
@@ -133,7 +135,8 @@ place. A secret is marked so.
 | The backends file | `~/.config/bosun/backends` | changed | `bosun backend`, the page | Backends, the completion |
 | The trackers file | `~/.config/bosun/trackers`; briefs in `~/.config/bosun/briefs/<name>.md` | changed | Trackers (`bosun tracker`, the page), the installer once | Trackers, the command, the watcher, the server |
 | web.env (secret) | `~/.config/bosun/web.env` | by hand | IT | systemd, Resources (the token, at each act) |
-| notify.env (secret) | `~/.config/bosun/notify.env` | by hand | IT | the notification, each pass |
+| push-key.pem (secret) | `~/.config/bosun/push-key.pem` | once | Web Push, where it is first asked for | Web Push: the server (its public half), the watcher's pass |
+| push-subscriptions.json (secret) | `~/.config/bosun/push-subscriptions.json` | changed | Web Push: the server adds a browser, the watcher's pass removes one that is gone | Web Push, each pass |
 | The brief of a queued issue | `~/.config/bosun/enqueue.md` | changed by an install | the installer | `bosun enqueue` |
 | Session briefs | `/var/tmp/wb-<n>-brief.md`, `/var/tmp/<label>-<n>-brief.md`; copied to a backend | changed | the command (`bosun enqueue`) | the sessions, as `{brief}` in their tracker's command |
 | Session reports | `/var/tmp/wb-<n>-report.md`, `/var/tmp/<label>-report.md`, here or on the backend | changed | the sessions | the watcher, the server |
@@ -160,7 +163,7 @@ the page shows no button for it. No route checks a login, a session, an origin o
 
 | Element | Role | What it does | Guard today | Role by #137 |
 |---|---|---|---|---|
-| `GET the page files` | read | `/`, `/index.html`, `/app.css`, `/app.js`, the two icons, the manifest | none | team |
+| `GET the page files` | read | `/`, `/index.html`, `/app.css`, `/app.js`, `/sw.js`, the two icons, the manifest | none | team |
 | `GET /events` | read | The whole state as Server-Sent Events, pushed on each change | none | team |
 | `GET /api/state` | read | The same state once; the page does not call it | none | team |
 | `GET /api/samples` | read | The host's samples, `?hours=` up to 7 days | none | team |
@@ -176,6 +179,9 @@ the page shows no button for it. No route checks a login, a session, an origin o
 | `POST /api/stop/long/<user>/<label>` | act | Runs `bosun stop l:<user>:<label>` | the token | the person, IT |
 | `POST /api/long/pin` | act | Writes a pin record of a long-running job, `{user, label}` | the token | the person |
 | `POST /api/long/unpin` | act | Writes an unpin record | the token | the person |
+| `GET /api/push` | read | The public key a browser subscribes with, or why there is none | none | team |
+| `GET /api/push/waiting` | read | What the service worker shows on a push: the rows of Waits for you | none | team |
+| `POST /api/push/subscribe` | act | Keeps a browser's address at its push service, `{endpoint}` | the token | the person |
 | `GET /api/trackers` | read | The trackers, each with its command and brief, and what is left out | none | team |
 | `GET /api/tracker/brief` | read | A tracker's brief, `?name=` | none | team |
 | `POST /api/tracker/<add\|set\|remove>` | act | Runs `bosun tracker` | the token | IT |
@@ -232,7 +238,7 @@ reading its exit status, is meeting wb as a process. Each read beyond is a diffe
 | Reads of wb's files | `rpm -q watchbill`: the package, not wb | a package |
 | Sessions outside the queues | the command line of a `wb start` in `/proc` | the process table |
 
-### The forge, tmux, task-spooler, systemd, ntfy and Claude Code
+### The forge, tmux, task-spooler, systemd, the push services and Claude Code
 
 - **The forge** ("What Bosun asks of the forge"): through `gh`, as the owner; a comment of the bot through `gh` with
   `GH_TOKEN` of the bot. It reads issues, pull requests, events, dependencies, reviews, comments, a search, and the
@@ -245,8 +251,8 @@ reading its exit status, is meeting wb as a process. Each read beyond is a diffe
   within 10 seconds. The server asks only `-l -i -p -S`.
 - **systemd**: `systemd-run --user --scope` for a build's cap; `systemd-run --user --collect --unit` for a
   long-running job, and `systemctl --user stop` to stop it.
-- **ntfy** ("The notification"): `<label> waits for you`; for a question, the title `Question: <label>` and the
-  question in one line. The tap opens the page's address.
+- **The push services** ("The push"): a signed POST with no payload to each browser subscribed, once a row. The
+  browser's service worker then asks the page what waits, and shows it.
 - **Claude Code** ("Claude Code's status line"): `bosun statusline` keeps `rate_limits` alone, where a person puts it
   in their own settings; Bosun writes none. Token estimates read four fields of each transcript line.
 - **A session's report** ("A session's report and marks"): how the watcher knows a session is finished, and that it
@@ -262,7 +268,7 @@ The view `trust` groups the elements by where they run and who reaches them.
 | The build server, as one Unix user | Every container but the page, gh and its store, tmux, systemd, wb. A session's command and a long-running job (the First Mate, say) run as this user too, with all its credentials. |
 | In /var/tmp, which every local user reaches | Briefs, reports, the watcher's log, build logs, long-running jobs' records and output. Made with the default umask: other local users may read them, and a report written there ends a session. |
 | Backends, over ssh | Reached with `BatchMode`: never a password. Each keeps its own credentials, set up by the owner. Bosun copies briefs there, never a secret. |
-| Services on the internet | GitHub, the ntfy server, and the model services the sessions reach. |
+| Services on the internet | GitHub, the browsers' push services, and the model services the sessions reach. |
 
 **Who may do what.** Today there is one shared token, and no person is known.
 
@@ -278,7 +284,8 @@ The view `trust` groups the elements by where they run and who reaches them.
 | Secret | Lives in | Goes to | Never goes to |
 |---|---|---|---|
 | `BOSUN_WEB_TOKEN` | `web.env`; the server's environment (systemd); the browser's `localStorage` | the `Authorization` header of each act, in plain HTTP | the log, the state, the page's HTML, the forge |
-| The ntfy topic | `notify.env` | the path of each POST to the ntfy server | the log, the command's output |
+| The key of the pushes | `push-key.pem` | nowhere: its public half goes to each browser and push service | the log, the command's output, the page |
+| Each browser's address at its push service | `push-subscriptions.json`; the browser | its push service, as the address of each POST | the log, the command's output, an answer of the server |
 | The forge's tokens, the owner's and the bot's | gh's store | GitHub; the bot's, into `GH_TOKEN` of one `gh` process | a file of Bosun, the log, a backend |
 | ssh keys | the user's ssh | the backends | anywhere else: Bosun never reads them |
 | Claude's login | Claude Code's own store on each machine | the model service | Bosun reads none of it |
@@ -289,7 +296,8 @@ The view `trust` groups the elements by where they run and who reaches them.
 |---|---|---|---|
 | A browser | The server | The whole state, logs and windows; the token on each act | HTTP, in the clear beyond the host |
 | The build server | GitHub | Reads; the bot's comments, which name the build server's short host name | HTTPS, through gh |
-| The build server | The ntfy server | A label and "waits for you", or a question in its words; the page's address | HTTPS, as `BOSUN_NOTIFY_SERVER` says |
+| The build server | Each browser's push service | That something happened, and when, for that browser; Bosun's public key and the project's address. No label, no word | HTTPS, signed |
+| The server | A browser's service worker, on a push | The rows of Waits for you: labels, and a decision or a question in one line | as the page itself: over HTTPS, through whatever proxy or tunnel stands before it, which can read it where it ends the HTTPS |
 | The build server | A backend | Briefs, commands, a window's lines, a report's first 5 lines, a check | ssh |
 | The build server | The checkout's origin | A fetch of `refs/watchbill/plans/*` | git |
 | A session | Its model service | Whatever its command sends | the command a person or their tracker gives; Bosun does not confine it |
@@ -325,9 +333,9 @@ Each is tagged `#difference` on its element or relationship, with its reason in 
     above. Each is mended by an issue that asks wb for a JSON form, or drops the read.
 11. **Stopgaps of #65.** Token estimates (Claude Code's transcripts), a planner round's rounds (`plan_rounds`). They go
     when wb records what a session used (watchbill#459) and the extension shows it.
-12. **A question sent in its words.** Notification: a question in a window goes to the ntfy server word for word,
-    beside the label; the README's example server is the public ntfy.sh. Mended by #93 (the organisation's own
-    server); what a notification may say is for the owner.
+12. **A question sent in its words: mended** by #158, in place of #93. The notification's words went to the ntfy server;
+    a push now carries none, and the browser fetches them from the page. They are open to whoever reads the page's
+    traffic, as the page is (2), a tunnel that ends the HTTPS among them.
 13. **Reports and briefs in /var/tmp.** Session reports. Another local user may read them, or write a report that
     ends a session. The long-running jobs' records and output are under `/var/tmp/bosun` too. No issue line mends it yet: for the owner, with #137 lines 4 to 7.
 14. **The build server's name in public comments.** The command and the watcher post `[enqueued]`, `[started]` and

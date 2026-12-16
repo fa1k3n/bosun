@@ -44,7 +44,7 @@ model {
       description "bosun web: serves the page and its API, pushes the state as Server-Sent Events every few seconds, keeps samples of the host, and runs bosun for each act (stop, a long-running job's stop, move, backends, trackers). The modules of web/ beside it hold the rules the command and the watcher run too"
       metadata {
         paths ['web/server.py', 'bosun-web.service']
-        difference "http.server, which Python's documents say is not for production, with one shared token and no login, roles, sessions, origin check or HTTPS (#139 line 2; #137 lines 4 to 6)"
+        difference "http.server, which Python's documents say is not for production, with one shared token and no login, roles, sessions, origin check or HTTPS of its own (#139 line 2; #137 lines 4 to 6)"
       }
 
       handler = component 'HTTP handler and routes' {
@@ -65,7 +65,7 @@ model {
 
       acts = component 'The acts' {
         #difference
-        description "change_settings, stop_job, stop_long, move_job, backend_action, tracker_action, brief_write, long_action and github_action: each checks the token (Bearer, compared in constant time), checks its words, and runs bosun or gh; change_settings writes the settings, brief_write a tracker's brief, and long_action a pin or an unpin record, themselves"
+        description "change_settings, stop_job, stop_long, move_job, backend_action, tracker_action, brief_write, long_action, push_subscribe and github_action: each checks the token (Bearer, compared in constant time), checks its words, and runs bosun or gh; change_settings writes the settings, brief_write a tracker's brief, long_action a pin or an unpin record, and push_subscribe a browser's subscription, themselves"
         metadata {
           paths ['web/server.py']
           difference 'One shared token, BOSUN_WEB_TOKEN, stands for every person; the log names "the page at <address>", not who (#137 line 4)'
@@ -169,12 +169,17 @@ model {
       }
 
       notify = component 'Notification' {
-        #difference
-        description 'notify.py pass: one POST to the ntfy topic for each row coming into Waits for you, "<label> waits for you", or a question with its title; the topic is never printed or logged'
+        description "notify.py pass: for each row coming into Waits for you, once, a push to each browser subscribed, by Web Push; the watcher's log remembers it. No address of a browser is printed or logged"
         metadata {
           paths ['web/notify.py']
           words ['pass']
-          difference "A question is sent in its own words to the ntfy server, beside the label; the page's address goes as the tap's link (#93: the organisation's own server)"
+        }
+      }
+
+      webPush = component 'Web Push' {
+        description 'The key of P-256 a push is signed with, made once; the browsers subscribed, added by the page and removed where their push service says they are gone; the push itself, a signed POST with no payload (#158). Needs python3-cryptography, imported only where a key is: without it the rest runs, and it is said'
+        metadata {
+          paths ['web/push.py']
         }
       }
 
@@ -205,9 +210,9 @@ model {
     page = container 'The page' {
       #difference
       technology "Plain JavaScript (2,930 lines building HTML with innerHTML), HTML, Tailwind CSS compiled once and committed; in a person's browser, on a desk or a phone"
-      description "The dashboard: Activity (Running, Queued, History, Waits for you), a person's long-running jobs under Running with Stop and Pin, a pinned job as an icon in the header, the charts, a job pane with its log or window, Resources, Settings, Trackers and Backends; it acts by the routes of the API, asking the token once and keeping it in the browser"
+      description "The dashboard: Activity (Running, Queued, History, Waits for you), a person's long-running jobs under Running with Stop and Pin, a pinned job as an icon in the header, the charts, a job pane with its log or window, Resources, Settings, Trackers and Backends; it acts by the routes of the API, asking the token once and keeping it in the browser. Its service worker (sw.js), where the page is open over HTTPS, shows a notification on a push with the page closed too, with words it fetches from the server"
       metadata {
-        paths ['web/app.js', 'web/index.html', 'web/app.css', 'web/input.css', 'web/build-css.sh', 'web/icon-180.png', 'web/icon-512.png', 'web/manifest.webmanifest']
+        paths ['web/app.js', 'web/sw.js', 'web/index.html', 'web/app.css', 'web/input.css', 'web/build-css.sh', 'web/icon-180.png', 'web/icon-512.png', 'web/manifest.webmanifest']
         difference "Its CSS is compiled by Tailwind fetched from npm (build-css.sh), not a distribution package; app.js is one file building HTML with innerHTML (#139 line 7); the token is kept in localStorage (#137 lines 4 and 5)"
       }
     }
@@ -237,7 +242,10 @@ model {
     technology 'a terminal on the build server, or ssh to it'
   }
   itAdmin -> bosun.installer 'runs ./install.sh'
-  ntfy -> teamPerson 'pushes to their phone; a tap opens the page'
+  pushService -> bosun.page "wakes its service worker in each browser subscribed, a phone's home-screen app or one on a desk" {
+    technology 'Web Push, no payload'
+  }
+  bosun.page -> teamPerson 'a notification of each row that waits; a click opens it'
 
   // ---- the command ----
   bosun.command -> bosun.queues 'queues, lists, moves, stops and forgets jobs' {
@@ -306,8 +314,9 @@ model {
   bosun.watcher -> bosun.server.waits 'runs waits.py fetch'
   bosun.watcher -> bosun.server.notify 'runs notify.py pass'
   bosun.watcher -> bosun.server.question 'runs question.py line'
-  bosun.server.notify -> ntfy 'one notification for each row of Waits for you' {
-    technology 'HTTPS POST'
+  bosun.server.notify -> bosun.server.webPush 'a push to each browser subscribed'
+  bosun.server.webPush -> pushService 'one push for each row of Waits for you, with no word of it' {
+    technology 'HTTPS POST, signed (VAPID, ES256)'
   }
   bosun.server.kpi -> gh 'issue list, project item-list, comments'
   bosun.server.waits -> gh 'pr view, for the pull requests the reports name'
@@ -337,6 +346,8 @@ model {
   bosun.server.acts -> bosun.command 'runs bosun stop (l:<user>:<label> for a long-running job), move, backend and tracker' {
     technology 'a process, with BOSUN_STOP_FROM or BOSUN_MOVE_FROM'
   }
+  bosun.server.acts -> bosun.server.webPush "keeps a browser's subscription"
+  bosun.server.handler -> bosun.server.webPush 'the public key'
   bosun.server.acts -> bosun.server.longRules 'writes a pin or an unpin record'
   bosun.server.acts -> bosun.server.githubConnect "Connect with GitHub's acts"
   bosun.server.acts -> bosun.server.resources 'writes the settings, checks the token'

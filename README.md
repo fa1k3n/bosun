@@ -533,23 +533,14 @@ command, queues nothing, and the log says so once:
   time and link, for Waits for you (#83); it is also read for an open issue outside those milestones that a session of
   the watcher's log ran. The plans' refs are fetched at the project's pace.
 
-- **A row coming into Waits for you** (see the dashboard) sends one notification to the owner's phone, through
-  [ntfy](https://ntfy.sh): the row's label and "waits for you" (`issue-651 waits for you`), never words of the
-  decision or the report. A tap opens the page. Each row is notified once: the log says `<label>: s<id> waits for you;
-  notified the owner's phone`, and the next pass reads it. A later stop of the same label is a new session, so a new
-  row, and notifies again. A question in a session's window (#124) sends the title `Question: <label>` and the
-  question in one line, and a tap opens its pane (`BOSUN_NOTIFY_PAGE` with `#job/sessions/<id>`); a new question in the
-  same session notifies again. A send that fails is logged once and tried again on the next pass; it never stops the pass.
-  It is off unless set, in `~/.config/bosun/notify.env` (`web/notify.py`):
-
-  ```
-  BOSUN_NOTIFY_SERVER=https://ntfy.sh          # the ntfy server; the owner's own server later (#93)
-  BOSUN_NOTIFY_TOPIC=<a long random word>      # a secret: whoever knows it reads the notifications
-  BOSUN_NOTIFY_PAGE=http://192.0.2.10:8642/ # the page's address (192.0.2.10 stands for the host's own) on the phone, opened by a tap (optional)
-  ```
-
-  Keep the file to yourself (`chmod 600`), as `web.env`. The topic is never written to the log or printed. In the
-  ntfy app, subscribe to the same topic on the same server. The file is read on each pass: no restart is needed.
+- **A row coming into Waits for you** (see the dashboard) sends one push to each browser that has turned notifications
+  on (#158; see Notifications under The dashboard). Each row is notified once: the log says `<label>: s<id> waits for
+  you; notified the owner's phone` (the words of before, whichever browser took it), and the next pass reads it. A later
+  stop of the same label is a new session, so a new row, and notifies again; so does a new question in the same session
+  (#124). Where some browsers took the push and others failed, the line ends with how many and why (`(1 of 2 failed: HTTP
+  500)`), and those are not asked again for that row. Where none took it, that is logged once and tried again on the next
+  pass; it never stops the pass. A subscription that its push service answers is gone (404 or 410) is removed. It is off
+  where no browser is subscribed.
 
 On the issue, in its own tracker, its tracker's bot says where the piece is: **`[enqueued]`** when it is queued (with
 the host and the session's id; its place in the queue is `bosun`'s to show, as it changes), and **`[started]`** when it
@@ -662,8 +653,8 @@ first line; or the comment's first sentence), a link to the comment, or to the p
 the tab's title begins with it ("(2) Bosun"). The session keeps its row in History too. The last `[session]` comment
 is read by the watcher with the other marks of the comments (`web/kpi.py`): of the issues of the charts' milestones,
 and of any open issue a session of the log ran, read again only when the issue's `updatedAt` moves; so the page asks
-no network. Where it is set, the watcher sends the owner's phone one notification for each row that comes in (see
-The watcher).
+no network. Each browser that has turned notifications on, the phone's app or one on a desk, gets one for each row that
+comes in (see Notifications below).
 
 A session (or a planner round) is a row, and the builds and test runs it started are indented rows under it, in its
 group whatever their own state (a running session's finished build is under it in Running, and says it ended). A build
@@ -750,8 +741,8 @@ and outcome (`4 sessions done`). The first load gives none; after the stream was
 (`While away: 2 queued, 1 done`). The page works them out from one push of the state and the next; nothing is kept on
 the server. The bell in the header lists the last 20 of every job, newest first, with a count of those since it was last
 opened; the Settings page chooses which kinds give a notice. Both are kept in the browser (`localStorage`,
-`bosun-web.notices` and `bosun-web.notice-kinds`). They are not the browser's notifications: those stay ntfy's, for the
-phone. On a phone the header shows the logo without the word Bosun, to make room for the bell.
+`bosun-web.notices` and `bosun-web.notice-kinds`). They are not the browser's notifications, which come with the
+page closed too (see Notifications below). On a phone the header shows the logo without the word Bosun, to make room for the bell.
 
 **Which Bosun, and which wb** (#122). The foot of the left panel and the Settings page show Bosun's version, as
 `install.sh` writes it into the bosun it installs (`bosun --version`, e.g. `v0.1.0-90-g34955e1`), linked to that commit on
@@ -760,6 +751,42 @@ GitHub (`dev`, `unknown` or a tag alone has no link), and beside it the `wb` ins
 install restarts it. It reads the wb installed at its start and again only when the rpm database has changed (a `dnf`
 install), never on each push. A page open across an install sees the server report another version, and says once, in
 a toast that stays until it is closed, "Bosun was updated: reload"; a click on it reloads the page.
+
+**Notifications** (#158). A row that comes into Waits for you gives a notification with its label (`Question: <label>`
+for a question in a window) and its one line, with the page closed too; a click on it opens the row. They come to a
+desktop browser (Firefox, Chrome) and to the page on an iPhone's home screen (iOS 16.4 or later). Each browser is turned
+on by itself, and each gets every one:
+
+1. On the server, `sudo dnf install python3-cryptography`, which signs the pushes; Bosun runs without it, and the page
+   then says that it is missing. Nothing needs a restart. `BOSUN_WEB_TOKEN` must be set in `~/.config/bosun/web.env`.
+2. Open the page at an HTTPS address, as `https://bosun.example.com/`: a reverse proxy or a tunnel to `127.0.0.1:8642`,
+   with a login of its own in front, as Bosun has none. Over plain HTTP, as on the server's address on the network, a
+   browser has no service worker, and the section says so. (`http://localhost:8642/` through a forwarded port counts as
+   secure to a browser on a desk.)
+3. On an iPhone or iPad, choose Share, then Add to Home Screen, and open Bosun from there: only the app on the home
+   screen may ask.
+4. Settings → Notifications, the button **Turn on notifications**, and allow them where the browser asks. The token is
+   asked for once. Where a browser cannot, its private window for one, the section says why.
+
+**Turn off** there ends it for that browser alone; the watcher's next push to it is answered as gone, and the server
+forgets it. Clearing the site's data, or removing the app from the home screen, does the same.
+
+Two files are kept in `~/.config/bosun`, each for its user alone (mode 0600): `push-key.pem`, the private key that signs
+each push, made once, at the first look at the section; and `push-subscriptions.json`, the address each browser was
+given by its own push service, and when it was added. Both survive a restart and an install. Keep them as `web.env`:
+the key and an address together can send that browser a push. An address is never logged or printed. A file that cannot
+be read is said, and never replaced; to begin anew, delete both and turn notifications on again in each browser. A
+browser that is subscribed gives its address again each time its page is loaded, so a lost list of addresses heals.
+
+What others see: the push has no text in it, only Bosun's signature and the address of its project, so the push service
+(Apple's, Mozilla's or Google's) learns that something happened, when, and for which browser. The words are fetched by
+the page's service worker (`web/sw.js`) from the page itself, `/api/push/waiting`, as the page fetches all else. So they
+pass whatever the page passes: a proxy or tunnel that ends the HTTPS itself, as Cloudflare's does, can read them, as it
+can read the whole page. Where that fetch fails (the login in front of the page has run out, the server is down), the
+notification says "Bosun: something waits for you", and a click opens the page.
+
+Until #158 the notifications went through ntfy. Its settings, `~/.config/bosun/notify.env`, are no longer read, and the
+file can be deleted.
 
 **On the home screen** (#104). Added to an iPhone's home screen, the page shows Bosun's icon, `web/icon-180.png`
 (`web/icon-512.png` for the manifest, `web/manifest.webmanifest`), and opens full screen, without Safari's bars, the
@@ -889,11 +916,13 @@ the shapes of real ones (`tests/samples/logs/`: cargo's failed tests and failed 
 the tokens and the matching of a transcript to a job, the groups of the page, the ETA at a fixed time, and the resources
 (the settings file, the slots that fit, the token, Claude's usage from a status line, a box's fill, the warnings), and the
 charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start and end, before and during the build,
-the lead time, per milestone, the 15-minute cache of the project), the notification to the owner's phone (sent to a
-stand-in ntfy on `127.0.0.1`, never the network), the sessions outside the queues (on a process table
+the lead time, per milestone, the 15-minute cache of the project), the notifications (sent to a
+stand-in push service on `127.0.0.1`, never the network; the signature checked against its public key, which needs
+`python3-cryptography`), the sessions outside the queues (on a process table
 of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
-ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list) run in node where it is installed; `bosun` itself
+ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list, what Settings → Notifications says and does) and its
+service worker, with stand-ins of a browser, run in node where it is installed; `bosun` itself
 runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`BOSUN_ROOT` points it at a copy of the
 watcher's files). `install.sh` runs in them against a home and roots of their own and stand-ins of `systemctl` and
 `tsp` that record what they are asked (`BOSUN_ROOT`, `BOSUN_OLD_ROOT`). A pull request runs them, and ShellCheck, on Fedora (`.github/workflows/checks.yml`).

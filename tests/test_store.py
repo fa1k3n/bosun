@@ -46,9 +46,30 @@ class Folder(unittest.TestCase):
         s.open()
         return s
 
+    def anew(self):
+        """Another file from here on, so that a case that fails does not touch the next."""
+        self.path = os.path.join(tempfile.mkdtemp(dir=self.dir), 'state', 'bosun.db')
+        self.said.clear()
+
+    def locked(self):
+        """Another program's lock of the file, so that it cannot be opened; what it gives is called to let go."""
+        p = mock.patch.object(store, 'BUSY', 0.02)
+        p.start()
+        self.addCleanup(p.stop)
+        other = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute('BEGIN EXCLUSIVE')
+        return lambda: other.execute('ROLLBACK')
+
     def sql(self, q, *a):
         with contextlib.closing(sqlite3.connect(self.path)) as db, db:
             return db.execute(q, a).fetchall()
+
+    @contextlib.contextmanager
+    def server(self, b):
+        with mock.patch.object(server, 'STORE', b.store), mock.patch.object(server, 'LOADS', b.loads), \
+                mock.patch.object(server, 'SAMPLES', server.Samples(b.store)):
+            yield
 
 
 class Bosun:
@@ -58,7 +79,7 @@ class Bosun:
         self.store = kept
         self.loads = load.Loads(read=lambda host, text: None, say=lambda s: None, store=kept, over=over)
         self.loads.began = began
-        self.loads.adopt(kept.unfinished())
+        self.loads.adopt(kept.unfinished() or ())
 
     def sample(self, t, cpu, pages=10, run=RUN, job=JOB):
         """A sample at t, when the job has used cpu seconds."""
@@ -135,7 +156,7 @@ class Kept(Folder):
         b.run(NOW, NOW + 3600, cores=2.0)
         line = b.series()
         b.loads.keep({}, NOW + 3600)
-        self.assertEqual([json.loads(r[3]) for r in b.store.runs(JOB)[0]], [line])   # at once, before it is written
+        self.assertEqual([r[3] for r in b.store.runs(JOB)[0]], [line])   # at once, before it is written
         b.save()
         rows = self.sql('SELECT start, label, ended, line FROM jobs')
         self.assertEqual([(r[:3], json.loads(r[3])) for r in rows], [((START, RUN[1], NOW + 3595), line)])
@@ -199,6 +220,15 @@ class Restart(Folder):
         b = Bosun(self.store(), began=NOW + 100)
         b.run(NOW + 105, NOW + 120, run=run)
         self.assertEqual(gaps(b.series()), [NOW, NOW + 15])
+
+    def test_two_jobs_of_one_id_and_start_are_told_apart_by_their_label(self):
+        s = self.store()
+        s.job(JOB, (START, 'a'), None, [[NOW, NOW, 0, 0, 1, False]], [])
+        s.job(JOB, (START, 'b'), 5.0, [[NOW, NOW, 0, 0, 2, False]], [])
+        for _ in range(2):   # as they wait, and from the database
+            self.assertEqual([s.find(JOB, (START, x)) for x in ('', 'a', 'aa', 'b', 'c')],
+                             [None, (None, [[NOW, NOW, 0, 0, 1, False]]), None, (5.0, [[NOW, NOW, 0, 0, 2, False]]), None])
+            s.flush()
 
     def test_one_that_ended_meanwhile_gets_its_line_at_the_next_start(self):
         a = Bosun(self.store())
@@ -267,6 +297,320 @@ class Restart(Folder):
         self.assertIsNone(b.series())
 
 
+class Late(Folder):
+    """The database opens late, at a pass of the server (store_pass), after jobs were sampled and ended without it: nothing
+    it has, nor what waits, is lost for the other."""
+
+    def before(self, *jobs):
+        """A Bosun that ran before and wrote, 0 to 595 s, and the lock that keeps the next one from opening."""
+        a = Bosun(self.store())
+        for job, run in jobs or ((JOB, RUN),):
+            for t in range(NOW, NOW + 600, 5):
+                a.loads.wants = None
+                self.one(a, t, job, run)
+        a.save()
+        return a
+
+    @staticmethod
+    def one(b, t, job, run):
+        b.loads.add({'hz': HZ, 'page': PAGE, 'up': t - NOW + 5000, 'scopes': {}, 'panes': {}, 'env': {}, 'procs': {
+            10: {'name': 'x', 'ppid': 1, 'own': (t - NOW + 100) * HZ, 'kids': 0, 'start': 1000, 'pages': 10}}},
+            {job: {'host': None, 'run': run, 'start': run[0], 'pid': 10}}, t)
+
+    def again(self, a):
+        """The next Bosun, which cannot open the file yet."""
+        a.store.close()
+        free = self.locked()
+        b = Bosun(self.store(), began=NOW + 610)
+        self.assertIsNone(b.store.db)
+        return b, free
+
+    def line(self, run=RUN):
+        (ended, line), = self.sql('SELECT ended, line FROM jobs WHERE start = ? AND label = ?', *run)
+        return ended, line and json.loads(line)
+
+    def whole(self, s):
+        """It is the part before, the downtime, and the part after."""
+        self.assertEqual((s[0][0], gaps(s), s[-1][0]), (NOW, [NOW + 595], NOW + 1195))
+
+    def test_a_job_that_ended_before_it_opened_has_its_whole_line(self):
+        b, free = self.again(self.before())
+        with self.server(b):
+            server.store_pass()
+            b.run(NOW + 620, NOW + 1200)
+            b.loads.keep({}, NOW + 1200)
+            server.store_pass()
+            self.assertIsNone(b.store.db)
+            free()
+            for i in range(3):
+                server.store_pass()
+                b.loads.keep({}, NOW + 1210 + i)
+        ended, line = self.line()
+        self.whole(line)
+        self.assertEqual(ended, NOW + 1195)
+        self.assertEqual((b.loads.jobs, b.store.jobs), ({}, {}))
+
+    def test_one_that_runs_has_the_part_before_too(self):
+        b, free = self.again(self.before())
+        with self.server(b):
+            b.run(NOW + 620, NOW + 900)
+            free()
+            server.store_pass()
+            b.run(NOW + 900, NOW + 1200)
+            self.whole(b.series())
+            b.loads.keep({}, NOW + 1200)
+            server.store_pass()
+        self.whole(self.line()[1])
+
+    def test_one_that_ended_while_bosun_was_down_gets_its_line_then(self):
+        a = self.before((JOB, RUN), ('builds/8', (START, 'other')))
+        b, free = self.again(a)
+        with self.server(b):
+            b.run(NOW + 620, NOW + 700)
+            free()
+            server.store_pass()
+            b.sample(NOW + 700, 800)
+            server.store_pass()
+        self.assertEqual(self.line((START, 'other'))[0], NOW + 595)
+
+    def test_one_written_as_ended_that_ran_on_is_joined_not_replaced(self):
+        for thinned in (False, True):   # its buckets there, or past their time: its line alone
+            with self.subTest(thinned=thinned):
+                self.anew()
+                a = self.before()
+                a.loads.keep({}, NOW + 600)
+                a.save()
+                old = self.line()[1]
+                if thinned:
+                    a.store.db.execute('UPDATE jobs SET buckets = NULL')
+                b, free = self.again(a)
+                with self.server(b):
+                    b.run(NOW + 620, NOW + 1200)
+                    free()
+                    server.store_pass()
+                    self.whole(b.series())
+                    b.loads.keep({}, NOW + 1200)
+                    server.store_pass()
+                new = self.line()[1]
+                self.whole(new)
+                self.assertEqual(new[0], old[0])
+                self.assertAlmostEqual(max(p[1] or 0 for p in new), 1.0, delta=0.02)
+
+    def test_a_part_before_that_could_not_be_read_as_the_job_came_back_is_joined_later(self):
+        a = self.before()
+        a.loads.keep({}, NOW + 600)
+        a.save()
+        with self.server(a):
+            with mock.patch.object(a.store, 'find', lambda *x: None):
+                a.run(NOW + 620, NOW + 900)
+            a.save()   # a batch between never takes the line away
+            self.assertEqual(self.line()[1][0][0], NOW)
+            server.store_pass()
+            a.run(NOW + 900, NOW + 1200)
+            a.loads.keep({}, NOW + 1200)
+            server.store_pass()
+        self.whole(self.line()[1])
+
+    def test_what_is_unfinished_is_asked_for_until_it_is_read(self):
+        self.before().store.close()
+        b = Bosun(self.store())
+        b.loads.jobs.clear()
+        b.store.fresh = True
+        with self.server(b):
+            with mock.patch.object(b.store, 'unfinished', lambda: None):   # the read failed
+                server.store_pass()
+            self.assertEqual(b.loads.series(), {})
+            server.store_pass()
+        self.assertEqual(b.series()[-1][0], NOW + 595)
+
+    def test_the_hosts_samples_go_both_ways(self):
+        now = int(time.time())
+        a = self.store()
+        a.host({'t': now - 300, 'load1': 1.0})
+        a.flush()
+        a.close()
+        free = self.locked()
+        b = Bosun(self.store())
+        with self.server(b):
+            server.SAMPLES.take({}, {})
+            free()
+            b.store.host_rows.clear()   # as after a database that was replaced: what was written is in memory alone
+            server.store_pass()
+            self.assertEqual(server.SAMPLES.data[0], {'t': now - 300, 'load1': 1.0})
+            self.assertEqual(len(server.SAMPLES.data), 2)
+            self.assertEqual(b.store.hosts(0), list(server.SAMPLES.data))
+
+
+BAD = ("CAST(x'00' AS TEXT)", "CAST(x'5bff5d' AS TEXT)", "x'ff00'", "''", "'{}'", "'[[1]]'", "'[[1,1,0,0,\"x\",false]]'", "'[[NaN,1,0,0,1,false]]'",
+       "'[[1e999,1,0,0,1,false]]'", "'[[1,1e300,0,0,1,false]]'", "'[null]'", "'7'", "'[[5,\"a\",1]]'", '9e999', "replace(hex(zeroblob(100000)), '00', '[')")
+
+
+class Damaged(Folder):
+    """A value that cannot be read, in any column, at the start and later, costs its own row and nothing else."""
+
+    def filled(self):
+        b = Bosun(self.store())
+        for job, label in (('builds/1', 'bad'), ('builds/2', 'good'), ('builds/3', 'bad ended'), ('builds/4', 'good ended')):
+            for t in (NOW, NOW + 5, NOW + 10):
+                b.loads.wants = None
+                Late.one(b, t, job, (START, label))
+        b.loads.keep({j: {'run': b.loads.jobs[j]['run']} for j in ('builds/1', 'builds/2')}, NOW + 10)
+        for i in range(4):
+            b.store.host({'t': NOW + 30 * i, 'load1': 1.0, 'slots': {'builds': i}})
+        b.save()
+        return b
+
+    def test_in_a_job_of_the_database(self):
+        for col in ('job', 'start', 'label', 'late', 'ended', 'buckets', 'line'):
+            for bad in BAD:
+                with self.subTest(col=col, bad=bad[:40]):
+                    self.anew()
+                    self.filled().store.close()
+                    self.sql(f"UPDATE jobs SET {col} = {bad} WHERE label LIKE 'bad%'" if col not in ('job', 'start', 'label') else
+                             f"UPDATE OR REPLACE jobs SET {col} = {bad} WHERE label = 'bad'")
+                    self.said.clear()
+                    b = Bosun(self.store())
+                    with self.server(b):
+                        self.assertIn('builds/2', b.loads.series())
+                        json.dumps(b.loads.series(), allow_nan=False)
+                        b.loads.keep({}, NOW + 20)
+                        server.store_pass()
+                        got = server.ended_loads([f'builds/{i}@{START}' for i in range(1, 5)])
+                        json.dumps(got, allow_nan=False)
+                        self.assertEqual([len(got['jobs'][f'builds/{i}@{START}']) for i in (2, 4)], [3, 3])
+                        self.assertFalse(b.store.db.in_transaction)
+                    self.assertLessEqual(len(self.said), 1, self.said)
+                    self.assertEqual([n for n in os.listdir(os.path.dirname(self.path)) if 'corrupt' in n], [])
+
+    def test_it_is_said_and_the_page_is_told_that_nothing_is_kept(self):
+        self.filled().store.close()
+        self.sql("UPDATE jobs SET buckets = CAST(x'00' AS TEXT), line = CASE WHEN line IS NOT NULL THEN CAST(x'ff' AS TEXT) END WHERE label LIKE 'bad%'")
+        self.said.clear()
+        b = Bosun(self.store())
+        with self.server(b):
+            got = server.ended_loads([f'builds/1@{START}', f'builds/3@{START}'])
+        self.assertEqual(got, {'jobs': {f'builds/1@{START}': None, f'builds/3@{START}': None}, 'open': True})
+        self.assertEqual(len(self.said), 1, self.said)
+        self.assertIn('cannot be read', self.said[0])
+
+    def test_one_that_comes_later(self):
+        b = self.filled()
+        for bad in BAD:
+            b.store.db.execute(f"UPDATE jobs SET buckets = {bad}, line = NULL WHERE label = 'bad'")
+            b.store.db.execute(f'UPDATE host SET data = {bad} WHERE t = ?', (NOW + 30,))
+            self.assertIsNone(b.store.find('builds/1', (START, 'bad')), bad[:40])
+            self.assertEqual([x[0] for x in b.store.unfinished()], ['builds/2'])
+            self.assertEqual([x['t'] for x in b.store.hosts(0)], [NOW, NOW + 60, NOW + 90])
+
+    def test_a_job_that_runs_begins_its_row_anew(self):
+        b = self.filled()
+        b.store.close()
+        self.sql("UPDATE jobs SET buckets = '[' WHERE label = 'bad'")
+        c = Bosun(self.store())
+        with self.server(c):
+            c.run(NOW + 100, NOW + 200, job='builds/1', run=(START, 'bad'))
+            server.store_pass()
+        self.assertIn((('builds/1', (START, 'bad'))), [x[:2] for x in c.store.unfinished()])
+
+    HOST = ['{"t":%d,"load1":"x"}', '{"t":%d,"load1":null}', '{"t":%d,"load1":NaN}', '{"t":%d,"slots":{"builds":"x"}}', '{"t":%d,"slots":[1]}',
+            '{"t":%d,"load1":1e400}', '{"t":1,"load1":1}']
+
+    def test_in_a_sample_of_the_host(self):
+        for bad in [*BAD, *(f"'{x % (NOW + 30) if '%' in x else x}'" for x in self.HOST)]:
+            with self.subTest(bad=bad[:40]):
+                self.anew()
+                self.filled().store.close()
+                self.sql(f'UPDATE host SET data = {bad} WHERE t = {NOW + 30}')
+                s = self.store()
+                with mock.patch.object(server.time, 'time', return_value=NOW + 100):
+                    samples = server.Samples(s)
+                    json.dumps(samples.series(24), allow_nan=False)
+                self.assertEqual([x['t'] for x in samples.data], [NOW, NOW + 60, NOW + 90])
+                s.thin(NOW + 40 * DAY)   # and what is past its time goes, the jobs' samples too
+                self.assertFalse(s.db.in_transaction)
+                self.assertEqual(self.sql('SELECT count(*) FROM samples'), [(0,)])
+                self.assertEqual(s.hosts(0), [{'t': NOW + 90, 'load1': 1.0, 'slots': {'builds': 3}}])
+                s.host({'t': NOW + 300})
+                self.assertTrue(s.flush())
+
+    def test_an_hour_with_none_that_can_be_read_is_no_trouble(self):
+        s = self.filled().store
+        s.db.execute("UPDATE host SET data = '['")
+        s.thin(NOW + 40 * DAY)
+        self.assertEqual(self.sql('SELECT count(*) FROM host'), [(0,)])
+
+    def test_whatever_goes_wrong_no_transaction_stays_open(self):
+        b = self.filled()
+        for fault in (ValueError, TypeError, RecursionError):
+            b.sample(NOW + 100, 200, job='builds/2', run=(START, 'good'))
+            with mock.patch.object(b.store, '_write', side_effect=fault('x')):
+                self.assertFalse(b.save())
+            self.assertFalse(b.store.db.in_transaction)
+            with mock.patch.object(store, 'merged', side_effect=fault('x')):
+                b.store.thin(NOW + 40 * DAY)
+            self.assertFalse(b.store.db.in_transaction)
+            self.assertEqual(self.sql('SELECT count(*) FROM samples'), [(0,)])   # the jobs' part does not wait for the host's
+            self.assertTrue(b.save())
+
+    def test_a_damaged_schema_is_a_corrupt_file(self):
+        for what in ("'buckets TEXT', 'bucketz TEXT'", "', UNIQUE (job, start, label)', ''"):
+            self.anew()
+            self.filled().store.close()
+            with contextlib.closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+                db.execute('PRAGMA writable_schema = ON')
+                db.execute(f"UPDATE sqlite_master SET sql = replace(sql, {what}) WHERE name = 'jobs'")
+            self.said.clear()
+            s = self.store()
+            s.job(JOB, RUN, None, [[NOW, NOW, 0, 0, 1, False]], [])
+            self.assertTrue(s.flush(), self.said)
+            self.assertIn('is moved to', self.said[0])
+
+    def test_another_programs_database_is_left_alone(self):
+        os.makedirs(os.path.dirname(self.path))
+        self.sql('CREATE TABLE jobs (name TEXT)')
+        self.assertIsNone(self.store().db)
+        self.assertEqual(self.sql('SELECT sql FROM sqlite_master'), [('CREATE TABLE jobs (name TEXT)',)])
+
+    def test_a_line_of_samples_jsonl(self):
+        with open(self.jsonl, 'w') as f:
+            f.write('\n'.join([json.dumps({'t': NOW}), '[' * 100000, '{"t":1,"load1":"x"}', json.dumps({'t': NOW + 30})]) + '\n')
+        self.assertEqual(self.store().hosts(0), [{'t': NOW}, {'t': NOW + 30}])
+
+    def test_a_samples_jsonl_that_cannot_be_read_keeps_no_database_shut(self):
+        os.makedirs(self.jsonl)
+        s = self.store()
+        self.assertIsNotNone(s.db)
+        os.rmdir(self.jsonl)
+        s.close()
+        with open(self.jsonl, 'w') as f:
+            f.write(json.dumps({'t': NOW}) + '\n')
+        self.assertEqual(self.store().hosts(0), [{'t': NOW}])   # it was not read in, so it is asked again
+
+    def test_the_server_starts_on_it_each_time(self):
+        with mock.patch.object(store, 'time', mock.Mock(wraps=time)):
+            self.filled().store.close()
+        self.sql("UPDATE jobs SET buckets = CAST(x'00' || buckets AS TEXT) WHERE label = 'bad'")
+        self.sql("UPDATE host SET data = CAST(x'00' AS TEXT) WHERE t = ?", NOW)
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith('BOSUN_')}, 'BOSUN_ROOT': self.dir, 'BOSUN_CONFIG': self.dir, 'BOSUN_DB': self.path,
+               'BOSUN_PROC': NO_PROC, 'BOSUN_CHECKOUT': NO_PROC, 'HOME': self.dir}
+        for _ in range(2):
+            with socket.socket() as s:
+                s.bind(('127.0.0.1', 0))
+                env['BOSUN_WEB_PORT'] = str(s.getsockname()[1])
+            p = subprocess.Popen([sys.executable, os.path.join(WEB, 'server.py')], env=env, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(p.stderr.close)
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+            said = ''
+            while 'Ctrl-c' not in said:
+                line = p.stderr.readline()
+                self.assertTrue(line, f'the server ended: {said}')
+                said += line
+            p.send_signal(signal.SIGTERM)
+            self.assertEqual(p.wait(20), 0)
+            self.assertIn('cannot be read', said)
+
+
 class Thinned(Folder):
     def test_a_jobs_samples_go_after_30_days_and_its_line_stays(self):
         b = Bosun(self.store())
@@ -279,7 +623,7 @@ class Thinned(Folder):
         self.assertEqual(self.sql('SELECT count(*) FROM samples'), [(21,)])
         b.store.thin(NOW + 31 * DAY)
         self.assertEqual(self.sql('SELECT t FROM samples'), [(NOW + 20 * DAY,)])
-        self.assertEqual([json.loads(r[3]) for r in b.store.runs(JOB)[0]], [line])
+        self.assertEqual([r[3] for r in b.store.runs(JOB)[0]], [line])
 
     def test_a_job_that_runs_for_longer_keeps_its_whole_line(self):
         b = Bosun(self.store())
@@ -441,12 +785,6 @@ class Bad(Folder):
         self.assertTrue(self.said)
         b.store.close()
         self.assertEqual(Bosun(self.store()).series(), b.series())
-
-    @contextlib.contextmanager
-    def server(self, b):
-        with mock.patch.object(server, 'STORE', b.store), mock.patch.object(server, 'LOADS', b.loads), \
-                mock.patch.object(server, 'SAMPLES', server.Samples(b.store)):
-            yield
 
     def test_a_locked_one_is_said_once_and_written_when_it_is_free(self):
         b = self.filled(10)
@@ -614,6 +952,19 @@ class Page(Folder):
         self.ended('sessions/2', row['start'] - 90000, 'issue-2', row['start'] - 80000)   # an earlier run of its id
         self.ended('sessions/2', row['start'] + 1, 'issue-77', row['end'])
         self.assertEqual(self.get(k)[1]['jobs'], {k: None})
+
+    def test_a_line_written_while_the_page_asks_is_there(self):
+        self.kept.job('builds/6', (1000, 'a'), None, [], [], self.LINE, 1100)
+        real, flushed = self.kept._do, []
+
+        def do(act, default):   # a whole batch is written right after the first read of the database
+            got = real(act, default)
+            if not flushed:
+                flushed.append(1)
+                self.kept.flush()
+            return got
+        with mock.patch.object(self.kept, '_do', do):
+            self.assertEqual(self.get('builds/6@1000')[1]['jobs'], {'builds/6@1000': self.LINE})
 
     def test_one_not_known_to_have_ended_yet_is_left_out(self):
         self.kept.job('builds/8', (1000, 'a'), None, [[1, 1, 0, 0, 1, False]], [])

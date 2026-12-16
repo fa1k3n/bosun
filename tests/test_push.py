@@ -335,6 +335,24 @@ class Owed(Folder):
         self.assertEqual(sum(1 for g in s.got if g['path'].endswith('/hung')), 1)
         self.assertEqual(push.owe(rows, set())[0], {s.endpoint('hung'): rows})
 
+    def test_one_that_refuses_is_asked_once_a_pass_and_its_rows_stay_owed(self):
+        for status in (429, 403, 500):
+            with self.subTest(status=status):
+                s = self.service(status)
+                subscribe(self.dir, s.endpoint())
+                owed, _ = push.owe(['a', 'b', 'c'], set())
+                said = list(push.deliver(owed))
+                self.assertEqual(len(s.got), 1)
+                self.assertEqual(sorted(said), [(i, f'HTTP {status}') for i in 'abc'])
+                self.assertEqual(push.owe(['a', 'b', 'c'], set())[0], {s.endpoint(): ['a', 'b', 'c']})
+
+    def test_the_file_is_on_the_disk_before_it_takes_its_place(self):
+        did, sync, move = [], os.fsync, os.replace
+        with mock.patch.object(push.os, 'fsync', lambda fd: (did.append('fsync'), sync(fd))), \
+                mock.patch.object(push.os, 'replace', lambda a, b: (did.append('replace'), move(a, b))):
+            push.add('https://web.push.example/x')
+        self.assertEqual(did, ['fsync', 'replace'])
+
     def test_a_push_that_could_not_be_remembered_is_not_sent(self):
         s = self.service()
         subscribe(self.dir, s.endpoint())

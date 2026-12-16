@@ -258,6 +258,14 @@ class Run(unittest.TestCase):
                           'return [did, pushStatus(pushView()).text, inBrowser];')
         self.assertEqual(got, [[], 'Off in this browser.', None])
 
+    def test_turn_off_is_remembered_before_the_browser_is_asked(self):
+        # the page may be closed before the browser answers; where it refuses, they are still on
+        for answer, after in (('true', None), ('Promise.reject(new Error("no"))', '1')):
+            got = self.run_js('await loadPush(); turnOnPush(); await settle(); const at = () => localStorage.getItem(PUSH_KEY);'
+                              f'const was = at(); let mid; pushState.sub.unsubscribe = async () => {{ mid = at(); return {answer}; }};'
+                              'await turnOffPush(); return [was, mid, at()];')
+            self.assertEqual(got, ['1', None, after])
+
     def test_one_never_turned_on_here_is_not_made(self):
         self.assertEqual(self.run_js('env.permission = "granted"; await healPush(); return did;'), [])
 

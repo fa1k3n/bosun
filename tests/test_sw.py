@@ -161,6 +161,10 @@ class Worker(unittest.TestCase):
                           'return [w.focused, w.posted, w.opened, w.matched];')
         self.assertEqual(got, [1, [{'open': 'job/sessions/60'}], [], {'type': 'window', 'includeUncontrolled': True}])
 
+    def test_a_tap_on_the_plain_one_brings_an_open_page_forward(self):
+        got = self.run_js('const w = world({ windows: [1] }); await w.click({ open: null }); return [w.focused, w.posted, w.opened];')
+        self.assertEqual(got, [1, [], []])
+
     def test_a_window_that_cannot_be_focused_gives_a_new_one(self):
         got = self.run_js('const w = world({ windows: ["stuck"] }); await w.click({ open: "job/sessions/60" }); return w.opened;')
         self.assertEqual(got, ['/#job/sessions/60'])

@@ -241,7 +241,7 @@ class Send(Folder):
         s = self.service(paths={f'/{SECRET}/old': 410, f'/{SECRET}/ill': 500})
         os.makedirs(self.dir)
         subscribe(self.dir, s.endpoint('old'), s.endpoint('ill'), s.endpoint('phone'))
-        self.assertEqual(push.to_all(push.endpoints()), (1, None))
+        self.assertEqual(push.to_all(push.endpoints()), (1, 1, 'HTTP 500'))   # taken, failed, why; one gone is neither
         self.assertEqual(len(s.got), 3)
         self.assertEqual(push.endpoints(), [s.endpoint('ill'), s.endpoint('phone')])
 
@@ -249,7 +249,7 @@ class Send(Folder):
         s = self.service(500)
         os.makedirs(self.dir)
         subscribe(self.dir, s.endpoint())
-        self.assertEqual(push.to_all(push.endpoints()), (0, 'HTTP 500'))
+        self.assertEqual(push.to_all(push.endpoints()), (0, 1, 'HTTP 500'))
         self.assertEqual(push.endpoints(), [s.endpoint()])
 
 

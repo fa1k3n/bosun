@@ -123,8 +123,8 @@ class Run(unittest.TestCase):
     def test_where_it_cannot_it_says_why_and_offers_nothing(self):
         for p, words in (
                 ({'here': False, 'phone': True}, ('home screen', 'HTTPS')),
-                ({'here': False, 'secure': False}, ('HTTPS',)),
-                ({'here': False}, ('This browser',)),
+                ({'here': False, 'secure': False}, ('HTTPS', 'https address')),
+                ({'here': False}, ('This browser', 'private window')),
                 ({'permission': 'denied'}, ("phone's settings",)),
                 ({'loaded': False}, ('Loading',)),
                 ({'error': 'python3-cryptography is not installed', 'key': False}, ('python3-cryptography is not installed',)),
@@ -135,6 +135,33 @@ class Run(unittest.TestCase):
                 self.assertEqual((s['on'], s['off']), (False, False))
                 for w in words:
                     self.assertIn(w, s['text'])
+
+    def test_plain_http_is_said_first_whatever_the_browser(self):
+        # the page opened on the network by its plain address: no service worker there, on a desk or a phone
+        desk = self.status(here=False, secure=False)
+        self.assertEqual(self.status(here=False, secure=False, phone=True), desk)
+        self.assertEqual(self.status(here=True, secure=False), desk)
+        self.assertNotIn('home screen', desk['text'])
+
+    def test_the_three_reasons_are_three_texts_and_none_is_empty(self):
+        texts = {self.status(here=False, **p)['text'] for p in ({'secure': False}, {'phone': True}, {})}
+        self.assertEqual(len(texts), 3)
+        self.assertNotIn('', texts)
+
+    def test_a_desktop_browser_is_offered_the_button_as_the_phone_is(self):
+        for ua in ('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0',
+                   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+                   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)'):
+            got = self.run_js(f'navigator.userAgent = {json.dumps(ua)}; await loadPush(); const ok = pushStatus(pushView());'
+                              'window.isSecureContext = false; delete navigator.serviceWorker; return [ok, pushStatus(pushView())];')
+            self.assertEqual((got[0]['on'], got[0]['text']), (True, 'Off in this browser.'), ua)
+            self.assertIs(got[1]['on'], False)
+            self.assertIn('HTTPS', got[1]['text'])
+
+    def test_what_is_refused_is_allowed_again_in_the_browser_or_the_phone(self):
+        text = self.status(permission='denied')['text']
+        self.assertIn("this browser's settings", text)
+        self.assertIn("phone's settings", text)
 
     def test_what_this_browser_has(self):
         here = self.run_js('const a = pushHere(); delete window.PushManager; const b = pushHere();'

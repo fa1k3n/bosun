@@ -31,6 +31,13 @@ class Once(unittest.TestCase):
         self.assertFalse(notify.told({**row, 'stopped': NOW}, log))           # the same id again, after the queue began anew
         self.assertFalse(notify.told(row, []))
 
+    def test_once_where_some_browsers_failed_too(self):
+        row = {'label': 'issue-651', 'id': 70, 'stopped': NOW - 600}
+        log = eta.parse_log("2026-12-09T09:55:00+00:00 issue-651: s70 waits for you; notified the owner's phone "
+                            '(1 of 2 failed: HTTP 500)\n')
+        self.assertTrue(notify.told(row, log))
+        self.assertFalse(notify.said(row, log, notify.FAILED))
+
 
 class Rows(unittest.TestCase):
     def test_the_same_rows_as_the_page(self):
@@ -196,8 +203,18 @@ class Watch(unittest.TestCase):
         self.sender.paths[f'/{SECRET}/ill'] = 500
         self.on(self.sender.endpoint('ill'), self.sender.endpoint('phone'))
         self.watch()
-        self.assertEqual(self.waits(), ["issue-651: s70 waits for you; notified the owner's phone"])
+        self.watch()   # the row is notified: the one that failed is not asked again for it
+        self.assertEqual(self.waits(), ["issue-651: s70 waits for you; notified the owner's phone (1 of 2 failed: HTTP 500)"])
+        self.assertEqual([g['path'] for g in self.sender.got], [f'/{SECRET}/ill', f'/{SECRET}/phone'])
         self.assertEqual(len(self.endpoints()), 2)
+
+    def test_one_gone_and_one_failing_do_not_keep_the_others_from_theirs(self):
+        self.sender.paths.update({f'/{SECRET}/old': 410, f'/{SECRET}/ill': 500})
+        self.on(*(self.sender.endpoint(x) for x in ('old', 'ill', 'phone', 'desk')))
+        self.watch()
+        self.assertEqual([g['path'].split('/')[-1] for g in self.sender.got], ['old', 'ill', 'phone', 'desk'])
+        self.assertEqual(self.waits(), ["issue-651: s70 waits for you; notified the owner's phone (1 of 3 failed: HTTP 500)"])
+        self.assertEqual(len(self.endpoints()), 3)
 
     def test_one_that_is_gone_is_removed_and_nothing_is_said_sent(self):
         for status in (404, 410):

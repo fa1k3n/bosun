@@ -59,7 +59,7 @@ class Pure(unittest.TestCase):
         self.assertNotIn('md:hidden', with_bar)   # no ETA, nothing under the bar
         without = self.run_js(f'barCell({{ start: {t - 600} }})')
         self.assertNotIn('data-bar', without)
-        self.assertRegex(without, r'<span class="md:hidden"><span data-since="%d"' % (t - 600))
+        self.assertRegex(without, r'<span class="md:hidden[^"]*"><span data-since="%d"' % (t - 600))
 
     def test_the_bar_is_shorter_on_a_phone(self):
         bar = self.run_js(f'progress({{ start: {int(time.time())}, median: 2400 }})')

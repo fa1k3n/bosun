@@ -252,7 +252,7 @@ reading its exit status, is meeting wb as a process. Each read beyond is a diffe
   project of defects; Connect with GitHub lists an account's repositories. It writes the bot's comments `[enqueued]`, `[started]`, `[dequeued]` and `[planned]`, assigns
   and unassigns the bot, and clears a review requested from the bot.
 - **tmux** ("What Bosun asks of tmux"): `new-window`, `send-keys`, `capture-pane`, `list-windows`, `list-panes`,
-  `display-message`, `kill-window`, `attach`; on a backend also `has-session` and `new-session`. It types into a
+  `display-message`, `kill-window`, `attach`, and `has-session` and `new-session`, here and on a backend. It types into a
   window: a session's command, `wb start planner`, Escape and `/exit`, a note to a draft's session.
 - **task-spooler** ("What Bosun asks of task-spooler"): `-L -l -i -p -S -r -k -U -w -o -C`, each listing read whole
   within 10 seconds. The server asks only `-l -i -p -S`.

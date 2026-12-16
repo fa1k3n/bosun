@@ -39,8 +39,10 @@ h=$1; shift; c="$*"
 case $c in
   *bosun-check*) printf '%s\\n' "$c" > "$BOSUN_ROOT/check-script"; cat "$BOSUN_TEST_HOSTS/$h.check" ;;
   "cat > "*) cat > "$BOSUN_ROOT/copied" ;;
-  *new-window*) echo @7 ;;
-  *"list-windows -a"*) [ -e "$BOSUN_ROOT/gone" ] || { : > "$BOSUN_ROOT/gone"; echo @7; } ;;
+  *new-window*) echo "@7 4242 4000" ;;   # the window, its pane's pid and the server's
+  *4242/cgroup*) echo tmux-spawn-1.scope ;;   # the pane's scope, which ends well: the journal has nothing of it
+  *4000/cgroup*|*journalctl*) ;;
+  *"list-windows -a"*) [ -e "$BOSUN_ROOT/gone" ] || { : > "$BOSUN_ROOT/gone"; echo "4000 @7"; } ;;
   *display-message*) echo bash ;;
   *"stat -c %Y"*) sh -c "$c" ;;
   *) echo "on $h: $c" ;;

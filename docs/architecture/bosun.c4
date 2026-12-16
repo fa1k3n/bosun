@@ -263,7 +263,7 @@ model {
   }
   bosun.queues -> taskSpooler 'is three servers of'
   bosun.command -> tmux "opens windows, types a session's command and wb start planner, sends /exit, reads, attaches" {
-    technology 'tmux new-window, send-keys, capture-pane, list-windows, display-message, kill-window, attach'
+    technology 'tmux has-session, new-session, new-window, send-keys, capture-pane, list-windows, display-message, kill-window, attach'
   }
   bosun.command -> backends 'places sessions and builds; copies a brief; opens, reads, stops and attaches there' {
     technology 'ssh'

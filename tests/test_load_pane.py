@@ -1,5 +1,5 @@
-"""The load in a job's pane (#162): the row's line, larger, with its scales and the time, from the samples the row has. CI
-has no browser: the script's pure parts run in node where it is installed, the rest is read as text."""
+"""The load in a job's pane (#162): the row's line, larger, with its scales and the time, from the samples the row has; and
+of a job that ended, in History and in its pane, the line the server keeps (#166), asked for once. CI has no browser: the script's pure parts run in node where it is installed, the rest is read as text."""
 import html
 import json
 import re
@@ -23,9 +23,11 @@ class Pure(unittest.TestCase):
     def setUpClass(cls):
         js = read('app.js')
         cls.lib = '\n'.join(
-            [ESC, 'let skew = 0, loads = {}, loadsOf = null;'] +
-            [const(js, n) for n in ('now', 'CW', 'coresText', 'QUEUE', 'RES_COLOUR', 'resColour', 'h3', 'goneLoads', 'LOADS_GONE')] +
-            [function(js, n) for n in ('at', 'frame', 'memText', 'spanText', 'loadOf', 'loadLines', 'sparkline', 'newLoads', 'loadsFor', 'loadPane')])
+            [ESC, 'let skew = 0, loads = {}, loadsOf = null, loadsOpen = true;'] +
+            [const(js, n) for n in ('now', 'CW', 'coresText', 'QUEUE', 'RES_COLOUR', 'resColour', 'h3', 'goneLoads', 'LOADS_GONE',
+                                        'keptLoads', 'askedLoads', 'LOADS_ASK', 'LOADS_KEPT', 'runKey', 'NOT_KEPT', 'loadCell')] +
+            [function(js, n) for n in ('at', 'frame', 'memText', 'spanText', 'loadOf', 'loadLines', 'sparkline', 'newLoads', 'loadsFor', 'loadPane',
+                                        'missingLoads', 'takeLoads')])
 
     def setUp(self):
         self.t = time.time()
@@ -129,21 +131,87 @@ class Pure(unittest.TestCase):
         for _, p in self.lines(s):   # and the time after it, to the end, is blank
             self.assertAlmostEqual(p[-1][0], 288 * 600 / 11400, delta=0.5)
 
-    def test_after_a_restart_of_bosun_it_is_not_kept(self):
-        done = f'loadPane({self.job(state="finished", end=self.t)})'
-        for steps in ((self.send({'builds/7': self.points}), self.send({}), self.send({}, '2')),   # ended, then the restart
-                      (self.send({'builds/7': self.points}), self.send({}, '2'))):                 # ended with it
-            s = self.run_js(*steps, done)
-            self.assertNotIn('<svg', s)
-            self.assertIn(NOT_KEPT, self.text(s))
+    # ---- the line the server keeps of it (#166) ----
+    def kept(self, points, start=600, of='builds/7', **more):
+        """The server's answer of the job's line; None where it keeps nothing of it."""
+        return f'takeLoads({json.dumps({"jobs": {f"{of}@{int(self.t - start)}": points}, "open": True, **more})})'
+
+    def test_after_a_restart_of_bosun_its_line_is_the_servers(self):
+        done = self.job(state='finished', end=self.t)
+        s, row = self.run_js(self.send({'builds/7': self.points}), self.send({}, '2'), self.kept(self.points), f'[loadPane({done}), loadCell({done}, true)]')
+        self.assertEqual((len(self.lines(s)), len(self.lines(row))), (2, 2))
+        self.assertRegex(self.text(s), r'\|2\.0 cores\|1\.0\|0\|')
+        for x in (s, html.unescape(row)):
+            self.assertIn('At its end: CPU 0.5 cores', x)
+            self.assertNotIn('Now', x)
+            self.assertNotIn('opacity-40', x)
+
+    def test_a_row_of_long_ago_does_not_fade_nor_say_now(self):
+        pts = [[p[0] - 9000, *p[1:]] for p in self.points]
+        d = {'queue': 'builds', 'id': 7, 'start': int(self.t - 9600), 'end': self.t - 9000}
+        s = self.run_js(self.kept(pts, start=9600), f'loadCell({json.dumps(d)}, true)')
+        self.assertIn('At its end', s)
+        self.assertNotIn('opacity-40', s)
+
+    def test_one_with_nothing_kept_says_so(self):
+        done = self.job(state='finished', end=self.t)
+        s, row = self.run_js(self.kept(None), f'[loadPane({done}), loadCell({done}, true)]')
+        for x in (s, row):
+            self.assertNotIn('<svg', x)
+            self.assertIn(NOT_KEPT, html.unescape(x))
+
+    def test_one_not_answered_yet_is_not_said_to_be_lost(self):
+        s, row = self.run_js(f'[loadPane({self.job(state="finished", end=self.t)}), loadCell({self.job(state="finished", end=self.t)}, true)]')
+        for x in (s, row):
+            self.assertNotIn(NOT_KEPT, x)
+            self.assertNotIn('<svg', x)
+
+    def test_a_database_that_does_not_answer_is_said(self):
+        s = self.run_js('takeLoads({"jobs": {}, "open": false})', f'loadPane({self.job(state="finished", end=self.t)})')
+        self.assertIn('database', self.text(s))
+
+    def test_one_of_a_single_sample_has_no_line(self):
+        s = self.run_js(self.kept(self.points[:1]), f'loadPane({self.job(state="finished", end=self.t)})')
+        self.assertIn('second sample', self.text(s))
+
+    def test_a_row_that_runs_is_live_whatever_is_kept(self):
+        s = self.run_js(self.send({'builds/7': self.points}), f'loadCell({self.job()}, false)')
+        self.assertIn('data-load="builds/7"', s)
+        self.assertIn('Now:', s)
+
+    def test_the_page_asks_for_each_ended_job_once(self):
+        rows = [{'queue': 'builds', 'id': i, 'start': 1000 + i, 'end': 2000} for i in range(250)] + [{'queue': 'builds', 'id': 999, 'start': None}]
+        n, first, then, left = self.run_js(
+            f'const rows = {json.dumps(rows)}, a = missingLoads(rows, 1)',
+            'takeLoads({ open: true, jobs: Object.fromEntries(a.map((k) => [k, null])) })',
+            'const b = missingLoads(rows, 1); takeLoads({ open: true, jobs: Object.fromEntries(b.map((k) => [k, [[1, null, 1]]])) })',
+            'const c = missingLoads(rows, 1); takeLoads({ open: true, jobs: Object.fromEntries(c.map((k) => [k, null])) })',
+            '[[a.length, b.length, c.length], a[0], a.filter((k) => b.includes(k)), missingLoads(rows, 1)]')
+        self.assertEqual((n, first, then, left), ([100, 100, 50], 'builds/0@1000', [], []))
+
+    def test_one_not_ready_is_asked_again_and_not_at_every_sample(self):
+        row = json.dumps([{'queue': 'builds', 'id': 7, 'start': 1000, 'end': 2000}])
+        got = self.run_js(f'const rows = {row}', '[0, 5, 10, 15, 20, 45, 50, 80].map((t) => missingLoads(rows, t).length)')
+        self.assertEqual(got, [1, 1, 1, 0, 0, 1, 0, 1])
+
+    def test_what_is_kept_of_the_servers_lines_is_bounded(self):
+        many = {f'builds/{i}@1': None for i in range(1500)}
+        self.assertLessEqual(self.run_js(f'takeLoads({json.dumps({"jobs": many, "open": True})})', 'keptLoads.size'), 1000)
+
+    def test_a_restart_asks_again_for_what_was_not_kept(self):
+        row = json.dumps([{'queue': 'builds', 'id': 7, 'start': int(self.t - 600), 'end': self.t}])
+        self.assertEqual(self.run_js(self.send({}), self.kept(None), self.send({}, '2'), f'missingLoads({row}, 1).length'), 1)
 
     def test_a_stream_that_was_lost_and_is_back_keeps_it(self):
         s = self.run_js(self.send({'builds/7': self.points}), self.send({}), self.send({}), f'loadPane({self.job(state="finished", end=self.t)})')
         self.assertIn('<svg', s)
 
     def test_an_id_used_again_never_shows_another_jobs_line(self):
-        s = self.run_js(self.send({'builds/7': self.points}), self.send({}), f'loadPane({self.job(state="finished", start=-60, end=self.t + 90)})')
-        self.assertIn(NOT_KEPT, self.text(s))
+        for start, end in ((-60, self.t + 90), (9000, self.t - 8000)):   # the line is of the run before it, or of the one after
+            s = self.run_js(self.send({'builds/7': self.points}), self.send({}), self.kept(None, start=start),
+                            f'loadPane({self.job(state="finished", start=start, end=end)})')
+            self.assertNotIn('<svg', s)
+            self.assertIn(NOT_KEPT, self.text(s))
 
     def test_what_is_kept_is_bounded(self):
         many = {f'builds/{i}': self.points for i in range(300)}
@@ -159,6 +227,12 @@ class Text(unittest.TestCase):
         self.assertIn('[data-load-pane]', draw)
         self.assertIn('morph(', draw)
         self.assertNotIn('innerHTML', draw)
+
+    def test_the_servers_lines_are_asked_for_as_the_rows_the_pane_and_the_samples_come(self):
+        js = read('app.js')
+        for f in ('drawTables', 'renderDetail', 'drawLoads'):
+            self.assertIn('askLoads()', function(js, f), f)
+        self.assertIn("fetch('/api/loads?jobs='", js)
 
 
 if __name__ == '__main__':

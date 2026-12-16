@@ -68,7 +68,7 @@ class Pure(unittest.TestCase):
         self.assertEqual(self.shown('queued', 48), self.heads['queued'])   # its room goes to the others
 
     def test_history_drops_why_it_failed_last(self):
-        self.assertEqual(self.dropped('history'), [['Needs'], ['Pull request'], ['Tokens'], ['Length'], ['Why']])
+        self.assertEqual(self.dropped('history'), [['Load'], ['Needs'], ['Pull request'], ['Tokens'], ['Length'], ['Why']])
 
     def test_the_order_is_one_for_every_table(self):
         order = self.run_js('[...WIDE_ONLY]') + ['Time']
@@ -286,10 +286,11 @@ class Text(unittest.TestCase):
         self.assertEqual([[len(c) for c in g] for g in (running, queued, history)],
                          [[len(h['running'])] * 3, [len(h['queued']) - 1] * 3, [len(h['history'])] * 3])
         for cells, head, where in ((running[0], h['running'], {'Model': 'modelCell', 'Tokens': 'tokensCell', 'Load': 'loadCell', 'ETA': 'etaCell'}),
-                                   (history[2], h['history'], {'Outcome': 'outcomePill', 'Why': 'whyCell', 'Tokens': 'tokensCell', 'Pull request': 'prLink'})):
+                                   (history[2], h['history'], {'Outcome': 'outcomePill', 'Why': 'whyCell', 'Tokens': 'tokensCell', 'Load': 'loadCell', 'Pull request': 'prLink'}),
+                                   (running[2], h['running'], {'Load': 'loadCell'}), (history[0], h['history'], {'Load': 'loadCell'})):
             for col, cell in where.items():
                 self.assertEqual(cells[head.index(col)], cell, col)
-        self.assertNotIn('loadCell', running[1] + running[2])   # what does not run has no load
+        self.assertNotIn('loadCell', running[1] + history[1])   # what has not started has no load
         self.assertIn('foldRow(x, rh.length)', function(self.js, 'drawTables'))
 
     def test_the_load_is_patched_apart_from_the_rows(self):

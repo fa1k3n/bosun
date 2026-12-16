@@ -1,6 +1,6 @@
 """More of each job in the Activity tables when there is room (#159): the columns of each table in the order they drop as
 it narrows, by its own width, the sparkline first and a phone's layout (#92, #111) last, as it was; and what the new
-ones hold: a running job's model, tokens and load, a waiting job's place in its queue, why a finished job failed. The
+ones hold: a running job's model, tokens and load, why a finished job failed. The
 script's pure parts run in node where it is installed, the rest is read as text (CI has no browser)."""
 import html
 import json
@@ -10,6 +10,7 @@ import subprocess
 import time
 import unittest
 
+from test_load import hour
 from test_motion import const, function, read
 from test_phone import ESC
 
@@ -35,9 +36,9 @@ class Pure(unittest.TestCase):
         cls.lib = '\n'.join(
             [ESC, 'let skew = 0, detailKey = null;'] +
             [const(js, n) for n in ('now', 'TD', 'WIDE_ONLY', 'REM', 'TIGHT', 'columnsOf', 'DROP', 'dropAt', 'ESTIMATE', 'est', 'modelName',
-                                    'tokensCell', 'LOAD_SPAN', 'coresText', 'QUEUE', 'RES_COLOUR', 'resColour')] +
+                                    'tokensCell', 'coresText', 'QUEUE', 'RES_COLOUR', 'resColour')] +
             [function(js, n) for n in ('dur', 'at', 'tok', 'narrowOf', 'narrowCell', 'stepsOf', 'tr', 'whyFailed', 'whyCell', 'modelCell',
-                                       'memText', 'sparkline', 'heldOrder', 'placesOf')])
+                                       'memText', 'spanText', 'loadOf', 'loadLines', 'sparkline')])
 
     def run_js(self, expr):
         out = subprocess.run([NODE, '-e', self.lib + f'\nprocess.stdout.write(JSON.stringify({expr}) ?? "null");'],
@@ -61,9 +62,10 @@ class Pure(unittest.TestCase):
     def test_running_drops_the_sparkline_first_and_the_phones_bar_takes_over_last(self):
         self.assertEqual(self.dropped('running'), [['Load'], ['Model'], ['Needs'], ['Tokens'], ['Time', 'ETA']])
 
-    def test_queued_drops_its_place_last(self):
-        self.assertEqual(self.dropped('queued')[0], ['Needs'])
-        self.assertEqual(self.dropped('queued')[-1][0], 'Place')
+    def test_queued_has_no_place_as_its_order_says_it(self):
+        self.assertEqual(self.heads['queued'], ['Kind', 'Activity', 'Needs', 'Waits', 'ETA', ''])
+        self.assertEqual([h for step in self.dropped('queued') for h in step], ['Needs', 'ETA'])
+        self.assertEqual(self.shown('queued', 48), self.heads['queued'])   # its room goes to the others
 
     def test_history_drops_why_it_failed_last(self):
         self.assertEqual(self.dropped('history'), [['Needs'], ['Pull request'], ['Tokens'], ['Length'], ['Why']])
@@ -127,16 +129,6 @@ class Pure(unittest.TestCase):
                 for k in filter(lambda c: c.startswith('tight:') and c != 'tight:hidden', c.split()):
                     self.assertIn(k.replace('tight:', 'max-md:'), c.split(), (t, head[i]))
 
-    # ---- Place ----
-    def test_the_place_of_a_job_is_its_own_queues(self):
-        q = [{'queue': 'sessions', 'id': 9}, {'queue': 'sessions', 'id': 4}, {'queue': 'builds', 'id': 7}, {'queue': 'sessions', 'id': 5}]
-        # the queue's own order, as a move left it, not the ids'
-        self.assertEqual(self.run_js(f'placesOf({json.dumps(q)}, null)'), {'sessions/9': 1, 'sessions/4': 2, 'sessions/5': 3, 'builds/7': 1})
-        drop = {'queue': 'sessions', 'order': ['sessions/5', 'sessions/9', 'sessions/4']}
-        self.assertEqual(self.run_js(f'placesOf({json.dumps(q)}, {json.dumps(drop)})'),
-                         {'sessions/5': 1, 'sessions/9': 2, 'sessions/4': 3, 'builds/7': 1})
-        self.assertEqual(self.run_js('placesOf([], null)'), {})
-
     # ---- Why ----
     def why(self, **j):
         return self.run_js(f'whyFailed({json.dumps(j)})')
@@ -191,17 +183,73 @@ class Pure(unittest.TestCase):
     def test_none_or_one_sample_is_an_empty_cell(self):
         self.assertEqual([self.run_js('sparkline(undefined)'), self.spark([]), self.spark([[time.time(), None, 5]])], ['', '', ''])
 
+    def lines(self, s):
+        """The points of each line of a sparkline: {'cpu': [[(x, y), …], …], 'mem': …}, and its dots."""
+        name = {'#38bdf8': 'cpu', '#34d399': 'mem'}
+        out = {'cpu': [], 'mem': [], 'dots': []}
+        for pts, c in re.findall(r'<polyline points="([^"]*)"[^>]*stroke="([^"]*)"', s):
+            out[name[c]].append([tuple(map(float, p.split(','))) for p in pts.split()])
+        out['dots'] = [(name[c], float(x)) for x, c in re.findall(r'<path d="M([^,"]*),[^"]*h0"[^>]*stroke="([^"]*)"[^>]*stroke-linecap="round"', s)]
+        return out
+
+    def tip(self, s):
+        return html.unescape(re.search(r'title="([^"]*)"', s).group(1))
+
     def test_two_thin_lines_in_the_pages_colours(self):
         t = time.time()
         s = self.spark([[t - 300, None, 2 ** 30], [t - 150, 0.0, 2 ** 30], [t, 4.0, 2 ** 31]])
-        lines = dict(re.findall(r'<polyline points="([^"]*)"[^>]*stroke="([^"]*)"', s))
-        by = {c: [tuple(map(float, p.split(','))) for p in pts.split()] for pts, c in lines.items()}
-        cpu, mem = by['#38bdf8'], by['#34d399']
-        self.assertEqual([x for x, _ in mem], [0, 48, 96])   # five minutes across, the newest at the right
-        self.assertEqual(cpu, [(48, 19), (96, 1)])           # none where the first sample has none; up is more
-        self.assertGreater(mem[0][1], mem[2][1])
-        tip = html.unescape(re.search(r'title="([^"]*)"', s).group(1))
-        self.assertEqual(tip, 'Now: CPU 4.0 cores (blue), memory 2.0 GiB (green)\nAt most in these 5m: 4.0 cores, 2.0 GiB')
+        ln = self.lines(s)
+        (cpu,), (mem,) = ln['cpu'], ln['mem']
+        # a point's value is that of the time since the one before: a step, not a slope; up is more
+        self.assertEqual(cpu, [(0, 19), (48, 19), (48, 1), (96, 1)])
+        self.assertEqual([x for x, _ in mem], [0, 48, 48, 96])
+        self.assertGreater(mem[0][1], mem[-1][1])
+        self.assertEqual(self.tip(s), 'Now: CPU 4.0 cores (blue), memory 2.0 GiB (green)\nAt most in these 5 minutes: memory 2.0 GiB, CPU 4.0 cores as a mean over 2 minutes')
+
+    def test_the_line_spans_the_run_however_long_or_short(self):
+        t = time.time()
+        for span, said in ((20, '20 seconds'), (90, '90 seconds'), (52 * 60, '52 minutes'), (75 * 60, '75 minutes'), (2 * 3600, '2 hours'),
+                           (3 * 3600 + 60, '3 hours 1 minute'), (50 * 3600 + 600, '50 hours 10 minutes')):
+            s = self.spark([[t - span, None, 5], [t - span / 2, 1, 5], [t, 1, 5]])
+            for k in ('cpu', 'mem'):
+                xs = [x for x, _ in self.lines(s)[k][0]]
+                self.assertEqual((xs[0], xs[-1]), (0, 96), (span, k))
+            self.assertIn(f'At most in these {said}: memory ', self.tip(s))
+
+    def test_an_hour_with_a_build_ten_minutes_in_shows_it_at_the_left(self):
+        points = hour()
+        d = time.time() - points[-1][0]
+        s = self.spark([[p[0] + d, *p[1:]] for p in points])
+        (cpu,), (mem,) = self.lines(s)['cpu'], self.lines(s)['mem']
+        self.assertEqual((cpu[0][0], cpu[-1][0], mem[0][0], mem[-1][0]), (0, 96, 0, 96))
+        high = [x for x, y in cpu if y < 10]
+        self.assertTrue(high and 11 < min(high) < 17 and 23 < max(high) < 30, cpu)   # 16 to 24 of 96
+        self.assertGreater(min(y for x, y in cpu if x > 30), 18)
+        self.assertIn('At most in these 60 minutes: ', self.tip(s))
+        self.assertRegex(self.tip(s), r'memory 2\.0 GiB, CPU 4\.0 cores as a mean over \d+ (seconds|minutes)$')   # of its bucket, not of a sample
+
+    def test_a_gap_breaks_the_line_and_is_in_no_figure(self):
+        t = time.time()
+        s = self.spark([[t - 100, None, 2 ** 30], [t - 75, 1, 2 ** 30], [t - 75, None, None], [t - 25, None, 2 ** 30], [t, 2, 2 ** 30]])
+        ln = self.lines(s)
+        for k in ('cpu', 'mem'):
+            self.assertEqual([(p[0][0], p[-1][0]) for p in ln[k]], [(0, 24), (72, 96)], k)
+        self.assertNotIn('NaN', s)
+        self.assertIn('At most in these 100 seconds: memory 1.0 GiB, CPU 2.0 cores as a mean over 25 seconds', self.tip(s))
+
+    def test_one_sample_between_two_gaps_is_a_dot(self):
+        t = time.time()
+        s = self.spark([[t - 100, None, 5], [t - 100, None, None], [t - 50, None, 5], [t - 50, None, None], [t - 25, None, 5], [t, 1, 5]])
+        self.assertEqual(self.lines(s)['dots'], [('mem', 0), ('mem', 48)])
+        self.assertEqual(len(self.lines(s)['mem']), 1)
+
+    def test_a_job_begun_before_bosun_says_from_when_it_is_known(self):
+        t = time.time()
+        pts = [[t - 600, None, None], [t - 600, None, 2 ** 30], [t, 1, 2 ** 30]]
+        hm = time.strftime('%H:%M', time.gmtime(t - 600))
+        self.assertRegex(self.tip(self.spark(pts)), r'\nAt most in these 10 minutes, from (\w+ )?%s, when Bosun started: memory 1\.0 GiB, CPU 1\.0 core as a mean over 10 minutes$' % hm)
+        self.assertNotIn('Bosun', self.tip(self.spark(pts[1:])))
+        self.assertEqual(self.spark(pts[:2]), '')   # one sample still
 
     def test_a_quiet_job_reads_as_quiet(self):
         t = time.time()
@@ -214,6 +262,8 @@ class Pure(unittest.TestCase):
         s = self.spark([[t - 100, 1, 2 ** 30], [t - 90, 1, 2 ** 30]])
         self.assertIn('opacity-40', s)
         self.assertIn('title="At ', s)
+        (cpu,) = self.lines(s)['cpu']
+        self.assertAlmostEqual(cpu[-1][0], 9.6, delta=0.5)   # the time since is not known, and shows as that
 
 
 class Text(unittest.TestCase):
@@ -243,12 +293,9 @@ class Text(unittest.TestCase):
         self.assertIn('foldRow(x, rh.length)', function(self.js, 'drawTables'))
 
     def test_the_load_is_patched_apart_from_the_rows(self):
-        self.assertRegex(function(self.js, 'connect'), r"es\.addEventListener\('load', \(ev\) => \{ loads = JSON\.parse\(ev\.data\); drawLoads\(\); \}\);")
+        self.assertRegex(function(self.js, 'connect'), r"es\.addEventListener\('load', \(ev\) => \{ newLoads\(JSON\.parse\(ev\.data\), ev\.lastEventId\); drawLoads\(\); \}\);")
         self.assertIn('morph(', function(self.js, 'drawLoads'))
         self.assertIn('loadCell(', function(self.js, 'runningCells'))
-
-    def test_the_places_are_of_the_whole_queue_whatever_the_filter_shows(self):
-        self.assertIn('placesOf(s.queued, pending)', function(self.js, 'drawTables'))
 
     def test_every_table_of_the_activity_is_measured(self):
         for f in ('drawTables', 'outsideTable', 'longTable'):

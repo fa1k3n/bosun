@@ -135,7 +135,7 @@ class Kept(Folder):
         b.run(NOW, NOW + 3600, cores=2.0)
         line = b.series()
         b.loads.keep({}, NOW + 3600)
-        self.assertEqual([json.loads(r[3]) for r in b.store.runs(JOB)], [line])   # at once, before it is written
+        self.assertEqual([json.loads(r[3]) for r in b.store.runs(JOB)[0]], [line])   # at once, before it is written
         b.save()
         rows = self.sql('SELECT start, label, ended, line FROM jobs')
         self.assertEqual([(r[:3], json.loads(r[3])) for r in rows], [((START, RUN[1], NOW + 3595), line)])
@@ -279,7 +279,7 @@ class Thinned(Folder):
         self.assertEqual(self.sql('SELECT count(*) FROM samples'), [(21,)])
         b.store.thin(NOW + 31 * DAY)
         self.assertEqual(self.sql('SELECT t FROM samples'), [(NOW + 20 * DAY,)])
-        self.assertEqual([json.loads(r[3]) for r in b.store.runs(JOB)], [line])
+        self.assertEqual([json.loads(r[3]) for r in b.store.runs(JOB)[0]], [line])
 
     def test_a_job_that_runs_for_longer_keeps_its_whole_line(self):
         b = Bosun(self.store())
@@ -628,6 +628,13 @@ class Page(Folder):
         with mock.patch.object(server, 'STORE', None):
             self.assertEqual(self.get('builds/6@1000'), (200, {'jobs': {}, 'open': False}))
 
+    def test_one_that_could_not_be_read_this_time_is_not_called_lost(self):
+        self.ended('builds/6', 1000, 'a', 1100)
+        self.kept.db.execute('ALTER TABLE jobs RENAME TO away')
+        self.assertEqual(self.get('builds/6@1000')[1]['jobs'], {})
+        self.kept.db.execute('ALTER TABLE away RENAME TO jobs')
+        self.assertEqual(self.get('builds/6@1000')[1]['jobs'], {'builds/6@1000': self.LINE})
+
     def test_what_is_no_job_is_not_answered(self):
         self.assertEqual(self.get('x', 'held/1@2', 'builds/1@nan', "builds/1'@3", '')[1]['jobs'], {})
         self.assertLessEqual(len(self.get(*(f'builds/{i}@1' for i in range(2000)))[1]['jobs']), 300)
@@ -700,7 +707,7 @@ class Whole(Folder):
                 with open(os.path.join(tsp, n + '.new'), 'w') as f:
                     f.write(text)
                 os.replace(f.name, os.path.join(tsp, n))
-        env = {**{k: v for k, v in os.environ.items() if k != 'BOSUN_DB'}, 'PATH': os.path.join(self.dir, 'bin') + os.pathsep + os.environ['PATH'],
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith('BOSUN_')}, 'BOSUN_CONFIG': root, 'PATH': os.path.join(self.dir, 'bin') + os.pathsep + os.environ['PATH'],
                'BOSUN_ROOT': root, 'BOSUN_TEST_TSP': tsp, 'BOSUN_PROC': '/proc', 'HOME': os.path.join(self.dir, 'home'), 'BOSUN_CHECKOUT': NO_PROC}
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))

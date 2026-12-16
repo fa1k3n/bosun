@@ -897,21 +897,67 @@ const tokensCell = (j) => j.tokens != null ? `<span class="tabular-nums">${est(j
 // The lines are in the colours the page gives cores and memory, from 0, each to its own scale: CPU to its highest, one
 // core at least, so that a quiet job reads as quiet; memory to somewhat over its highest. The cell is patched as the
 // samples come, apart from the rows.
-// A job's pane draws the same samples larger, with scales. A job that ended has no samples at the server: the page keeps
-// the last it had of it, of LOADS_GONE jobs at most, until Bosun restarts, which the id of the stream tells.
+// A job's pane draws the same samples larger, with scales. Of a job that ended the server keeps the line for good (#166),
+// and the page asks for it, once (askLoads); until it has it, it draws the last it had of the job, of LOADS_GONE jobs at
+// most, until Bosun restarts, which the id of the stream tells.
 let loads = {}, loadsOf = null;   // the samples, and the Bosun they are of
 const goneLoads = new Map();
 const LOADS_GONE = 50;
 function newLoads(next, bosun) {
-  if (bosun !== loadsOf) goneLoads.clear();
-  else for (const k of Object.keys(loads)) if (!next[k]) { goneLoads.delete(k); goneLoads.set(k, loads[k]); }
+  if (bosun !== loadsOf) {   // a new Bosun may know of what the one before did not
+    goneLoads.clear(); askedLoads.clear();
+    for (const [k, ps] of keptLoads) if (!ps) keptLoads.delete(k);
+  } else for (const k of Object.keys(loads)) if (!next[k]) { goneLoads.delete(k); goneLoads.set(k, loads[k]); }
   for (const k of [...goneLoads.keys()].slice(0, Math.max(0, goneLoads.size - LOADS_GONE))) goneLoads.delete(k);
   loads = next; loadsOf = bosun;
 }
-// The samples of the job in the pane: those of its own run, not of another that had its id before.
+// The lines the server keeps of jobs that ended, by runKey: the points, or null where it keeps nothing of one. One that
+// is not here is asked for, LOADS_ASK a time; one the server has no word of yet (the job is not known there to have
+// ended) is asked for again as the next samples and states come, three times, and then each half minute.
+const keptLoads = new Map();
+// Those asked for: runKey -> { n: how many times, t: when last }.
+const askedLoads = new Map();
+const LOADS_ASK = 100;
+const LOADS_KEPT = 1000;
+let loadsOpen = true;   // whether the server's database answers
+// A run of a job: its id is used again, so its start too.
+const runKey = (j) => (j.start ? `${j.queue}/${j.id}@${j.start}` : null);
+function missingLoads(rows, t) {
+  const out = [];
+  for (const j of rows) {
+    const k = runKey(j), a = askedLoads.get(k) || { n: 0, t: 0 };
+    if (!k || keptLoads.has(k) || out.length >= LOADS_ASK || (a.n >= 3 && t - a.t <= 30)) continue;
+    askedLoads.set(k, { n: a.n + 1, t });
+    out.push(k);
+  }
+  return out;
+}
+// The server's answer: whether it had a line, or that there is none, of any.
+function takeLoads(a) {
+  loadsOpen = a.open;
+  for (const [k, ps] of Object.entries(a.jobs)) { keptLoads.set(k, ps); askedLoads.delete(k); }
+  for (const m of [keptLoads, askedLoads]) for (const k of [...m.keys()].slice(0, Math.max(0, m.size - LOADS_KEPT))) m.delete(k);
+  return Object.keys(a.jobs).length > 0;
+}
+let askingLoads = false;
+async function askLoads() {
+  if (askingLoads || !state) return;
+  const keys = missingLoads([...(lastDetail && lastDetail.state === 'finished' ? [lastDetail] : []), ...state.history], now());
+  if (!keys.length) return;
+  let more = false;
+  askingLoads = true;
+  try {
+    const r = await fetch('/api/loads?jobs=' + keys.join(','));
+    if (r.ok) more = takeLoads(await r.json());
+  } catch (e) { /* asked again with the next samples */ }
+  askingLoads = false;
+  if (more) { renderTables(); drawLoads(); }   // and these ask for the rest
+}
+// The samples of a job: those of its own run, not of another that had its id before or after.
 function loadsFor(d) {
-  const k = `${d.queue}/${d.id}`;
-  return [loads[k], goneLoads.get(k)].find((ps) => ps && ps.length && ps[ps.length - 1][0] >= (d.start || 0));
+  const k = `${d.queue}/${d.id}`, first = (ps) => (ps.find((p) => p[2] != null) || ps[0])[0];
+  return keptLoads.get(runKey(d)) ||
+    [loads[k], goneLoads.get(k)].find((ps) => ps && ps.length && ps[ps.length - 1][0] >= (d.start || 0) && (!d.end || first(ps) <= d.end));
 }
 const coresText = (v) => `${v < 10 ? v.toFixed(1) : Math.round(v)} core${v.toFixed(1) === '1.0' ? '' : 's'}`;
 // A length of time in words: "40 seconds", "52 minutes", "3 hours 5 minutes".
@@ -922,7 +968,7 @@ function spanText(s) {
 }
 // What the row and the pane say of a job's samples: the time they are of, the scales' tops and the values in words, now
 // and the highest: of the memory the highest sample, of the CPU the highest point, which is a mean over its time, and is
-// said as one. Of a job that ended (d, in its pane) its last, "at its end" only where it is from there. null where there
+// said as one. Of a job that ended (d) its last, "at its end" only where it is from there. null where there
 // are fewer than two.
 function loadOf(points, d) {
   const real = (points || []).filter((p) => p[2] != null);
@@ -947,19 +993,23 @@ function loadLines(l, W, H, from) {
   }).join('');
   return line(2, l.bytes, resColour('memory')) + line(1, l.cores, resColour('cores'));
 }
-function sparkline(points) {
-  const l = loadOf(points);
+function sparkline(points, d) {
+  const l = loadOf(points, d);
   if (!l) return '';
   const tip = esc(l.words.join('\n'));
   return `<span title="${tip}" class="block${l.old ? ' opacity-40' : ''}"><svg viewBox="0 0 96 20" class="block h-5 w-24" role="img" aria-label="${tip}">${loadLines(l, 96, 20, l.from)}</svg></span>`;
 }
+const NOT_KEPT = 'Its load is not kept: it ended before Bosun kept the load of its jobs, or no sample of its processes was taken.';
 // The load in a job's pane: the row's lines at the pane's width, the cores' scale at the left and the memory's at the
 // right, and under it the time, from the job's start, and the values in words.
 function loadPane(d) {
   const ended = !['running', 'stalled'].includes(d.state);
   if (ended && d.state !== 'finished') return '';
-  const l = loadOf(loadsFor(d), ended ? d : null), note = (t) => h3('Load') + `<p class="text-slate-500">${t}</p>`;
-  if (!l) return note(ended ? 'Its load is not kept: it is in memory only, while the job runs and this page is open.' : 'No load yet: it takes two samples of its processes.');
+  const ps = loadsFor(d), l = loadOf(ps, ended ? d : null), note = (t) => h3('Load') + `<p class="text-slate-500">${t}</p>`;
+  if (!l) {
+    return note(!ended ? 'No load yet: it takes two samples of its processes.' : ps ? 'No load: it ended before a second sample of its processes.'
+      : keptLoads.has(runKey(d)) || !runKey(d) ? NOT_KEPT : loadsOpen ? 'Its load is not here yet.' : "Its load cannot be read: Bosun's database does not answer. Bosun's log says why.");
+  }
   const from = Math.min(d.start || l.from, l.from), H = 96;
   const scale = (top, text, name, side) => `<div class="flex flex-col justify-between whitespace-nowrap text-[11px] leading-none ${side}" style="color:${resColour(name)}"><span>${text(top)}</span><span>${text(top / 2)}</span><span>0</span></div>`;
   const rules = [1, H / 2, H - 1].map((y) => `<line x1="0" x2="${CW}" y1="${y}" y2="${y}" stroke="#1e293b" vector-effect="non-scaling-stroke"/>`).join('');
@@ -968,11 +1018,14 @@ function loadPane(d) {
     <span></span><div class="flex justify-between text-[11px] text-slate-500"><span>${at(from)}</span><span>${at(l.to)}</span></div></div>
     ${l.words.map((w) => `<p class="text-xs text-slate-400">${esc(w)}</p>`).join('')}`;
 }
-const loadCell = (key) => `<span data-load="${esc(key)}" class="block w-24">${sparkline(loads[key])}</span>`;
+// A row's load: live of a job that runs; of one that ended its whole line, as it was at its end.
+const loadCell = (j, ended) => ended ? `<span class="block w-24">${sparkline(loadsFor(j), j) || (keptLoads.has(runKey(j)) && !loadsFor(j) ? `<span title="${NOT_KEPT}" class="text-xs text-slate-500">–</span>` : '')}</span>`
+  : `<span data-load="${esc(`${j.queue}/${j.id}`)}" class="block w-24">${sparkline(loads[`${j.queue}/${j.id}`])}</span>`;
 function drawLoads() {
   document.querySelectorAll('[data-load]').forEach((e) => morph(e, sparkline(loads[e.dataset.load])));
   const p = document.querySelector('[data-load-pane]');
   if (p && lastDetail && p.dataset.loadPane === `${lastDetail.queue}/${lastDetail.id}`) morph(p, loadPane(lastDetail));
+  askLoads();
 }
 const prLink = (pr) => pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${pr.number}</a> <span class="text-[11px] text-slate-500">${esc(pr.state.toLowerCase())}</span>` : '';
 
@@ -1089,9 +1142,9 @@ const since = (t) => `<span data-since="${t}" class="tabular-nums"></span>`;
 function runningCells(x) {
   const j = x.j, on = onBackend(j, state && state.backends);   // a job on a backend over ssh names it (#126)
   const head = [kindTag(j.queue), activity(x) + (on ? ` <span title="It runs on the backend ${esc(on)}" class="ml-1 whitespace-nowrap rounded border border-slate-700 px-1 text-[10px] text-slate-400">on ${esc(on)}</span>` : ''), icons(j), modelCell(j)];
-  if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', tokensCell(j), '', outcomePill(j)]);
+  if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', tokensCell(j), loadCell(j, true), outcomePill(j)]);
   if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
-  return head.concat([since(j.start), barCell(j), etaCell(j), tokensCell(j), loadCell(`${j.queue}/${j.id}`),
+  return head.concat([since(j.start), barCell(j), etaCell(j), tokensCell(j), loadCell(j),
     (j.question ? pill('waits for you', 'bg-amber-950 text-amber-300') : j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
 }
 // What a running session or planner round waits on, where it has waited on one command longer than a few minutes
@@ -1115,9 +1168,9 @@ function queuedCells(x) {
 }
 function historyCells(x) {
   const j = x.j, head = [kindTag(j.queue), activity(x), icons(j)];
-  if (x.where === 'running') return head.concat(['', since(j.start), pill('running', 'bg-sky-950 text-sky-300'), '', '', '']);
-  if (x.where === 'queued') return head.concat(['', '', pill('queued', 'bg-slate-800 text-slate-400'), '', '', '']);
-  return head.concat([at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j), whyCell(j), tokensCell(j), prLink(j.pr)]);
+  if (x.where === 'running') return head.concat(['', since(j.start), pill('running', 'bg-sky-950 text-sky-300'), '', '', loadCell(j), '']);
+  if (x.where === 'queued') return head.concat(['', '', pill('queued', 'bg-slate-800 text-slate-400'), '', '', '', '']);
+  return head.concat([at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j), whyCell(j), tokensCell(j), loadCell(j, true), prLink(j.pr)]);
 }
 // ---- Waits for you (#83): every finished session that stopped for the owner, until its piece moves on (server.py's
 // for_you works it out each time). A row: the session, its decision in one line, a link to the comment or the pull
@@ -1172,7 +1225,7 @@ function drawTables() {
       empty('Nothing waits.', que.all + s.held.length), qn));
   }
 
-  const his = arrange('history', byKey), hh = ['Kind', 'Activity', 'Needs', 'Ended', 'Length', 'Outcome', 'Why', 'Tokens', 'Pull request'], hn = columnsOf(hh);
+  const his = arrange('history', byKey), hh = ['Kind', 'Activity', 'Needs', 'Ended', 'Length', 'Outcome', 'Why', 'Tokens', 'Load', 'Pull request'], hn = columnsOf(hh);
   morph($('history-rows'), table(hh,
     his.rows.map((x) => tr(x.key, historyCells(x), x.parent, hn)), empty('Nothing finished.', his.all), hn));
   $('history-note').textContent = historyNote(s.history_from);
@@ -1188,6 +1241,7 @@ function drawTables() {
   const hs = headerSlots(s);
   morph($('slots'), (hs.backends ? `<span data-key="backends">${hs.backends} backends</span>` : '') + hs.rows.map((r) => `<span data-key="slots-${r.queue}"><span style="color:${QUEUE[r.queue]}">●</span> ${r.queue} <span class="tabular-nums">${r.used}/${r.total ?? '?'}</span>${r.outside ? ` <span title="Sessions running on the host outside the queues" class="text-slate-500">+${r.outside} outside</span>` : ''}</span>`).join(''));
   $('host').textContent = `${s.host} · ${s.repo}`;
+  askLoads();
 }
 // The rows of Queued in the order a drop made, until the queue shows it (or 30 seconds have passed).
 function pendingRows(rows) {
@@ -2175,6 +2229,7 @@ function renderDetail(d) {
   morph($('pane'), html);
   syncLog(d);
   tick();
+  askLoads();
 }
 // The pane's bar: its title and its close. It stays at the top while the pane scrolls (#94), with a thin line under
 // it once scrolled (the pane's data-scrolled). On a phone (#92), where the pane is full screen, it holds a back

@@ -38,7 +38,7 @@ views {
     include bosun.command, bosun.queues, bosun.watcher, bosun.page, bosun.installer
     include bosun.server.hub, bosun.server.acts, bosun.server.samples, bosun.server.tokens, bosun.server.wbFiles
     include bosun.server.eta, bosun.server.resources, bosun.server.backendRules, bosun.server.runs, bosun.server.kpi
-    include bosun.server.waits, bosun.server.buildlog, bosun.server.notify, bosun.server.webPush, bosun.server.longRules, bosun.server.trackerRules
+    include bosun.server.waits, bosun.server.buildlog, bosun.server.notify, bosun.server.webPush, bosun.server.longRules, bosun.server.trackerRules, bosun.server.store
     include element.kind = record, element.kind = secret
     include itAdmin, runners, wb, systemd, gh
     style element.tag = #once {

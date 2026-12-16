@@ -219,6 +219,12 @@ class Pure(unittest.TestCase):
 
 
 class Text(unittest.TestCase):
+    @unittest.skipUnless(NODE, 'node is not installed')
+    def test_the_whole_script_is_one_a_browser_takes(self):
+        # the tests above run parts of it: a name given twice stops the page, and none of them
+        out = subprocess.run([NODE, '--check', '-'], input=read('app.js'), capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
     def test_the_pane_has_it_and_each_sample_patches_it(self):
         js = read('app.js')
         self.assertIn('loadPane(d)', function(js, 'renderDetail'))

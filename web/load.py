@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The load of each running job (#159): the CPU and memory of its own processes over its whole run (#162), for the thin
-line in its row. Python's standard library only. Nothing of it is written: the samples are in memory, at most MOST points
-of each job, and go when the job ends. It is not a record.
+line in its row. Python's standard library only. The samples of a running job are in memory, at most MOST points of each;
+where a database is given (store.py, #166) they are written beside it, with the points as they are, so that a restart of
+Bosun goes on from there, and the job's line is kept as it ends.
 
 One script of sh reads a machine's process table, here as it is and on a backend over ssh (one call per backend and
 sample, whatever runs there), and one parser reads what it prints: of each process its parent, start, CPU time and memory
@@ -48,6 +49,7 @@ EVERY = 5           # seconds between two samples of this machine
 EVERY_REMOTE = 10   # and of a backend: each is an ssh
 RETRY = 60          # seconds before a backend that did not answer is asked again
 TIMEOUT = 10        # seconds a sample may take
+GONE = 60           # seconds a job may be missing from its queue, nothing saying that it ended, before that is taken to be so
 SCRIPT = ''': bosun-load
 p=${{BOSUN_PROC:-/proc}}
 echo "hz $(getconf CLK_TCK)"; echo "page $(getconf PAGESIZE)"
@@ -200,6 +202,10 @@ class Bucket:
         """This one and the next, b, as one."""
         return Bucket(self.start, b.end, self.used + b.used, self.secs + b.secs, max(self.mem, b.mem), self.gap)
 
+    def kept(self):
+        """What Bucket(*kept) makes again."""
+        return [self.start, self.end, self.used, self.secs, self.mem, self.gap]
+
 
 def compact(points, now):
     """Join the samples older than SPAN, in place, while there are more than MOST points: each time the two beside each
@@ -223,22 +229,87 @@ def compact(points, now):
 class Loads:
     """The samples of every running job. wants, of each call: {job: {'host': None for this machine or user@host, 'run':
     what tells this run of the id from another, 'start': when it began, if that is known, and where its processes start: 'pid',
-    'window', 'unit', 'env'}}."""
-    def __init__(self, read=read, changed=lambda: None, say=lambda s: print(s, file=sys.stderr)):
-        self.read, self.changed, self.say = read, changed, say
+    'window', 'unit', 'env'}}. store: the database the load is kept in (#166), for which a run is its (start, label); a job
+    whose start is not known is in memory alone. over(job): whether its queue says that a job missing from wants does not run;
+    where nothing says so (the queue answered with nothing) it is kept GONE seconds more."""
+    def __init__(self, read=read, changed=lambda: None, say=lambda s: print(s, file=sys.stderr), store=None, over=lambda job: True):
+        self.read, self.changed, self.say, self.store, self.over = read, changed, say, store, over
         self.lock = threading.Lock()
-        self.began = time.time()   # when Bosun started: nothing is known of a job before it
-        self.jobs = {}     # job -> {'run', 'late': began before Bosun, 'points': its Buckets, 'last': the sample before}
+        self.began = time.time()   # when Bosun started: nothing is known of a job before it, but what the database has
+        # job -> {'run', 'late': when Bosun started, of a job that began before and is not known from its start, 'points': its
+        # Buckets, 'last': the sample before, 'new': the samples and 'dirty': whether there is more to write, 'missing': since when}
+        self.jobs = {}
+        self.wants = None  # the jobs that run, as keep() was told last
         self.hosts = {}    # host -> {'next': when it may be asked, 'busy', 'lost'}
 
-    def keep(self, wants):
-        """Drop the samples of the jobs that ended, and of an id that is another job now."""
+    def keep(self, wants, now=None):
+        """Drop the samples of the jobs that ended, and of an id that is another job now; their lines go to the database."""
+        now, gone = time.time() if now is None else now, False
         with self.lock:
-            gone = [j for j, k in self.jobs.items() if j not in wants or wants[j]['run'] != k['run']]
-            for j in gone:
+            self.wants = wants
+            for j, k in list(self.jobs.items()):
+                if j in wants and wants[j]['run'] == k['run']:
+                    k['missing'] = None
+                    continue
+                if j not in wants and not self.over(j):
+                    k['missing'] = now if k['missing'] is None else k['missing']
+                    if 0 <= now - k['missing'] < GONE:
+                        continue
+                self.end(j, k)
                 del self.jobs[j]
+                gone = True
         if gone:
             self.changed()
+
+    def end(self, job, k):
+        """Give the database the line of a job that ended, as it was sent last, and what was not written of it."""
+        if k['points']:
+            self.write(job, k, self.line(k), k['points'][-1].end)
+
+    def write(self, job, k, *ended):
+        if self.store and isinstance(k['run'], tuple) and k['run'][0] is not None:
+            self.store.job(job, k['run'], k['late'], [b.kept() for b in k['points']], k['new'], *ended)
+        k['new'], k['dirty'] = [], False
+
+    def save(self):
+        """Give the database what is new of each running job."""
+        with self.lock:
+            for job, k in self.jobs.items():
+                if k['dirty'] and k['points']:
+                    self.write(job, k)
+
+    def adopt(self, kept):
+        """Go on with the jobs the database has no line of, (job, run, late, buckets) each, the oldest first: those that run
+        still, and those that ended while Bosun was down, which the next keep() ends. Of a job sampled already, as where the
+        database could not be read at first, what it has is the part before. All are written anew, as the database may be a
+        new one."""
+        with self.lock:
+            for job, run, late, buckets in kept:
+                was, k = self.jobs.get(job), self.job(run, late, buckets)
+                if was is None:
+                    self.jobs[job] = k
+                elif was['run'] != run:   # two runs of one id: the one that began first has ended
+                    first = was['run'][0] is not None and was['run'][0] < run[0]
+                    self.end(job, was if first else k)
+                    if first:
+                        self.jobs[job] = k
+                elif k['points'] and (not was['points'] or was['points'][0].start > k['points'][0].start):
+                    new = [b for b in was['points'] if b.start >= k['points'][-1].end]
+                    if new:
+                        new[0].gap = True
+                    was['points'], was['late'] = k['points'] + new, late
+                    compact(was['points'], was['points'][-1].end)
+            for k in self.jobs.values():
+                k['dirty'] = True
+
+    @staticmethod
+    def job(run, late, buckets=()):
+        return {'run': run, 'late': late, 'points': [Bucket(*b) for b in buckets], 'last': None, 'new': [], 'dirty': False, 'missing': None}
+
+    def run_of(self, job):
+        """The run of a job that is sampled; None where none is."""
+        with self.lock:
+            return self.jobs[job]['run'] if job in self.jobs else None
 
     def due(self, wants, now):
         """The machines to ask now, each marked as being asked: one that is still being asked is not asked again."""
@@ -275,50 +346,60 @@ class Loads:
         self.changed()   # an answer that did not come is news too: what it had ages
 
     def add(self, t, wants, now):
+        with self.lock:
+            if self.wants is not None:   # an answer that came late: what has ended since is not begun again
+                wants = {j: w for j, w in wants.items() if j in self.wants and self.wants[j]['run'] == w['run']}
+            new = [j for j, w in wants.items() if j not in self.jobs or self.jobs[j]['run'] != w['run']]
+        # a job that was taken to have ended, and runs, goes on with what is kept of it
+        found = {j: self.store.find(j, wants[j]['run']) for j in new if self.store and wants[j].get('start') is not None}
         for job, pids in members(t, wants).items():
             procs = {p: t['procs'][p] for p in pids}
             with self.lock:
                 k = self.jobs.get(job)
                 if k is None or k['run'] != wants[job]['run']:
-                    k = self.jobs[job] = {'run': wants[job]['run'], 'late': (wants[job].get('start') or self.began) < self.began,
-                                          'points': [], 'last': None}
+                    late = self.began if (wants[job].get('start') or self.began) < self.began else None
+                    k = self.jobs[job] = self.job(wants[job]['run'], *(found.get(job) or (late,)))
                 if not procs:   # not found: no figure, and the next one found begins anew
                     k['last'] = None
                     continue
                 last, points, at = k['last'], k['points'], round(now, 1)
                 mem = int(sum(p['pages'] for p in procs.values()) * t['page'])
                 if last and 0 < t['up'] - last['up'] <= LAPSE:
-                    n = used(last['procs'], procs, t['procs'], last['up'] * t['hz'])
-                    points.append(Bucket(points[-1].end, at, n / t['hz'], t['up'] - last['up'], mem))
+                    n, secs = used(last['procs'], procs, t['procs'], last['up'] * t['hz']) / t['hz'], t['up'] - last['up']
+                    points.append(Bucket(points[-1].end, at, n, secs, mem))
                 else:
+                    n, secs = 0, 0
                     points.append(Bucket(at, at, 0, 0, mem, gap=bool(points)))
-                k['last'] = {'up': t['up'], 'procs': procs}
+                if self.store:
+                    k['new'].append((at, round(n / secs, 3) if secs else None, mem))
+                k['last'], k['dirty'] = {'up': t['up'], 'procs': procs}, True
                 compact(points, now)
 
     def step(self, wants, now):
         """One pass: what ended is dropped, and each machine whose time it is is asked, in a thread of its own, so one
         that is slow or away holds up no other."""
-        self.keep(wants)
+        self.keep(wants, now)
         for host in self.due(wants, now):
             threading.Thread(target=self.ask, args=(host, wants), daemon=True).start()
 
     def series(self):
         """{job: the points of its run, [when, cores, bytes] each}, of each job that has one. A point's figures are those
         of the time from the point before to its own. The first after a gap has no cores: it is where the line begins
-        again. A gap is [when, None, None], from that time to the next point; a job that began before Bosun opens with
-        one, from when Bosun started. So a bucket after a gap takes three entries, and a job at most three times MOST."""
-        out = {}
+        again. A gap is [when, None, None], from that time to the next point; a job that began before Bosun, and of which the
+        database has nothing from before, opens with one, from when Bosun started. So a bucket after a gap takes three
+        entries, and a job at most three times MOST."""
         with self.lock:
-            for job, k in self.jobs.items():
-                ps = []
-                for i, b in enumerate(k['points']):
-                    if b.gap:
-                        ps.append([k['points'][i - 1].end, None, None])
-                    elif i == 0 and k['late']:
-                        ps.append([round(self.began, 1), None, None])
-                    if (b.gap or i == 0) and b.end > b.start:
-                        ps.append([b.start, None, b.mem])
-                    ps.append([b.end, round(b.used / b.secs, 2) if b.secs else None, b.mem])
-                if ps:
-                    out[job] = ps
-        return out
+            return {job: self.line(k) for job, k in self.jobs.items() if k['points']}
+
+    @staticmethod
+    def line(k):
+        ps = []
+        for i, b in enumerate(k['points']):
+            if b.gap:
+                ps.append([k['points'][i - 1].end, None, None])
+            elif i == 0 and k['late'] is not None:
+                ps.append([round(k['late'], 1), None, None])
+            if (b.gap or i == 0) and b.end > b.start:
+                ps.append([b.start, None, b.mem])
+            ps.append([b.end, round(b.used / b.secs, 2) if b.secs else None, b.mem])
+        return ps

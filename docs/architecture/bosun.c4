@@ -73,7 +73,7 @@ model {
       }
 
       samples = component 'Samples' {
-        description 'Every 30 seconds: load, memory, swap in and out, slots and Claude usage, kept 7 days in samples.jsonl'
+        description 'Every 30 seconds: load, memory, swap in and out, slots and Claude usage; 7 days in memory, and kept in the database'
         metadata {
           paths ['web/server.py']
         }
@@ -192,9 +192,16 @@ model {
       }
 
       load = component 'Load of the running jobs' {
-        description "The CPU and memory of each running job's own processes (#159), from a machine's process table: every 5 seconds here, every 10 over one ssh on a backend with a running job. Its whole run is kept in memory alone, in at most 100 points (#162), and goes when the job ends"
+        description "The CPU and memory of each running job's own processes (#159), from a machine's process table: every 5 seconds here, every 10 over one ssh on a backend with a running job. Its whole run is in memory, in at most 100 points (#162), and kept in the database"
         metadata {
           paths ['web/load.py']
+        }
+      }
+
+      store = component 'The database of the load' {
+        description "One SQLite file (#166): each job's samples, the line of each that ended, the host's samples. Written in batches; a job's samples go after 30 days and its line stays, the host's are then one an hour. Corrupt, it is moved aside and a new one begun"
+        metadata {
+          paths ['web/store.py']
         }
       }
 
@@ -359,6 +366,9 @@ model {
   bosun.server.handler -> bosun.server.acts 'an act'
   bosun.server.handler -> bosun.server.samples 'the samples'
   bosun.server.handler -> bosun.server.load 'the load of the running jobs, as an event of the stream'
+  bosun.server.handler -> bosun.server.store 'the lines of the jobs that ended'
+  bosun.server.load -> bosun.server.store 'its samples and lines; after a restart, the jobs it goes on with'
+  bosun.server.samples -> bosun.server.store 'its samples'
   bosun.server.acts -> bosun.command 'runs bosun stop (l:<user>:<label> for a long-running job), move, backend and tracker' {
     technology 'a process, with BOSUN_STOP_FROM or BOSUN_MOVE_FROM'
   }

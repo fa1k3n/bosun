@@ -1,7 +1,6 @@
-"""bosun plan (#144): the plan that holds an issue is found from what wb says (wb status --format json, wb plan show),
-never from its refs; an issue in no plan is taken in by wb plan -b <plan> --from github <n>; a plan given, by its name or
+"""bosun plan (#144): the plan that holds an issue is found from what wb says (wb plan list, wb plan show), never
+from its refs; an issue in no plan is taken in by wb plan -b <plan> --from github <n>; a plan given, by its name or
 a prefix of its hash, takes nothing in. wb, gh and task-spooler are stand-ins; wb's write what they were asked to a file."""
-import json
 import os
 import subprocess
 import unittest
@@ -14,10 +13,16 @@ VIEW = '0666b5b672579910cbc5282b4ea4e5cb50a062de'
 NAMELESS = '1234567890abcdef1234567890abcdef12345678'
 WB = '''#!/bin/sh
 echo "wb $*" >> "$BOSUN_ROOT/wb-asked"
+cd "$BOSUN_CHECKOUT" || exit 1
 case "$1 $2" in
-  "status --format") cat "$BOSUN_CHECKOUT/status" 2>/dev/null; exit "$(cat "$BOSUN_CHECKOUT/status-exit" 2>/dev/null || echo 0)" ;;
-  "plan show") cat "$BOSUN_CHECKOUT/show-$3" 2>/dev/null || { echo "wb plan show: limit: there is no plan $3." >&2; exit 1; } ;;
-  "plan -b") exit "$(cat "$BOSUN_CHECKOUT/plan-exit" 2>/dev/null || echo 0)" ;;
+  "plan list") cat list-err >&2 2>/dev/null; cat list 2>/dev/null; exit "$(cat list-exit 2>/dev/null || echo 0)" ;;
+  "plan show") [ ! -e "refused-$3" ] || { cat "refused-$3" >&2; exit 1; }
+    for f in "show-$3" "show-$3"*; do
+      if [ -e "$f" ] && { [ "$f" = "show-$3" ] || [ ${#3} -ge 7 ]; }; then cat "$f"; exit 0; fi
+    done
+    echo "wb plan show: limit: there is no plan $3. wb plan list lists the plans. Nothing written." >&2; exit 1 ;;
+  "plan -b") exit "$(cat plan-exit 2>/dev/null || echo 0)" ;;
+  "status --format") echo '{"format":1,"kind":"repository"}' ;;   # every plan done: wb status lists none of them
   *) echo "wb: '$1' is not a command" >&2; exit 2 ;;
 esac
 '''
@@ -37,18 +42,21 @@ class Plan(Base):
         self.plans((WAIT, 'person-wait', [796, 799]), (VIEW, '827-view-builds', [827]))
 
     def plans(self, *plans):
-        lines = [{'format': 1, 'kind': 'repository', 'default_branch': 'main'}]
         for number, name, issues in plans:
-            jobs = [{'name': None, 'hash': f'{i:040x}'} for i in issues]
-            lines.append({'format': 1, 'kind': 'plan', 'number': number, 'name': name, 'jobs': jobs, 'not_read': None})
             # as wb 0.14.1 prints it: the jobs, the file's state, a blank line, then the plan's file
             show = f'plan {number[:12]}\n' + ''.join(
                 f'job {k}: {i:040x}  from github {i}  kept  level public  by A Person <a@example.org>  2026-12-14T05:34:35Z\n'
                 for k, i in enumerate(issues, 1)) + (
                 "state: accepted\n\nrequirements:\n  - text: 'x'\n"
                 f'job 1: {555:040x}  from github 555  kept  level public\n')
-            self.write(os.path.join(self.checkout, 'show-' + number), show)
-        self.write(os.path.join(self.checkout, 'status'), ''.join(json.dumps(x) + '\n' for x in lines))
+            for word in (number, name):
+                if word:
+                    self.write(os.path.join(self.checkout, 'show-' + word), show)
+        # the word that names each plan alone: its name, else 12 digits of its hash
+        self.say('list', ''.join((name or number[:12]) + '\n' for number, name, _ in plans))
+
+    def say(self, name, text):
+        self.write(os.path.join(self.checkout, name), text)
 
     def plan(self, *args):
         r = subprocess.run([os.path.join(REPO, 'bosun'), 'plan', *args], env=self.env, capture_output=True, text=True,
@@ -129,24 +137,38 @@ class Plan(Base):
         self.assertEqual((rc, out), (1, ''))
         self.assertIn('90cc524', err)
 
-    def test_where_wb_does_not_say_its_plans_nothing_is_taken_in(self):
-        os.remove(os.path.join(self.checkout, 'status'))
-        self.write(os.path.join(self.checkout, 'status-exit'), '1\n')
-        rc, out, err = self.plan('811')
+    def refused(self, says, *args):
+        rc, out, err = self.plan(*args)
         self.assertEqual((rc, out), (1, ''))
-        self.assertIn('wb status', err)
+        self.assertIn(says, err)
         self.assertEqual((self.taken_in(), self.read('queued')), ([], ''))
 
-    def test_wb_status_that_ends_with_1_for_a_ref_not_read_still_says_the_plans(self):
-        self.write(os.path.join(self.checkout, 'status-exit'), '1\n')
-        self.assertEqual(self.plan('-n', '796'), (0, self.would(796, 'person-wait'), ''))
+    def test_where_wb_does_not_say_its_plans_nothing_is_taken_in(self):
+        self.say('list', '')
+        self.say('list-exit', '1\n')
+        self.refused('wb plan list', '811')
+
+    def test_a_ref_wb_passes_over_is_not_taken_as_no_plan(self):
+        self.say('list-err', 'wb plan list: passed over, as not plans: refs/watchbill/plans/811-old.\n')
+        self.refused('refs/watchbill/plans/811-old', '811')
+
+    def test_a_ref_wb_passes_over_does_not_stop_a_plan_that_is_found(self):
+        self.say('list-err', 'wb plan list: passed over, as not plans: refs/watchbill/plans/811-old.\n')
+        rc, out, _ = self.plan('-n', '796')
+        self.assertEqual((rc, out), (0, self.would(796, 'person-wait')))
 
     def test_a_plan_wb_does_not_show_is_not_taken_as_one_without_the_issue(self):
-        os.remove(os.path.join(self.checkout, 'show-' + VIEW))
-        rc, out, err = self.plan('811')
-        self.assertEqual((rc, out), (1, ''))
-        self.assertIn('827-view-builds', err)
-        self.assertEqual((self.taken_in(), self.read('queued')), ([], ''))
+        self.say('refused-827-view-builds', 'wb plan show: limit: not read.\n')
+        self.refused('827-view-builds', '811')
+
+    def test_a_word_that_names_two_plans_is_refused_in_wbs_words(self):
+        self.say('refused-5-a', 'wb plan show: limit: 5-a names 2 plans: 90cc52365c04, 0666b5b67257.\n')
+        self.refused('5-a names 2 plans', '5', '5-a')
+
+    def test_a_plan_given_that_does_not_hold_the_issue_is_started_and_that_is_said(self):
+        rc, out, err = self.plan('-n', '811', '90cc523')
+        self.assertEqual((rc, out), (0, self.would(811, '90cc523')))
+        self.assertIn('90cc523 does not hold github 811', err)
 
     def test_no_line_of_bosun_reads_the_old_records(self):
         with open(os.path.join(REPO, 'bosun')) as f:

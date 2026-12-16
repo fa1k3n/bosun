@@ -24,9 +24,11 @@ ended is counted by what its parent was given of it, less what was counted befor
 began before the last sample counts from now on.
 
 A job's points are buckets of time, at most MOST however long it runs. The last SPAN seconds keep every sample; older
-ones are joined two by two, and those two by two again, as room is needed, each a small share of the run and the oldest the widest. A bucket has the CPU time used in it and the time it is of, and the highest memory. Where the time between two
-samples is not known (the machine did not answer, the processes were not found, Bosun or the machine slept or started
-again) the line has a gap, which no bucket is joined across but where that is too short to show and the room is needed.
+ones are joined two by two, and those two by two again, as room is needed, each a small share of the run and the oldest
+the widest. A bucket has the CPU time used in it and the time it is of, and the highest memory. Where the time between
+two samples is not known (the machine did not answer, the processes were not found, Bosun or the machine slept or
+started again) the line has a gap, which no bucket is joined across but where that is too short to show and the room is
+needed.
 """
 import os
 import re

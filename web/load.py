@@ -45,7 +45,7 @@ echo "hz $(getconf CLK_TCK)"; echo "page $(getconf PAGESIZE)"
 read -r u _ < "$p/uptime" && echo "up $u"
 cat "$p"/[0-9]*/stat 2>/dev/null
 grep -sH '[.]scope' "$p"/[0-9]*/cgroup | sed 's|^.*/\\([0-9]*\\)/cgroup:|scope \\1 |'
-timeout -s KILL 5 tmux list-panes -a -F 'pane #{{pane_pid}} #S:#W' 2>/dev/null
+timeout --foreground -s KILL 5 tmux list-panes -a -F 'pane #{{pane_pid}} #S:#W' 2>/dev/null
 {env}:'''
 NAMED = '''grep -aHszxF{names} "$p"/[0-9]*/environ | tr '\\0' '\\n' | sed 's|^.*/\\([0-9]*\\)/environ:|env \\1 |'
 '''

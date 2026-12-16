@@ -6,16 +6,17 @@ each job, and go when the job ends. It is not a record.
 One script of sh reads a machine's process table, here as it is and on a backend over ssh (one call per backend and
 sample, whatever runs there), and one parser reads what it prints: of each process its parent, start, CPU time and memory
 (/proc/<pid>/stat) and the systemd scope it is in (/proc/<pid>/cgroup), the windows of tmux with their shells' pids, and
-which processes have BOSUN_JOB=<job> in their environment, as pids alone: nothing else of an environment is read out.
+which processes have the name of a job wanted in their environment, BOSUN_JOB=<id> or BOSUN_SESSION=<label>: nothing else
+of an environment is read out. A tmux that does not answer costs the windows alone.
 
 A job's processes are found from where it starts:
-  a build here           the pid task-spooler gives (tsp -p), and what has BOSUN_JOB=b<id>
+  a build here           the pid task-spooler gives (tsp -p), and the conmon with BOSUN_JOB=b<id>
   a build on a backend   its scope there, bosun-b<id>.scope
-  a session or a round   the shell of its window, watchbill:<label>, here or there
-  a job of bosun run     its caller's process here; there, what has BOSUN_JOB=s<id>
+  a session or a round   the shell of its window, watchbill:<label>, here or there, and the conmon with BOSUN_SESSION=<label>
+  a job of bosun run     its caller's process here, and the conmon with BOSUN_JOB=s<id>; there, what has that name
 and from there every process under them, and every process of a scope entered on the way (a build's cap, a window's own
-scope), with what is under those: so a container's processes count, which podman starts beside its command, not under
-it. A process that is another job's is that job's alone.
+scope), with what is under those: so a container's processes count, which podman starts under a conmon beside its command,
+not under it. A process that is another job's is that job's alone.
 
 CPU is in cores, from the CPU time used between two samples over the time between them, by that machine's own clock. A
 process is its pid and its start, so a pid used again is another process. One that came in between counts whole; one that
@@ -44,15 +45,17 @@ echo "hz $(getconf CLK_TCK)"; echo "page $(getconf PAGESIZE)"
 read -r u _ < "$p/uptime" && echo "up $u"
 cat "$p"/[0-9]*/stat 2>/dev/null
 grep -sH '[.]scope' "$p"/[0-9]*/cgroup | sed 's|^.*/\\([0-9]*\\)/cgroup:|scope \\1 |'
-tmux list-panes -a -F 'pane #{{pane_pid}} #S:#W' 2>/dev/null
-for j in {env}; do grep -lszxF "BOSUN_JOB=$j" "$p"/[0-9]*/environ | sed "s|^.*/\\([0-9]*\\)/environ\\$|env $j \\1|"; done
-:'''
+timeout -s KILL 5 tmux list-panes -a -F 'pane #{{pane_pid}} #S:#W' 2>/dev/null
+{env}:'''
+NAMED = '''grep -aHszxF{names} "$p"/[0-9]*/environ | tr '\\0' '\\n' | sed 's|^.*/\\([0-9]*\\)/environ:|env \\1 |'
+'''
+NAME = re.compile(r'BOSUN_JOB=[sb][0-9]+|BOSUN_SESSION=[A-Za-z0-9._-]+')   # what may be asked for: plain words, no quoting
 
 
 def script(wants):
-    """The script for the jobs wanted; the words put in it are s<id> and b<id> alone."""
-    env = sorted({w['env'] for w in wants.values() if re.fullmatch(r'[sb]\d+', w.get('env') or '')})
-    return SCRIPT.format(env=' '.join(env))
+    """The script for the jobs wanted; the words put in it are the names of NAME alone."""
+    names = sorted({w['env'] for w in wants.values() if NAME.fullmatch(w.get('env') or '')})
+    return SCRIPT.format(env=NAMED.format(names=''.join(f' -e {n}' for n in names)) if names else '')
 
 
 def parse(out):
@@ -64,8 +67,9 @@ def parse(out):
         try:
             if word.isdigit():
                 f = line[line.rindex(')') + 2:].split()   # the command's name in () may hold spaces
-                t['procs'][int(word)] = {'ppid': int(f[1]), 'own': int(f[11]) + int(f[12]),
-                                         'kids': int(f[13]) + int(f[14]), 'start': int(f[19]), 'pages': int(f[21])}
+                t['procs'][int(word)] = {'name': line[line.index('(') + 1:line.rindex(')')], 'ppid': int(f[1]),
+                                         'own': int(f[11]) + int(f[12]), 'kids': int(f[13]) + int(f[14]),
+                                         'start': int(f[19]), 'pages': int(f[21])}
             elif word in ('hz', 'page', 'up'):
                 t[word] = float(rest)
             elif word == 'scope':
@@ -75,8 +79,8 @@ def parse(out):
                 pid, _, name = rest.partition(' ')
                 t['panes'].setdefault(name, int(pid))
             elif word == 'env':
-                job, _, pid = rest.partition(' ')
-                t['env'].setdefault(job, set()).add(int(pid))
+                pid, _, name = rest.partition(' ')
+                t['env'].setdefault(name, set()).add(int(pid))
         except (ValueError, IndexError, AttributeError):
             continue
     return t if t.get('hz') and t.get('page') and t.get('up') and t['procs'] else None
@@ -106,14 +110,24 @@ def members(t, wants):
     taken = {}   # a process of two trees is the nearer root's: a job that runs under another is its own
     for job in sorted(first, key=lambda j: len(first[j]), reverse=True):
         taken.update(dict.fromkeys(first[job], job))
+    # Then what a job's unit or its name leads to, before any scope is followed: a build's conmon is in the scope of the
+    # window it was queued from, and a window's own is everything there that is no other job's. A process may have both
+    # names, as a build inherits the one of the session that queued it: BOSUN_JOB is the nearer.
+    for job, w in sorted(wants.items(), key=lambda jw: (jw[1].get('env') or '').startswith('BOSUN_SESSION=')):
+        found = {p for p, s in scopes.items() if p in procs and s.rsplit('/', 1)[-1] == w['unit']} if w.get('unit') else set()
+        if w.get('env'):
+            named = {p for p in t['env'].get(w['env'], ()) if p in procs}
+            if 'pid' in w or w.get('window'):
+                # a name is inherited far, by a server the job started too, under which others' work runs: here it is for
+                # a container alone, and never one from before the job's own start
+                since = min((procs[p]['start'] for p in roots[job]), default=float('inf'))
+                named = {p for p in named if procs[p]['name'] == 'conmon' and procs[p]['start'] >= since}
+            found |= named
+        for p in under(found):
+            taken.setdefault(p, job)
     out = {}
     for job, w in wants.items():
-        got = {p for p in first[job] if taken[p] == job}
-        if w.get('unit'):
-            got |= {p for p, s in scopes.items() if p in procs and s.rsplit('/', 1)[-1] == w['unit']}
-        if w.get('env') and (roots[job] or 'pid' not in w):   # an environment is inherited far: never from before the job's own start, where that is known
-            since = min((procs[p]['start'] for p in roots[job]), default=0)
-            got |= {p for p in t['env'].get(w['env'], ()) if p in procs and procs[p]['start'] >= since}
+        got = {p for p, j in taken.items() if j == job}
         # a scope entered by one of its processes: its parent is in none, or in another. The scope the job was started in
         # (a terminal's, a service's) is not its own, but for a window's and a build's there.
         done = set() if w.get('window') or w.get('unit') else {scopes.get(p) for p in roots[job] or got}

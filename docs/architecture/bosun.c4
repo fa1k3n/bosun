@@ -336,7 +336,7 @@ model {
   }
   bosun.server.outside -> host 'reads /proc: command lines, states, memory, terminals, environments, cgroups'
   bosun.server.longRules -> host "reads /proc: each process's cgroup, memory and CPU time, for a long-running job's"
-  bosun.server.load -> host "reads /proc: each process's parent, CPU time, memory and scope, and which have a job's BOSUN_JOB"
+  bosun.server.load -> host "reads /proc: each process's parent, CPU time, memory and scope, and which have a job's BOSUN_JOB or BOSUN_SESSION"
   bosun.server.load -> tmux "reads each window's pid" {
     technology 'tmux list-panes'
   }

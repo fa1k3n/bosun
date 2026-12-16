@@ -2399,14 +2399,14 @@ def load_wants():
             ident = f"{ID_OF[q]}{j['id']}"
             b = raw.get(where.get(ident)) if q != 'plans' else None
             host = None if b is None or backends.is_local(b) else b['host']
-            w = {'host': host, 'run': (tsp_info(j)['start'], j['label'])}
+            w, name = {'host': host, 'run': (tsp_info(j)['start'], j['label'])}, f'BOSUN_JOB={ident}'
             if q == 'builds':
-                w.update({'pid': job_pid(j), 'env': ident} if host is None else {'unit': f'bosun-{ident}.scope'})
+                w.update({'pid': job_pid(j), 'env': name} if host is None else {'unit': f'bosun-{ident}.scope'})
             elif runs.of_label(j['label']):   # a job of bosun run: in its caller's terminal, or over ssh from there
                 h = runs.hold_of(j['cmd'])   # the caller's pid
-                w.update({'pid': h[1] if h else None} if host is None else {'env': ident})
+                w.update({'pid': h[1] if h else None, 'env': name} if host is None else {'env': name})
             else:
-                w['window'] = f"watchbill:{j['label']}"
+                w.update({'window': f"watchbill:{j['label']}", 'env': f"BOSUN_SESSION={j['label']}"})
             out[f"{q}/{j['id']}"] = w
     return out
 

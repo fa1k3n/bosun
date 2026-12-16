@@ -691,16 +691,20 @@ since then:
   against somewhat over its own highest. A job with fewer than two samples, or whose processes are not found, has an
   empty cell.
 
-**The load of a job** (`web/load.py`, #159) is that of its own processes: what runs under its window's shell, under the pid
-task-spooler gives for a build, or under the caller of a `bosun run`, with every process of a systemd scope it entered on the
-way (a build's cap, a window's own scope), so that a container's processes count too. `bosun run-build` gives a build's
-processes `BOSUN_JOB=b<id>` in their environment, by which a container with a cap of its own is found. The server reads the
-process table every 5 seconds here, and every 10 on a backend with a running job: one `ssh` (`BatchMode`, given up
-after 10 seconds) for all its jobs, whether or not a page is open. A backend that does not answer is said once in the
-server's output and asked again each minute; its jobs' lines fade, and go when they are 5 minutes old. Memory is
-resident memory, summed, so what processes share counts more than once. The samples are in the server's memory alone,
-at most 5 minutes of each job, and go when the job ends or the server restarts: they are no record. The page gets them as an
-event of their own on `/events` (`load`), and the state (`/api/state`) does not hold them.
+**The load of a job** (`web/load.py`, #159) is that of its own processes: what runs under its window's shell, under the
+pid task-spooler gives for a build, or under the caller of a `bosun run`, with every process of a systemd scope it
+entered on the way (a build's cap, a window's own scope), so that a container's processes count too. A container podman
+started outside all of these is found by the name in the environment of its `conmon`: `BOSUN_JOB=b<id>`, which `bosun
+run-build` gives a build's processes, `BOSUN_JOB=s<id>` of a `bosun run`, or `BOSUN_SESSION=<label>` of a session's
+window. Each process is one job's alone: a build's container is not counted in the row of the session that queued it.
+Any other process that left its job's tree and scope is not counted, but for a `bosun run` on a backend, whose processes
+are all found by its name. The server reads the process table every 5 seconds here, and every 10 on a backend with a
+running job: one `ssh` (`BatchMode`, given up after 10 seconds) for all its jobs, whether or not a page is open. A
+backend that does not answer is said once in the server's output and asked again each minute; its jobs' lines fade, and
+go when they are 5 minutes old. A tmux that hangs is ended after 5 seconds, and costs the sessions' lines alone. Memory
+is resident memory, summed, so what processes share counts more than once. The samples are in the server's memory alone,
+at most 5 minutes of each job, and go when the job ends or the server restarts: they are no record. The page gets them
+as an event of their own on `/events` (`load`), and the state (`/api/state`) does not hold them.
 
 **A build's exit status is shown plainly** (#78). A build's tests that fail are its session's: it runs them, reads them
 and acts on them, and a session built tests first fails its builds on purpose. So a finished build shows its exit

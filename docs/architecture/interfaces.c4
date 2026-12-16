@@ -1,6 +1,6 @@
 // The interfaces of Bosun (#140), each found in the code on main at 9e912bf and brought to #143: the page's API (every route of
 // web/server.py's do_GET and do_POST, tagged #read or #act, with what guards it today), the command's words (every
-// branch of bosun's last case), and what Bosun asks of wb, the forge, tmux, task-spooler, ntfy and Claude Code.
+// branch of bosun's last case), and what Bosun asks of wb, the forge, tmux, task-spooler, the push services and Claude Code.
 // The rule for wb is the extension's: its JSON forms only. Every read beyond them is a relationship tagged
 // #difference in bosun.c4 and records.c4.
 
@@ -12,7 +12,7 @@ model {
 
     staticFiles = route 'GET the page files' {
       #read
-      technology 'GET /, /index.html, /app.css, /app.js, /icon-180.png, /icon-512.png, /manifest.webmanifest'
+      technology 'GET /, /index.html, /app.css, /app.js, /sw.js, /icon-180.png, /icon-512.png, /manifest.webmanifest'
       description 'The page, served from the folder of server.py. Guard: none'
     }
 
@@ -106,6 +106,24 @@ model {
       description 'Writes an unpin record, once; the newest of pin and unpin since its start wins. Guard: the token'
     }
 
+    pushRead = route 'GET /api/push' {
+      #read
+      technology 'JSON {key, writable, error}'
+      description "The public key a browser subscribes with, made at the first ask, or why there is none; and whether the token is set. Guard: none"
+    }
+
+    pushWaiting = route 'GET /api/push/waiting' {
+      #read
+      technology 'JSON {rows: [{key, id, title, text, sent}]}'
+      description "What the service worker shows on a push: the rows of Waits for you, worked out at the request, the newest first, each with when it was first sent. Guard: none"
+    }
+
+    pushSubscribe = route 'POST /api/push/subscribe' {
+      #act
+      technology 'JSON {endpoint}, 4096 bytes at most'
+      description "Keeps a browser's subscription: its https address at its push service, and no more of it. Guard: the token"
+    }
+
     trackersRead = route 'GET /api/trackers' {
       #read
       technology 'JSON'
@@ -186,9 +204,9 @@ model {
     }
   }
 
-  ntfyMessage = contract 'The notification' {
-    technology 'POST <BOSUN_NOTIFY_SERVER>/<BOSUN_NOTIFY_TOPIC>, headers Title and Click'
-    description '"<label> waits for you"; or, for a question in a window, the title "Question: <label>" and the question in one line. Click: the page address, with #job/sessions/<id> for a question. Once a row'
+  pushMessage = contract 'The push' {
+    technology 'POST <the address of a browser>, no payload; headers Authorization (vapid: a JWT of ES256 and the public key), TTL 86400, Urgency high'
+    description 'Says only that something waits; once a row to each browser subscribed, asked again on later passes until it is taken. The service worker then asks GET /api/push/waiting and shows the row sent last of those not shown there yet: the label, or "Question: <label>", and the one line; a click opens #job/sessions/<id>. Where the page does not answer it shows "Bosun: something waits for you". 404 or 410: the browser is subscribed no more, and is removed, which the log says'
   }
 
   statusLine = contract "Claude Code's status line" {
@@ -211,6 +229,7 @@ model {
   pageApi.stopLong -> bosun.server.acts 'is'
   pageApi.longPin -> bosun.server.acts 'is'
   pageApi.longUnpin -> bosun.server.acts 'is'
+  pageApi.pushSubscribe -> bosun.server.acts 'is'
   pageApi.trackerAct -> bosun.server.acts 'is'
   pageApi.briefWrite -> bosun.server.acts 'is'
   pageApi.githubConnect -> bosun.server.acts 'is'
@@ -226,8 +245,8 @@ model {
   tmuxUse -> tmux 'of'
   bosun.queues -> tspUse 'answers'
   tspUse -> taskSpooler 'of'
-  bosun.server.notify -> ntfyMessage 'sends'
-  ntfyMessage -> ntfy 'to'
+  bosun.server.webPush -> pushMessage 'sends'
+  pushMessage -> pushService 'to'
   runners -> statusLine 'gives'
   bosun.server.resources -> statusLine 'keeps'
   runners -> reportForm 'write'

@@ -41,8 +41,9 @@ class Page(unittest.TestCase):
     def test_the_page_names_the_icon_of_the_home_screen(self):
         self.assertIn('<link rel="apple-touch-icon" href="/icon-180.png">', self.head)
 
-    def test_the_page_names_the_manifest(self):
-        self.assertIn('<link rel="manifest" href="/manifest.webmanifest">', self.head)
+    def test_the_page_names_the_manifest_and_it_is_asked_with_the_pages_cookies(self):
+        # without its crossorigin a manifest is fetched with no cookie, and a login in front of the page refuses it (#158)
+        self.assertIn('<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">', self.head)
 
     def test_the_page_opens_full_screen_with_the_status_bar_over_it(self):
         self.assertIn('<meta name="apple-mobile-web-app-capable" content="yes">', self.head)

@@ -1,21 +1,21 @@
 """A session waiting at a question in its window (#124). Claude Code's question dialog (a question, numbered options with
 a ❯ cursor, and the foot "enter to select · esc to cancel"), read with tmux capture-pane, is not stalled: the session
 waits for the owner. It stands in Waits for you within one pass of the watcher, with its question, and sends one push
-(as #90): the title "Question: <label>", the question in one line, the page's link to its pane. Its pane shows the
-dialog as the window shows it, and how to answer it over ssh. When the dialog is gone, it leaves. A window unchanged
-with no question in it is still marked stalled. task-spooler, tmux, gh and ntfy are stand-ins; nothing real is asked."""
+(as #90), whose notification is the title "Question: <label>", the question in one line, and its pane on a tap: the
+service worker fetches them (#158). Its pane shows the dialog as the window shows it, and how to answer it over ssh.
+When the dialog is gone, it leaves. A window unchanged with no question in it is still marked stalled. task-spooler,
+tmux, gh and the push service are stand-ins; nothing real is asked."""
 import os
 import re
 import shutil
 import subprocess
 import tempfile
-import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from helpers import NO_PROC, NOW, SAMPLES, WEB, on_samples, sample, server
+from pushstub import PushService, subscribe
 from test_motion import read
 from test_watch_report import FAKES, INFO, BOSUN
 
@@ -25,8 +25,6 @@ except ImportError:   # red before #124's code is there
     question = None
 
 QUESTION = 'Should the change to the JSON form wait for the next format, or go in now as a field added?'
-TOPIC = 'secret-topic-124'
-PAGE = 'http://buildhost.lan:8642/'
 
 
 def pane(name):
@@ -75,31 +73,6 @@ class Find(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (1, ''))
 
 
-class Sender:
-    """A stand-in for ntfy, which keeps each request with its title."""
-
-    def __init__(self):
-        got = self.got = []
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                n = int(self.headers.get('Content-Length') or 0)
-                got.append({'body': self.rfile.read(n).decode(), 'title': self.headers.get('Title'),
-                            'click': self.headers.get('Click')})
-                self.send_response(200)
-                self.end_headers()
-
-            def log_message(self, *a):
-                pass
-        self.srv = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        self.url = f'http://127.0.0.1:{self.srv.server_address[1]}'
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
-
-    def close(self):
-        self.srv.shutdown()
-        self.srv.server_close()
-
-
 # tmux as a stand-in: capture-pane prints the test's pane of that window, if any
 TMUX = '''#!/bin/sh
 echo "tmux $*" >> "$BOSUN_ROOT/acts"
@@ -140,9 +113,8 @@ class Watch(unittest.TestCase):
         with open(os.path.join(self.root, 'tsp', 'sessions-i-60.txt'), 'w') as f:
             f.write(INFO)
         open(os.path.join(self.root, 'sessions.sock'), 'w').close()   # the page's reader asks a queue that is there
-        self.sender = Sender()
-        with open(os.path.join(self.root, 'config', 'notify.env'), 'w') as f:
-            f.write(f'BOSUN_NOTIFY_SERVER={self.sender.url}\nBOSUN_NOTIFY_TOPIC={TOPIC}\nBOSUN_NOTIFY_PAGE={PAGE}\n')
+        self.sender = PushService()
+        subscribe(os.path.join(self.root, 'config'), self.sender.endpoint())
 
     def tearDown(self):
         self.sender.close()
@@ -174,8 +146,7 @@ class Watch(unittest.TestCase):
     def test_a_question_waits_for_you_and_sends_one_push_within_one_pass(self):
         self.show('question.txt')
         self.watch()
-        self.assertEqual(self.sender.got, [{'body': QUESTION, 'title': 'Question: issue-790',
-                                            'click': PAGE + '#job/sessions/60'}])
+        self.assertEqual([g['body'] for g in self.sender.got], [b''])   # the question itself is never sent
         self.assertIn(f'issue-790: s60 asks the owner: {QUESTION}', self.logged())
         self.assertIn("issue-790: s60 waits for you; notified the owner's phone", self.logged())
 
@@ -274,6 +245,13 @@ class Page(unittest.TestCase):
         run = {r['label']: r for r in self.collect()['running']}
         self.assertEqual(run['issue-12']['question'], QUESTION)
         self.assertNotIn('question', run['issue-11'])
+
+    def test_the_service_worker_is_given_the_question_and_its_pane(self):
+        self.ask()
+        with mock.patch('time.time', return_value=NOW):
+            rows = server.push_waiting()['rows']
+        self.assertEqual(rows[0], {'key': 'sessions/50', 'id': f'sessions/50/{NOW - 300}', 'title': 'Question: issue-12',
+                                   'text': QUESTION, 'sent': None})
 
     def test_no_question_no_row(self):
         self.assertFalse([w for w in self.collect()['waits_for_you'] if w['why'] == 'question'])

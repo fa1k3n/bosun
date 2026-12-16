@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from helpers import REPO
+from pushstub import no_cryptography
 
 SYSTEMCTL = '''#!/bin/sh
 echo "$*" >> "$T/systemctl.log"
@@ -81,10 +82,10 @@ class Install(unittest.TestCase):
         except OSError:
             return []
 
-    def install(self, active='', enabled=''):
+    def install(self, active='', enabled='', more=None):
         env = {'PATH': self.bin + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': self.home, 'T': self.t,
                'T_ACTIVE': active, 'T_ENABLED': enabled, 'BOSUN_ROOT': self.new, 'BOSUN_OLD_ROOT': self.old,
-               'LC_ALL': 'C'}
+               'LC_ALL': 'C', **(more or {})}
         return subprocess.run(['sh', os.path.join(REPO, 'install.sh')], env=env, capture_output=True, text=True,
                               timeout=60)
 
@@ -96,15 +97,14 @@ class Install(unittest.TestCase):
     # ---- the config ----
     def test_old_config_is_moved_and_its_names_rewritten(self):
         self.write(self.p('.config', 'wbq', 'web.env'), 'WBQ_WEB_BIND=0.0.0.0\nWBQ_WEB_TOKEN=s3cret\n')
-        self.write(self.p('.config', 'wbq', 'notify.env'), 'WBQ_NOTIFY_TOPIC=abc\nWBQ_NOTIFY_SERVER=https://ntfy.sh\n')
+        self.write(self.p('.config', 'wbq', 'watch.env'), 'WBQ_STALL=45\nWBQ_KEEP=80\n')
         self.write(self.p('.config', 'wbq', 'resources'), 'sessions=2\n')
         self.write(self.p('.config', 'wbq', 'backends'), 'laptop.host=me@laptop\n')
         out = self.ok()
         self.assertFalse(os.path.exists(self.p('.config', 'wbq')))
         new = self.p('.config', 'bosun')
         self.assertEqual(self.read(os.path.join(new, 'web.env')), 'BOSUN_WEB_BIND=0.0.0.0\nBOSUN_WEB_TOKEN=s3cret\n')
-        self.assertEqual(self.read(os.path.join(new, 'notify.env')),
-                         'BOSUN_NOTIFY_TOPIC=abc\nBOSUN_NOTIFY_SERVER=https://ntfy.sh\n')
+        self.assertEqual(self.read(os.path.join(new, 'watch.env')), 'BOSUN_STALL=45\nBOSUN_KEEP=80\n')
         self.assertEqual(self.read(os.path.join(new, 'resources')), 'sessions=2\n')
         self.assertEqual(self.read(os.path.join(new, 'backends')), 'laptop.host=me@laptop\n')
         self.assertIn(f'moved {self.home}/.config/wbq to {self.home}/.config/bosun', out)
@@ -116,6 +116,20 @@ class Install(unittest.TestCase):
         self.assertEqual(self.read(self.p('.config', 'wbq', 'web.env')), 'WBQ_WEB_BIND=0.0.0.0\n')
         self.assertEqual(self.read(self.p('.config', 'bosun', 'web.env')), 'BOSUN_WEB_BIND=127.0.0.1\n')
         self.assertTrue(any(line.startswith(f'left {self.home}/.config/wbq') for line in out), out)
+
+    # ---- the notifications (#158) ----
+    def test_where_python3_cannot_sign_a_push_the_package_is_named_and_the_install_goes_on(self):
+        advice = [x for x in self.ok() if 'python3-cryptography' in x]
+        self.assertEqual(advice, [])
+        none = no_cryptography(os.path.join(self.t, 'none'))
+        advice = [x for x in self.ok(more={'PYTHONPATH': none}) if 'python3-cryptography' in x]
+        self.assertEqual(len(advice), 1, advice)
+        self.assertIn('sudo dnf install python3-cryptography', advice[0])
+
+    def test_the_settings_of_ntfy_are_left_as_they_are(self):
+        self.write(self.p('.config', 'bosun', 'notify.env'), 'BOSUN_NOTIFY_TOPIC=abc\n')
+        self.ok()
+        self.assertEqual(self.read(self.p('.config', 'bosun', 'notify.env')), 'BOSUN_NOTIFY_TOPIC=abc\n')
 
     # ---- the state ----
     def test_old_state_is_moved(self):

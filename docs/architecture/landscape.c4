@@ -26,9 +26,9 @@ model {
     description 'Where the work comes from and goes to: issues, pull requests, reviews, the project of defects. The only tracker and forge today'
   }
 
-  ntfy = system 'ntfy' {
-    technology 'HTTPS POST to <server>/<topic>'
-    description "A notification server: a person's phone subscribes to the topic. Its address is a setting; the README's example is the public ntfy.sh"
+  pushService = system "The browsers' push services" {
+    technology 'Web Push: HTTPS POST to the address a browser was given, signed (VAPID)'
+    description "Apple's, Mozilla's or Google's, as the person's browser has it: each carries a push to a browser that turned notifications on (#158). A push has no word in it: the service learns that something happened, when, and for which browser"
   }
 
   backends = system 'Backends over ssh' {
@@ -73,7 +73,7 @@ model {
 
   itAdmin -> bosun 'administers: settings, the pool, backends, trackers, stop and move'
   teamPerson -> bosun 'follows their jobs, starts and pins their long-running jobs, on the page and with the command'
-  bosun -> teamPerson 'notifies when a job waits for them, through ntfy'
+  bosun -> teamPerson 'notifies when a job waits for them, in each browser where they turned it on'
   runners -> wb 'run under wb start, in its view'
   wb -> forge 'reads a job in, pushes its records'
   gh -> forge 'calls, as the owner or as the bot'

@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Web Push (#158): the notifications of the page itself, added to a phone's home screen or open in a browser.
+
+A browser that subscribes gives the address of its own push service, its endpoint (Apple's, Google's, Mozilla's), and
+the server keeps it. A push is a POST to the endpoint with no payload: the service learns only that something happened,
+and when; the page's service worker (sw.js) then fetches the words from the page itself. The POST is signed (VAPID, RFC
+8292): a JWT of ES256, made with a key of Bosun's own, which the browser was given when it subscribed.
+
+Kept in ~/.config/bosun (BOSUN_CONFIG for the folder), each for this user alone (0600):
+  push-key.pem             the private key (P-256, PEM), made once, where it is first asked for. A new one ends every
+                           subscription, so a file that cannot be read is said, and never replaced
+  push-subscriptions.json  "subscriptions": the endpoints, each with when it was added and the rows of Waits for you it
+                           is still owed ("owes"); "rows": of each row sent, when it first was and whether a browser has
+                           taken it. Nothing is kept of a row that has left. The page's server adds a browser, the
+                           watcher's pass removes one its push service says is gone (404 or 410).
+                           push-subscriptions.lock keeps the two apart, held for a change of the file and never while a
+                           push is sent. A file that cannot be read is said, and never replaced
+An endpoint is a secret of sorts: it is never printed, logged or put in an error's words.
+
+Python's standard library, and python3-cryptography (Fedora's own package) for the key and the signature alone. It is
+imported only where one is needed: without it the server and the watcher run as before, and say that it is missing.
+"""
+import base64
+import contextlib
+import fcntl
+import http.client
+import json
+import os
+import queue
+import re
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import resources as res  # noqa: E402  the settings' folder, ~/.config/bosun
+
+KEY = 'push-key.pem'
+SUBSCRIPTIONS = 'push-subscriptions.json'
+LOCK = 'push-subscriptions.lock'
+NO_PACKAGE = 'python3-cryptography is not installed'
+SUBJECT = 'https://github.com/fa1k3n/bosun'   # whom a push service may turn to: the project, never a person
+EXPIRES = 12 * 3600   # seconds a signature holds; a service refuses one of more than 24 hours
+TTL = 86400           # seconds a service keeps a push for a phone that is off
+TIMEOUT = 10          # seconds a send may take
+STEP = 30             # seconds the sends of one pass may take in all; none is begun in the last TIMEOUT of them
+ENDPOINT_MAX = 2048   # characters
+GONE = 'gone'         # what send() says of a subscription that is no more
+UNREACHED = 'it could not be reached'
+LATE = 'the pass had no time left for it'
+
+
+class Trouble(Exception):
+    """Why something cannot be done, in words that may be shown and logged: no address is in them."""
+
+
+def path(name):
+    return os.path.join(res.config_dir(), name)
+
+
+def b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
+
+
+# ---- the key ----
+
+def crypto():
+    """What of python3-cryptography is used here: (hashes, serialization, ec, decode_dss_signature)."""
+    try:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+    except ImportError:
+        raise Trouble(NO_PACKAGE) from None
+    return hashes, serialization, ec, decode_dss_signature
+
+
+def make_key():
+    """A new key in its place, unless one is there: written whole beside it and linked to its name, which one alone of
+    two that make it at once can do. The other then reads that one."""
+    _, ser, ec, _ = crypto()
+    pem = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption())
+    tmp = None
+    try:
+        os.makedirs(res.config_dir(), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=KEY + '.', dir=res.config_dir())   # 0600
+        with os.fdopen(fd, 'wb') as f:
+            f.write(pem)
+            f.flush()
+            os.fsync(f.fileno())
+        with contextlib.suppress(FileExistsError):
+            os.link(tmp, path(KEY))
+    except OSError:
+        raise Trouble(f'{KEY} cannot be written') from None
+    finally:
+        if tmp:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+
+
+def private_key():
+    """The key, made where there is none."""
+    _, ser, ec, _ = crypto()
+    if not os.path.lexists(path(KEY)):
+        make_key()
+    try:
+        with open(path(KEY), 'rb') as f:
+            key = ser.load_pem_private_key(f.read(), password=None)
+    except Exception:   # noqa: BLE001  the package raises errors of many kinds for a broken key
+        raise Trouble(f'{KEY} cannot be read') from None
+    if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
+        raise Trouble(f'{KEY} is not a key of P-256')
+    return key
+
+
+def public_of(key):
+    """The public key as a browser and a push service ask it: the point, uncompressed, in base64url."""
+    _, ser, _, _ = crypto()
+    return b64(key.public_key().public_bytes(ser.Encoding.X962, ser.PublicFormat.UncompressedPoint))
+
+
+def public_key():
+    return public_of(private_key())
+
+
+# ---- the subscriptions ----
+
+@contextlib.contextmanager
+def locked():
+    """One at a time changes the subscriptions, of the server's threads and the watcher."""
+    try:
+        os.makedirs(res.config_dir(), exist_ok=True)
+        fd = os.open(path(LOCK), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError:
+        raise Trouble(f'{LOCK} cannot be written') from None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def read():
+    """The file, {'subscriptions': [{endpoint, added, owes}], 'rows': {id: {sent, taken}}}; empty where there is none."""
+    try:
+        with open(path(SUBSCRIPTIONS), encoding='utf-8') as f:
+            d = json.load(f)
+        subs, rows = d['subscriptions'], d.get('rows', {})
+        if not (isinstance(subs, list) and isinstance(rows, dict) and all(isinstance(r, dict) for r in rows.values()) and
+                all(isinstance(x['endpoint'], str) and isinstance(x.get('owes', []), list) and
+                    all(isinstance(i, str) for i in x.get('owes', [])) for x in subs)):
+            raise ValueError
+    except FileNotFoundError:
+        return {'subscriptions': [], 'rows': {}}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise Trouble(f'{SUBSCRIPTIONS} cannot be read') from None
+    return {'subscriptions': subs, 'rows': rows}
+
+
+def write(d):
+    """The file anew, whole: written beside it and moved over it, so a reader never sees half."""
+    out = {'subscriptions': [{k: v for k, v in x.items() if k != 'owes' or v} for x in d['subscriptions']]}
+    if d['rows']:
+        out['rows'] = d['rows']
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=SUBSCRIPTIONS + '.', dir=res.config_dir())   # 0600
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(out, f, indent=1)
+            f.write('\n')
+            f.flush()
+            os.fsync(f.fileno())   # a power cut leaves the old file or the new, never an empty one
+        os.replace(tmp, path(SUBSCRIPTIONS))
+    except OSError:
+        if tmp:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        raise Trouble(f'{SUBSCRIPTIONS} cannot be written') from None
+
+
+@contextlib.contextmanager
+def changed():
+    """The file as it is now, to be changed: written where it was, under the lock, so that no other's change is lost."""
+    with locked():
+        d = read()
+        was = json.dumps(d)
+        yield d
+        if json.dumps(d) != was:
+            write(d)
+
+
+def endpoints():
+    return [x['endpoint'] for x in read()['subscriptions']]
+
+
+def refusal(endpoint):
+    """Why this is no endpoint to keep, or None: an https address of a host, with no user in it, of plain characters."""
+    if not isinstance(endpoint, str) or not endpoint:
+        return 'an endpoint is needed'
+    if len(endpoint) > ENDPOINT_MAX:
+        return f'the endpoint is longer than {ENDPOINT_MAX} characters'
+    try:
+        u = urlsplit(endpoint)
+        u.port   # raises where it is no number
+        good = u.scheme == 'https' and u.hostname and '@' not in u.netloc and re.fullmatch(r'[!-~]+', endpoint)
+    except ValueError:
+        good = False
+    return None if good else "the endpoint is not a push service's https address"
+
+
+def add(endpoint, now=None):
+    """Keep a subscription, once."""
+    why = refusal(endpoint)
+    if why:
+        raise Trouble(why)
+    with changed() as d:
+        if all(x['endpoint'] != endpoint for x in d['subscriptions']):
+            d['subscriptions'].append({'endpoint': endpoint, 'added': int(time.time() if now is None else now)})
+
+
+def remove(endpoint):
+    with changed() as d:
+        d['subscriptions'] = [x for x in d['subscriptions'] if x['endpoint'] != endpoint]
+
+
+# ---- what each browser is owed ----
+
+def owe(ids, told):
+    """At a pass, with the rows that wait now (ids) and those of them the watcher's log says were notified (told):
+    (what each browser is owed, {endpoint: [id]}, and the rows that a browser has taken, by the file's own record).
+    A row neither told nor taken is owed to every browser, one subscribed since too. Any other is owed only where it was
+    before: a new browser is not sent what others have had, and where the record is lost, the log still holds."""
+    with changed() as d:
+        d['rows'] = {i: r for i, r in d['rows'].items() if i in ids}
+        taken = {i for i, r in d['rows'].items() if r.get('taken')}
+        for x in d['subscriptions']:
+            x['owes'] = [i for i in ids if i in x.get('owes', []) or (i not in told and i not in taken)]
+        return {x['endpoint']: list(x['owes']) for x in d['subscriptions'] if x['owes']}, taken
+
+
+def sending(i):
+    """This row is about to be sent: when it first was is kept, before the push, so that the browser the push wakes
+    finds it."""
+    with changed() as d:
+        d['rows'].setdefault(i, {}).setdefault('sent', round(time.time(), 3))
+
+
+def took(endpoint, i):
+    """This browser took the push of this row: it is owed it no more."""
+    with changed() as d:
+        d['rows'].setdefault(i, {})['taken'] = True
+        for x in d['subscriptions']:
+            if x['endpoint'] == endpoint:
+                x['owes'] = [o for o in x.get('owes', []) if o != i]
+
+
+def sent():
+    """When each row that waits was first sent, {id: epoch}."""
+    return {i: r['sent'] for i, r in read()['rows'].items() if isinstance(r.get('sent'), (int, float))}
+
+
+# ---- the send ----
+
+def origin(endpoint):
+    """The endpoint's origin, as a browser writes it: no port where it is the scheme's own."""
+    u = urlsplit(endpoint)
+    host = f'[{u.hostname}]' if ':' in u.hostname else u.hostname
+    own = {'https': 443, 'http': 80}.get(u.scheme)
+    return f'{u.scheme}://{host}' + (f':{u.port}' if u.port and u.port != own else '')
+
+
+def authorization(key, endpoint, now=None):
+    """The Authorization header of a push to this endpoint: the signed JWT, and the public key it is held against."""
+    hashes, _, ec, decode = crypto()
+    claims = {'aud': origin(endpoint), 'exp': int(time.time() if now is None else now) + EXPIRES, 'sub': SUBJECT}
+    said = '.'.join(b64(json.dumps(x, separators=(',', ':')).encode()) for x in ({'typ': 'JWT', 'alg': 'ES256'}, claims))
+    r, s = decode(key.sign(said.encode(), ec.ECDSA(hashes.SHA256())))
+    return f"vapid t={said}.{b64(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}, k={public_of(key)}"
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A push service does not redirect: where one answers so, it is an answer like another that is no success."""
+
+    def redirect_request(self, *a):
+        return None
+
+
+def send(key, endpoint):
+    """One push with no payload: None where the service took it, GONE where the subscription is no more (404, 410), else
+    why not, in words with no address in them."""
+    try:
+        req = urllib.request.Request(endpoint, method='POST', headers={
+            'Authorization': authorization(key, endpoint), 'TTL': str(TTL), 'Urgency': 'high'})
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=TIMEOUT):
+            return None
+    except urllib.error.HTTPError as e:
+        e.close()
+        return GONE if e.code in (404, 410) else f'HTTP {e.code}'
+    except (OSError, ValueError, http.client.HTTPException):
+        return UNREACHED
+
+
+def ask(key, endpoint, ids, end, out):
+    """The pushes of one browser, one after another: each (id, what send() said) is put in out. One that
+    cannot be reached, or refuses, is not asked again in this pass, nor is any once there is no time for it: what is left
+    stays owed."""
+    why = None
+    for i in ids:
+        if not why and time.monotonic() > end - TIMEOUT:
+            why = LATE
+        said = why
+        if not why:
+            try:
+                sending(i)
+            except Trouble as t:   # nothing is sent that could not be remembered: it would be sent again on each pass
+                said = why = str(t)
+        if not why:
+            said = send(key, endpoint)
+            try:
+                if said is None:
+                    took(endpoint, i)   # at once: a pass ended midway does not send it again
+                elif said == GONE:
+                    remove(endpoint)
+                    out.put((None, GONE))
+            except Trouble as t:
+                print(f'push.py: {t}', file=sys.stderr)
+        why = said   # a service that refused once (429 for one) is not pressed with the rows left
+        out.put((i, said))
+
+
+def deliver(owed):
+    """The pushes owed ({endpoint: [id]}), the browsers side by side, so that one that does not answer keeps no other
+    waiting. It yields (id, what send() said) as each is answered, and (None, GONE) for each browser removed. All of it
+    takes STEP seconds at most (30): what is not answered by then is said LATE, and stays owed."""
+    if not owed:
+        return
+    key, out, end = private_key(), queue.SimpleQueue(), time.monotonic() + STEP
+    for e, ids in owed.items():
+        threading.Thread(target=ask, args=(key, e, ids, end, out), daemon=True).start()
+    left = [i for ids in owed.values() for i in ids]
+    while left:
+        try:
+            i, said = out.get(timeout=max(0, end - time.monotonic()))
+        except queue.Empty:
+            break
+        if i is not None:
+            left.remove(i)
+        yield i, said
+    for i in left:
+        yield i, LATE

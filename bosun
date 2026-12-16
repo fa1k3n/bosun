@@ -129,7 +129,7 @@
 #                                       session, mark a stuck one stalled (one at a question waits for the owner), close a planner's window after its round's [end]
 #                                       and comment [planned], list a merged piece's leftovers (it removes nothing; it never
 #                                       runs wb accept), keep the figures of the dashboard's charts of quality, send the owner's phone one
-#                                       notification for each row coming into Waits for you (~/.config/bosun/notify.env); -n only says what it would do. A systemd user timer runs it every 2 minutes (bosun-watch.timer)
+#                                       notification for each row coming into Waits for you (to the browsers that turned notifications on, on the page); -n only says what it would do. A systemd user timer runs it every 2 minutes (bosun-watch.timer)
 # bosun statusline                      a status line command for Claude Code, to put in your own Claude Code settings
 #                                       ("statusLine": {"type": "command", "command": "bosun statusline"}): it keeps the
 #                                       plan's usage Claude Code gives it (the 5-hour and 7-day windows), for the dashboard
@@ -1080,8 +1080,8 @@ EOF
   # closed (#99): its state is asked here, for those rows alone, and kept in $W/report-prs.tsv for the page, which asks
   # no network; one known merged or closed is not asked again. web/waits.py has the rule; -n writes nothing.
   if [ "$dry" = 1 ]; then python3 "$WEB/waits.py" fetch "$W" -n; else python3 "$WEB/waits.py" fetch "$W"; fi
-  # A row coming into Waits for you sends one notification to the owner's phone, where ~/.config/bosun/notify.env sets
-  # it (#90); web/notify.py has the rule. Each line it prints is a line of the log, which tells the next pass it was sent.
+  # A row coming into Waits for you sends one push to each browser that has turned notifications on, on the page (#90,
+  # #158); web/notify.py has the rule. Each line it prints is a line of the log, which tells the next pass it was sent.
   if [ "$dry" = 1 ]; then python3 "$WEB/notify.py" pass -n; else python3 "$WEB/notify.py" pass; fi |
     while IFS= read -r line; do log "$line"; done
   # A planner round is over when its [end] is on the plan's ref after the job began: its window is closed, and the bot

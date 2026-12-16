@@ -235,9 +235,9 @@ reading its exit status, is meeting wb as a process. Each read beyond is a diffe
 |---|---|---|
 | The watcher | `wb status <plan> --format json`, `.questions`, after a planner round | a JSON form |
 | The command, `bosun plan` | `wb plan -b <plan> --from github <n>`, types `wb start planner <plan>` | a process |
-| The command, `bosun plan` | `wb status --format json`, `.number` and `.name` of each plan | a JSON form |
 | Backends, a check | the exit status of `wb check` in the backend's checkout | a process |
-| The command, `bosun plan` | `wb plan show <plan>`, its text: the issue each job is from, which the JSON form does not say | **difference** |
+| The command, `bosun plan` | `wb plan list`, its text, and what it says on standard error it could not read: the JSON form leaves out a plan that is done | **difference** |
+| The command, `bosun plan` | `wb plan show <plan>`, its text: the issue each job is from, which the JSON form does not say; and its words where there is no such plan | **difference** |
 | The watcher | the subjects `[end]` and `[stamp]` on `refs/watchbill/plans/<plan>`; fetches `refs/watchbill/plans/*` into the checkout | **difference** |
 | Charts of quality, Reads of wb's files | the subjects `[stamp]`, `[end]`, `[questions]`, `[answers]`, `[needs_person]` of every plan's ref | **difference** |
 | Reads of wb's files | `/etc/watchbill/organisation.yml`, with a reader of its own | **difference** |

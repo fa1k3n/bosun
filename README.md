@@ -83,13 +83,13 @@ bosun stop l:feed            stop your long-running job feed (l:<user>:<label> a
 ```
 
 `bosun plan <issue> [<plan>]` works in the checkout (`BOSUN_CHECKOUT`). It finds the plan that holds the issue from
-what `wb` says (`wb status --format json` for the plans, `wb plan show` for the issues of each), and queues
+what `wb` says (`wb plan list` for the plans, `wb plan show` for the issues of each), and queues
 `wb start planner <plan>` in `plans`. Where no plan holds the issue, it takes it in first, with
 `wb plan -b <plan> --from github <issue>`. The new plan's name is by default `<issue>-<words>`, the first three words of
 over 3 letters of the issue's title; a name that starts with `issue-` is refused, as the branch would read
 `issue-issue-…`. Given a plan that is there, by its name or a prefix of its hash (7 digits or more), it starts the
-planner on that plan and takes nothing in. It refuses, and takes nothing in, where another plan than the new one named
-holds the issue, where more than one does and none is named, and where `wb` does not say. It refuses an issue that has a
+planner on that plan and takes nothing in, and says so where that plan does not hold the issue. It refuses, and takes nothing in, where another plan than the new one named
+holds the issue, where more than one does and none is named, and where `wb` could not read a plan. It refuses an issue that has a
 planner queued or running already. It never accepts a plan: `wb accept` is the owner's.
 
 **Every build keeps its own log** (#59). `bosun build` and `buildwait` queue the command under `bosun run-build`, which

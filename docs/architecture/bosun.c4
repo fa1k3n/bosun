@@ -274,10 +274,10 @@ model {
   bosun.command -> systemd "bosun run --detach: starts a person's long-running job, a transient user service bosun-long-<user>:<label>, MemoryMax the pool's cap and no swap, its output appended to its log; bosun stop l: stops it" {
     technology 'systemd-run --user --collect --unit; systemctl --user stop'
   }
-  bosun.command -> wb 'bosun plan: wb status --format json; wb plan -b --from github; types wb start planner in a window' {
+  bosun.command -> wb 'bosun plan: wb plan -b --from github; types wb start planner in a window' {
     technology 'a process, in the checkout'
   }
-  bosun.command -> wb "bosun plan: reads wb plan show as text, for the issue each job of a plan is from" {
+  bosun.command -> wb "bosun plan: reads wb plan list and wb plan show as text, for the plan that holds an issue" {
     #difference
     technology 'a process, in the checkout'
   }

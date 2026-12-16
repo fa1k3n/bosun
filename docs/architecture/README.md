@@ -139,7 +139,7 @@ place. A secret is marked so.
 | Long-running jobs' output | `/var/tmp/bosun/logs/bosun-long-<user>:<label>.log` | appended | systemd, as the job runs | a person; the page names its path |
 | Claude's usage | `/var/tmp/bosun/claude-limits.json` | changed | `bosun statusline` | the server |
 | The database of the load | `~/.local/state/bosun/bosun.db` (SQLite, with its `-wal`, `-shm` and `.lock`) | a job's line once, as it ends; samples appended, thinned after 30 days (a job's) and 7 (the host's) | the server, alone | the server |
-| Samples of the host, before #166 | `/var/tmp/bosun/web/samples.jsonl` | left as it was | no one | the server, once |
+| Samples of the host, before #166 | `/var/tmp/bosun/web/samples.jsonl` | left as it was | no one | the server, once into each new database, and at a start where the database gives no samples |
 | The resources settings | `~/.config/bosun/resources` | changed | the Settings page, IT by hand | Resources |
 | The backends file | `~/.config/bosun/backends` | changed | `bosun backend`, the page | Backends, the completion |
 | The trackers file | `~/.config/bosun/trackers`; briefs in `~/.config/bosun/briefs/<name>.md` | changed | Trackers (`bosun tracker`, the page), the installer once | Trackers, the command, the watcher, the server |

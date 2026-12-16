@@ -748,8 +748,9 @@ A database that cannot be opened or written (locked, the disk full, a folder tha
 server's output says it once, and the server goes on from memory and writes what waits when it can. A file that is corrupt,
 at the start or later, is moved aside as `bosun.db.corrupt-<time>`, with its `-wal` and `-shm`, and a new one begun, with
 one line in the output. A second server on the same file writes nothing there: `bosun.db.lock` is the first one's while it
-runs. The host's samples were in `/var/tmp/bosun/web/samples.jsonl` before: it is read in once, at the first start, and
-left as it is; nothing reads or writes it after.
+runs. A row with a value that cannot be read is left out, with one line in the output, and costs itself alone. The host's
+samples were in `/var/tmp/bosun/web/samples.jsonl` before. It is read in once into each new database, so again into one begun
+after a corrupt or removed one, and it is read at a start where the database gives no samples. Nothing writes it any more.
 
 **A build's exit status is shown plainly** (#78). A build's tests that fail are its session's: it runs them, reads them
 and acts on them, and a session built tests first fails its builds on purpose. So a finished build shows its exit

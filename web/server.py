@@ -2469,21 +2469,34 @@ def store_pass():
     """One batch to the database. Where it was not open (a file that was away, corrupt or removed is begun anew at once) what it
     has is taken first, and what it has not is given to it."""
     for _ in range(2):
-        if STORE.db is None and STORE.open():
-            LOADS.adopt(STORE.unfinished())
-            SAMPLES.adopt()
+        STORE.open()
+        if STORE.fresh:
+            kept = STORE.unfinished()
+            if kept is not None:   # else it is asked again at the next pass
+                LOADS.adopt(kept)
+                SAMPLES.adopt()
+                STORE.fresh = False
         LOADS.save()
+        kept = STORE.fuller()
+        if kept:   # of a run sampled anew while the database could not be read, it has the part before
+            LOADS.adopt(kept)
+            LOADS.save()
         if STORE.flush() or STORE.db is not None:
             return
+
+
+def store_try():
+    """A pass that stops the server for nothing."""
+    try:
+        store_pass()
+    except Exception as e:
+        print(f'bosun web: database: {type(e).__name__}: {e}', file=sys.stderr)
 
 
 def store_writer():
     while True:
         time.sleep(store.WRITE_EVERY)
-        try:
-            store_pass()
-        except Exception as e:
-            print(f'bosun web: database: {type(e).__name__}: {e}', file=sys.stderr)
+        store_try()
 
 
 def ended_loads(asked):
@@ -2511,7 +2524,7 @@ def ended_loads(asked):
         if got:
             line = max(got, key=lambda r: r[0])[3]
             if line is not None:
-                out[word] = json.loads(line)
+                out[word] = line or None
         elif sure:
             out[word] = None
     return {'jobs': out, 'open': STORE is not None and STORE.db is not None}
@@ -2784,8 +2797,8 @@ def main():
     before = signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))   # systemd's stop: the last batch is written below
     try:
         STORE.open()
-        LOADS.adopt(STORE.unfinished())
         SAMPLES = Samples(STORE)
+        store_try()   # the jobs the database has are taken before the first sample
         for f in (HUB.loop, sampler, token_scanner, load_sampler, store_writer):
             threading.Thread(target=f, daemon=True).start()
         print(f'bosun web: http://{BIND}:{PORT}/ (Ctrl-c to stop)', file=sys.stderr)
@@ -2796,7 +2809,7 @@ def main():
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         try:
             if SAMPLES is not None:
-                store_pass()
+                store_try()
         finally:
             STORE.close()
             signal.signal(signal.SIGTERM, before)

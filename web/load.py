@@ -279,28 +279,44 @@ class Loads:
                     self.write(job, k)
 
     def adopt(self, kept):
-        """Go on with the jobs the database has no line of, (job, run, late, buckets) each, the oldest first: those that run
-        still, and those that ended while Bosun was down, which the next keep() ends. Of a job sampled already, as where the
-        database could not be read at first, what it has is the part before. All are written anew, as the database may be a
-        new one."""
+        """Go on with what the database has, (job, run, late, buckets) each, the oldest first: the jobs that run still, and
+        those that ended while Bosun was down, which the next keep() ends. Of a run sampled already, or ended and not written
+        yet, as where the database could not be read before, the two are joined. All are written anew, as the database may be
+        a new one."""
         with self.lock:
             for job, run, late, buckets in kept:
                 was, k = self.jobs.get(job), self.job(run, late, buckets)
-                if was is None:
+                ended = self.store.waiting(job, run) if self.store else None
+                if was and was['run'] == run:
+                    self.join(was, k)
+                elif ended:
+                    self.join(k, self.job(run, *ended))
+                    self.end(job, k)
+                elif was is None:
                     self.jobs[job] = k
-                elif was['run'] != run:   # two runs of one id: the one that began first has ended
+                else:   # two runs of one id: the one that began first has ended
                     first = was['run'][0] is not None and was['run'][0] < run[0]
                     self.end(job, was if first else k)
                     if first:
                         self.jobs[job] = k
-                elif k['points'] and (not was['points'] or was['points'][0].start > k['points'][0].start):
-                    new = [b for b in was['points'] if b.start >= k['points'][-1].end]
-                    if new:
-                        new[0].gap = True
-                    was['points'], was['late'] = k['points'] + new, late
-                    compact(was['points'], was['points'][-1].end)
             for k in self.jobs.values():
                 k['dirty'] = True
+
+    @staticmethod
+    def join(k, other):
+        """Make k the whole of a run of which each has a part: the one that begins first, then, after a gap, what the other
+        has from after it."""
+        a, b = sorted((x for x in (k, other) if x['points']), key=lambda x: (x['points'][0].start, -x['points'][-1].end)) \
+            if k['points'] and other['points'] else (k if k['points'] else other, None)
+        points = list(a['points'])
+        if b:
+            new = [p for p in b['points'] if p.end > points[-1].end]
+            if new:
+                new[0] = Bucket(max(new[0].start, points[-1].end), *new[0].kept()[1:5], gap=True)
+                points += new
+        k['points'], k['late'] = points, a['late']
+        if points:
+            compact(points, points[-1].end)
 
     @staticmethod
     def job(run, late, buckets=()):

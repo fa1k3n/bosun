@@ -91,11 +91,17 @@ programs. The view `serverComponents` shows them.
 | Notification | `web/notify.py` | pass |
 | Web Push | `web/push.py` | |
 | Long-running jobs | `web/longjobs.py` | check, record, state, list, mine |
+| Load of the running jobs | `web/load.py` | |
 | Trackers | `web/trackers.py` | list, add, set, remove, watch, why, find, job, main, migrate |
 | Connect with GitHub | `web/github.py` | |
 
 `waits.py fetch` and `notify.py pass`, which the watcher runs, import the whole of `server.py` to work out the rows of
 Waits for you.
+
+**The load of the running jobs** (#159). Every 5 seconds here, and every 10 on a backend with a running job, one script of
+sh reads the process table, over one ssh there, and `load.py` works out each job's CPU and memory from its own processes.
+The last 5 minutes of each running job are in the server's memory alone: no record. They go to the page as an event of
+their own, apart from the state.
 
 **A person's long-running jobs** (#143). `bosun run --detach --label <label> [--pin] -- <command…>` starts one with
 `systemd-run --user --collect --unit=bosun-long-<user>:<label>`, `MemoryMax` the pool's cap and no swap, its output
@@ -147,7 +153,7 @@ place. A secret is marked so.
 | wb's records in the checkout | `refs/watchbill/jobs/*`, `refs/watchbill/plans/*` | not Bosun's; the plans' refs fetched in | wb; the watcher fetches | the command, the watcher, the server |
 | gh's store (secret) | gh's own configuration and keyring | not Bosun's | gh | gh |
 
-What holds now is worked out from these each time: the page keeps nothing on the server but its samples. But many
+What holds now is worked out from these each time: the page keeps nothing on the server but its samples of the host (those of a job's load are in memory alone). But many
 records are changed in place, and the queue itself is the memory of a server (see the differences).
 
 ## The interfaces
@@ -164,7 +170,7 @@ the page shows no button for it. No route checks a login, a session, an origin o
 | Element | Role | What it does | Guard today | Role by #137 |
 |---|---|---|---|---|
 | `GET the page files` | read | `/`, `/index.html`, `/app.css`, `/app.js`, `/sw.js`, the two icons, the manifest | none | team |
-| `GET /events` | read | The whole state as Server-Sent Events, pushed on each change | none | team |
+| `GET /events` | read | The whole state as Server-Sent Events, pushed on each change; and the event `load`, the running jobs' CPU and memory of the last 5 minutes | none | team |
 | `GET /api/state` | read | The same state once; the page does not call it | none | team |
 | `GET /api/samples` | read | The host's samples, `?hours=` up to 7 days | none | team |
 | `GET /api/job/<queue>/<id>` | read | A job's detail: issue, pull request, builds, the watcher's lines, tokens, outcome, report head | none | team |
@@ -298,7 +304,7 @@ The view `trust` groups the elements by where they run and who reaches them.
 | The build server | GitHub | Reads; the bot's comments, which name the build server's short host name | HTTPS, through gh |
 | The build server | Each browser's push service | That something happened, and when, for that browser; Bosun's public key and the project's address. No label, no word | HTTPS, signed |
 | The server | A browser's service worker, on a push | The rows of Waits for you: labels, and a decision or a question in one line | as the page itself: over HTTPS, through whatever proxy or tunnel stands before it, which can read it where it ends the HTTPS |
-| The build server | A backend | Briefs, commands, a window's lines, a report's first 5 lines, a check | ssh |
+| The build server | A backend | Briefs, commands, a window's lines, a report's first 5 lines, a check; its processes' CPU time, memory, names and scopes, every 10 seconds while a job runs there | ssh |
 | The build server | The checkout's origin | A fetch of `refs/watchbill/plans/*` | git |
 | A session | Its model service | Whatever its command sends | the command a person or their tracker gives; Bosun does not confine it |
 | A developer | npm | Tailwind's compiler, for `web/build-css.sh` | npx |

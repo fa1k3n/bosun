@@ -191,6 +191,13 @@ model {
         }
       }
 
+      load = component 'Load of the running jobs' {
+        description "The CPU and memory of each running job's own processes (#159), from a machine's process table: every 5 seconds here, every 10 over one ssh on a backend with a running job. The last 5 minutes are kept in memory alone, and go when the job ends"
+        metadata {
+          paths ['web/load.py']
+        }
+      }
+
       trackerRules = component 'Trackers' {
         description "The one reader of the trackers file (#132): each tracker's repository, bot, brief, needs, label and command, the command its sessions run. With no command a tracker queues nothing: Bosun supplies none (#143)"
         metadata {
@@ -329,6 +336,14 @@ model {
   }
   bosun.server.outside -> host 'reads /proc: command lines, states, memory, terminals, environments, cgroups'
   bosun.server.longRules -> host "reads /proc: each process's cgroup, memory and CPU time, for a long-running job's"
+  bosun.server.load -> host "reads /proc: each process's parent, CPU time, memory and scope, and which have a job's BOSUN_JOB"
+  bosun.server.load -> tmux "reads each window's pid" {
+    technology 'tmux list-panes'
+  }
+  bosun.server.load -> backends 'reads the same there, while a job runs there' {
+    technology 'ssh, one for all its jobs'
+  }
+  bosun.server.load -> bosun.server.backendRules 'imports, for how a backend is reached'
   bosun.server.longRules -> bosun.server.outside 'imports, for the process table and the unit of a cgroup'
   bosun.server.longRules -> bosun.server.resources 'imports, for the pool'
 
@@ -343,6 +358,7 @@ model {
   bosun.server.handler -> bosun.server.hub 'the state, a detail, a log'
   bosun.server.handler -> bosun.server.acts 'an act'
   bosun.server.handler -> bosun.server.samples 'the samples'
+  bosun.server.handler -> bosun.server.load 'the load of the running jobs, as an event of the stream'
   bosun.server.acts -> bosun.command 'runs bosun stop (l:<user>:<label> for a long-running job), move, backend and tracker' {
     technology 'a process, with BOSUN_STOP_FROM or BOSUN_MOVE_FROM'
   }

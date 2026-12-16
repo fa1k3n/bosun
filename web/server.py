@@ -18,7 +18,9 @@ It reads the process table, /proc, for the sessions running on the host outside 
 lines, states, start times, memory, CPU time and terminals, and tmux list-panes for the windows they run in. From the
 same table it reads what a running session or planner round waits on (#89): the command of its claude's newest tool
 call, and since when, where that is longer than a few minutes. It does nothing to the session.
-It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py) and -S, and a
+Every few seconds it reads the CPU time and memory of each running job's processes (#159, load.py), here and, for the jobs
+on a backend, over one ssh to it; the last minutes are kept in memory, until the job ends, and never written.
+It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py and load.py) and -S, and a
 queue whose socket is not there is not asked at all (tsp would start a server for it). It shows its own version, which
 `bosun --version` gives, read once at its start (an install restarts it), and the watchbill package installed, which
 `rpm -q` gives, read again only when the rpm database has changed (#122). A Stop runs `bosun stop`, which does the stopping, and a drop `bosun move`. It writes its samples, to /var/tmp/bosun/web/samples.jsonl,
@@ -59,6 +61,7 @@ import backends  # noqa: E402  the backends sessions and builds are sent to, the
 import runs  # noqa: E402  the jobs of bosun run, which run in their caller's terminal (#128)
 import trackers  # noqa: E402  the trackers, where work is queued from (#132)
 import longjobs  # noqa: E402  a person's long-running jobs, outside the slots, their records and their pins (#143)
+import load  # noqa: E402  the CPU and memory of each running job over the last minutes (#159)
 import push  # noqa: E402  Web Push: its key and the browsers subscribed (#158)
 import github  # noqa: E402  Connect with GitHub: gh's device flow, its accounts, the repositories one sees (#132)
 
@@ -2337,6 +2340,7 @@ class Hub:
         self.cond = threading.Condition()
         self.state, self.digest, self.version = None, None, 0
         self.demand = time.time()
+        self.loads = 0   # counts the samples of the jobs' load: they go apart from the state, which they do not change
 
     def refresh(self):
         s = collect()
@@ -2357,6 +2361,12 @@ class Hub:
                     print(f'bosun web: {type(e).__name__}: {e}', file=sys.stderr)
             time.sleep(TICK)
 
+    def wake(self):
+        """The streams look again: a job's load has a new sample."""
+        with self.cond:
+            self.loads += 1
+            self.cond.notify_all()
+
     def get(self):
         self.demand = time.time()
         with self.cond:
@@ -2366,6 +2376,67 @@ class Hub:
 
 
 HUB = Hub()
+
+
+# ---- the load of each running job (#159): sampled every few seconds, in memory only ----
+
+LOADS = load.Loads(read=lambda host, text: load.read(host, text, PROC), changed=HUB.wake)
+
+
+def load_wants():
+    """Each running job and where its processes start (load.py), here or on the backend it was placed on; None where a
+    queue that is there does not answer, as nothing is then known to have ended."""
+    entries, there = backends.load()
+    where, raw = backends.placed(BACKENDS_ROOT) if there else {}, dict(entries)
+    out = {}
+    for q in SOCKS:
+        jobs = tsp_jobs(q)
+        if jobs is None and os.path.exists(SOCKS[q]):
+            return None
+        for j in jobs or []:
+            if j['state'] != 'running':
+                continue
+            ident = f"{ID_OF[q]}{j['id']}"
+            b = raw.get(where.get(ident)) if q != 'plans' else None
+            host = None if b is None or backends.is_local(b) else b['host']
+            w = {'host': host, 'run': (tsp_info(j)['start'], j['label'])}
+            if q == 'builds':
+                w.update({'pid': job_pid(j), 'env': ident} if host is None else {'unit': f'bosun-{ident}.scope'})
+            elif runs.of_label(j['label']):   # a job of bosun run: in its caller's terminal, or over ssh from there
+                h = runs.hold_of(j['cmd'])   # the caller's pid
+                w.update({'pid': h[1] if h else None} if host is None else {'env': ident})
+            else:
+                w['window'] = f"watchbill:{j['label']}"
+            out[f"{q}/{j['id']}"] = w
+    return out
+
+
+_job_pids = {}
+
+
+def job_pid(j):
+    """The pid of a running job of a queue (tsp -p), asked once while it runs; None where there is none."""
+    key = (j['queue'], j['id'], tsp_info(j)['start'], j['label'])
+    if key not in _job_pids:
+        try:
+            pid = int((tsp(j['queue'], '-p', str(j['id'])) or '').strip())
+        except ValueError:
+            return None
+        if len(_job_pids) > 200:
+            _job_pids.clear()
+        _job_pids[key] = pid
+    return _job_pids[key]
+
+
+def load_sampler():
+    while True:
+        try:
+            wants = load_wants()
+            if wants is not None:
+                LOADS.step(wants, time.time())
+        except Exception as e:
+            print(f'bosun web: load: {type(e).__name__}: {e}', file=sys.stderr)
+        time.sleep(load.EVERY)
 
 
 def sampler():
@@ -2559,9 +2630,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             self.wfile.write(b'retry: 3000\n\n')
-            seen, last = -1, time.time()
+            seen, loads, last = -1, -1, time.time()
             while True:
                 s, v = HUB.get()
+                n = HUB.loads
+                if n != loads and s is not None:   # the jobs' load (#159), an event of its own, before a state that shows it
+                    self.wfile.write(b'event: load\ndata: ' + json.dumps(LOADS.series(time.time()), separators=(',', ':')).encode() + b'\n\n')
+                    self.wfile.flush()
+                    loads, last = n, time.time()
                 if s is not None and v != seen:
                     self.wfile.write(b'data: ' + json.dumps(s, separators=(',', ':')).encode() + b'\n\n')
                     self.wfile.flush()
@@ -2571,7 +2647,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                     last = time.time()
                 with HUB.cond:
-                    if HUB.version == seen:
+                    if HUB.version == seen and HUB.loads == loads:
                         HUB.cond.wait(timeout=KEEPALIVE)
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
@@ -2621,7 +2697,7 @@ class Server(ThreadingHTTPServer):
 def main():
     global SAMPLES
     SAMPLES = Samples()
-    for f in (HUB.loop, sampler, token_scanner):
+    for f in (HUB.loop, sampler, token_scanner, load_sampler):
         threading.Thread(target=f, daemon=True).start()
     srv = Server((BIND, PORT), Handler)
     print(f'bosun web: http://{BIND}:{PORT}/ (Ctrl-c to stop)', file=sys.stderr)

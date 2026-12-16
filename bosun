@@ -487,6 +487,9 @@ run_build() {
   while :; do case ${1:-} in --on) on=$2; shift 2 ;; --needs) needs=$2; shift 2 ;; *) break ;; esac; done
   L=$ROOT/logs; mkdir -p "$L"
   id=$(own_id "$B") || id=""
+  # Its name in its processes' environment, as a job of bosun run has it: the page finds a container's by it, which podman
+  # starts beside its command, not under it (web/load.py, #159).
+  if [ -n "$id" ]; then export BOSUN_JOB="b$id"; fi
   [ -n "$id" ] || { echo "bosun run-build: this build is not in the builds queue; its log is not kept" >&2; exec "$@"; }
   # Its backend (#126): where none can take it now, it waits, and says so once in the watcher's log. On a backend over
   # ssh it runs there, in its checkout, under that backend's cap, in a scope bosun-b<id> that bosun stop stops; its output

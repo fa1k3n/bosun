@@ -537,10 +537,13 @@ command, queues nothing, and the log says so once:
   on (#158; see Notifications under The dashboard). Each row is notified once: the log says `<label>: s<id> waits for
   you; notified the owner's phone` (the words of before, whichever browser took it), and the next pass reads it. A later
   stop of the same label is a new session, so a new row, and notifies again; so does a new question in the same session
-  (#124). Where some browsers took the push and others failed, the line ends with how many and why (`(1 of 2 failed: HTTP
-  500)`), and those are not asked again for that row. Where none took it, that is logged once and tried again on the next
-  pass; it never stops the pass. A subscription that its push service answers is gone (404 or 410) is removed. It is off
-  where no browser is subscribed.
+  (#124). The line is written once, at the first browser that takes the push, and says how many others had failed by
+  then and why (`(1 of 2 failed: HTTP 500)`); those are asked again on every pass until they take it, are gone, or the
+  row leaves Waits for you. Where none took it, that is logged once. A row told before a browser was turned on is not
+  sent to it. The browsers are sent to side by side, one that cannot be reached is asked once a pass, and all the sends
+  of a pass take 30 seconds at most; they never stop the pass. A subscription that its push service answers is gone (404
+  or 410) is removed, and the log says `a browser's subscription is gone; removed`. It is off where no browser is
+  subscribed.
 
 On the issue, in its own tracker, its tracker's bot says where the piece is: **`[enqueued]`** when it is queued (with
 the host and the session's id; its place in the queue is `bosun`'s to show, as it changes), and **`[started]`** when it
@@ -771,12 +774,16 @@ on by itself, and each gets every one:
 **Turn off** there ends it for that browser alone; the watcher's next push to it is answered as gone, and the server
 forgets it. Clearing the site's data, or removing the app from the home screen, does the same.
 
-Two files are kept in `~/.config/bosun`, each for its user alone (mode 0600): `push-key.pem`, the private key that signs
-each push, made once, at the first look at the section; and `push-subscriptions.json`, the address each browser was
-given by its own push service, and when it was added. Both survive a restart and an install. Keep them as `web.env`:
-the key and an address together can send that browser a push. An address is never logged or printed. A file that cannot
-be read is said, and never replaced; to begin anew, delete both and turn notifications on again in each browser. A
-browser that is subscribed gives its address again each time its page is loaded, so a lost list of addresses heals.
+Two files are kept in `~/.config/bosun`, each for its user alone (mode 0600): `push-key.pem`, the private key that
+signs each push, made once, at the first look at the section; and `push-subscriptions.json`, the address each browser
+was given by its own push service, when it was added, and which rows that wait now it has still to be sent (with when
+each was first sent, by which the browser knows the row a push is for; nothing is kept of a row that has left). Both
+survive a restart and an install. Keep them as `web.env`: the key and an address together can send that browser a
+push. An address is never logged or printed. A file that cannot be read is said, and never replaced; to begin anew,
+delete both and turn notifications on again in each browser. A browser that is subscribed gives its address again each
+time its page is loaded, so a lost list of addresses heals. Where the subscription itself was lost (the browser or its
+push service ended it), the page makes a new one when it is next loaded, as long as it was turned on there and not
+turned off; until then that browser gets nothing.
 
 What others see: the push has no text in it, only Bosun's signature and the address of its project, so the push service
 (Apple's, Mozilla's or Google's) learns that something happened, when, and for which browser. The words are fetched by

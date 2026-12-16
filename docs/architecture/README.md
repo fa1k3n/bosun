@@ -136,11 +136,11 @@ place. A secret is marked so.
 | The trackers file | `~/.config/bosun/trackers`; briefs in `~/.config/bosun/briefs/<name>.md` | changed | Trackers (`bosun tracker`, the page), the installer once | Trackers, the command, the watcher, the server |
 | web.env (secret) | `~/.config/bosun/web.env` | by hand | IT | systemd, Resources (the token, at each act) |
 | push-key.pem (secret) | `~/.config/bosun/push-key.pem` | once | Web Push, where it is first asked for | Web Push: the server (its public half), the watcher's pass |
-| push-subscriptions.json (secret) | `~/.config/bosun/push-subscriptions.json` | changed | Web Push: the server adds a browser, the watcher's pass removes one that is gone | Web Push, each pass |
+| push-subscriptions.json (secret) | `~/.config/bosun/push-subscriptions.json` | changed | Web Push: the server adds a browser; the watcher's pass removes one that is gone, and keeps which rows each is still owed and when each was first sent | Web Push: each pass, and the server for the service worker |
 | The brief of a queued issue | `~/.config/bosun/enqueue.md` | changed by an install | the installer | `bosun enqueue` |
 | Session briefs | `/var/tmp/wb-<n>-brief.md`, `/var/tmp/<label>-<n>-brief.md`; copied to a backend | changed | the command (`bosun enqueue`) | the sessions, as `{brief}` in their tracker's command |
 | Session reports | `/var/tmp/wb-<n>-report.md`, `/var/tmp/<label>-report.md`, here or on the backend | changed | the sessions | the watcher, the server |
-| The browser's storage (secret) | `localStorage`: `bosun-web.token`, `.cards`, `.nested`, `.panel`, `.groups`, `.notices`, `.notice-kinds` | changed | the page | the page |
+| The browser's storage (secret) | `localStorage`: `bosun-web.token`, `.cards`, `.nested`, `.panel`, `.groups`, `.notices`, `.notice-kinds`, `.push` | changed | the page | the page |
 | The installed files | `~/.local/bin/bosun`, `~/.local/share/bosun/web/`, the completion, `~/.config/systemd/user/bosun-*` | changed by each install | the installer | systemd, the shell |
 | Claude Code's transcripts | `~/.claude/projects/<the checkout's path>/` | not Bosun's | the model runners | Token estimates: four fields of each line |
 | wb's organisation file | `/etc/watchbill/organisation.yml` | not Bosun's | wb's administrator | Reads of wb's files |
@@ -180,7 +180,7 @@ the page shows no button for it. No route checks a login, a session, an origin o
 | `POST /api/long/pin` | act | Writes a pin record of a long-running job, `{user, label}` | the token | the person |
 | `POST /api/long/unpin` | act | Writes an unpin record | the token | the person |
 | `GET /api/push` | read | The public key a browser subscribes with, or why there is none | none | team |
-| `GET /api/push/waiting` | read | What the service worker shows on a push: the rows of Waits for you | none | team |
+| `GET /api/push/waiting` | read | What the service worker shows on a push: the rows of Waits for you, each with when it was first sent | none | team |
 | `POST /api/push/subscribe` | act | Keeps a browser's address at its push service, `{endpoint}` | the token | the person |
 | `GET /api/trackers` | read | The trackers, each with its command and brief, and what is left out | none | team |
 | `GET /api/tracker/brief` | read | A tracker's brief, `?name=` | none | team |
@@ -251,8 +251,8 @@ reading its exit status, is meeting wb as a process. Each read beyond is a diffe
   within 10 seconds. The server asks only `-l -i -p -S`.
 - **systemd**: `systemd-run --user --scope` for a build's cap; `systemd-run --user --collect --unit` for a
   long-running job, and `systemctl --user stop` to stop it.
-- **The push services** ("The push"): a signed POST with no payload to each browser subscribed, once a row. The
-  browser's service worker then asks the page what waits, and shows it.
+- **The push services** ("The push"): a signed POST with no payload to each browser subscribed, for each row,
+  asked again on later passes until it is taken. The browser's service worker then asks the page what waits, and shows it.
 - **Claude Code** ("Claude Code's status line"): `bosun statusline` keeps `rate_limits` alone, where a person puts it
   in their own settings; Bosun writes none. Token estimates read four fields of each transcript line.
 - **A session's report** ("A session's report and marks"): how the watcher knows a session is finished, and that it

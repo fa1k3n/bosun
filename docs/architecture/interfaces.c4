@@ -114,8 +114,8 @@ model {
 
     pushWaiting = route 'GET /api/push/waiting' {
       #read
-      technology 'JSON {rows: [{key, id, title, text}]}'
-      description "What the service worker shows on a push: the rows of Waits for you, worked out at the request, the newest first. Guard: none"
+      technology 'JSON {rows: [{key, id, title, text, sent}]}'
+      description "What the service worker shows on a push: the rows of Waits for you, worked out at the request, the newest first, each with when it was first sent. Guard: none"
     }
 
     pushSubscribe = route 'POST /api/push/subscribe' {
@@ -206,7 +206,7 @@ model {
 
   pushMessage = contract 'The push' {
     technology 'POST <the address of a browser>, no payload; headers Authorization (vapid: a JWT of ES256 and the public key), TTL 86400, Urgency high'
-    description 'Says only that something waits; once a row to each browser subscribed. The service worker then asks GET /api/push/waiting and shows the label, or "Question: <label>", and the one line; a click opens #job/sessions/<id>. Where the page does not answer it shows "Bosun: something waits for you". 404 or 410: the browser is subscribed no more, and is removed'
+    description 'Says only that something waits; once a row to each browser subscribed, asked again on later passes until it is taken. The service worker then asks GET /api/push/waiting and shows the row sent last of those not shown there yet: the label, or "Question: <label>", and the one line; a click opens #job/sessions/<id>. Where the page does not answer it shows "Bosun: something waits for you". 404 or 410: the browser is subscribed no more, and is removed, which the log says'
   }
 
   statusLine = contract "Claude Code's status line" {

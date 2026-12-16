@@ -212,6 +212,38 @@ class Made(Base):
         self.tmux('kill-window', '-t', '=watchbill:=look-1', where='laptop')
         self.assertEqual(self.exit_of(job), '0')
 
+    def taken_again(self, first, queue='sessions', where='here'):
+        """The server gone while the first job sleeps between two looks, and the next job's window, on a new server, with
+        the number the first one's had: the first job ends, and the next goes on."""
+        ids = '#{window_id} #{window_name}'
+        was = self.tmux('list-windows', '-a', '-F', ids, where=where).stdout.splitlines()[-1].split()
+        self.assertEqual(self.tmux('kill-server', where=where).returncode, 0)
+        job = self.session('look-b', 'sh', '-c', 'echo b > "$HOME/ran-b"')
+        self.assertEqual(self.ran('ran-b', job), 'b\n')
+        now = self.tmux('list-windows', '-a', '-F', ids, where=where).stdout.splitlines()[-1].split()
+        self.assertEqual(now, [was[0], 'look-b'])
+        self.assertEqual(self.exit_of(first, queue), '0')
+        self.assertEqual(self.listing()[job][0], 'running')
+        self.assertEqual(self.windows(where=where), ['home', 'look-b'])
+
+    def test_a_window_of_a_new_server_with_its_number_is_not_the_sessions(self):
+        job = self.session('look-a', 'sh', '-c', 'echo a > "$HOME/ran-a"', env={'BOSUN_POLL': '5'})
+        self.ran('ran-a', job)
+        self.taken_again(job)
+
+    def test_nor_a_planner_rounds(self):
+        self.env['BOSUN_POLL'] = '5'
+        job = self.plan(20, '20-some-plan')
+        self.env['BOSUN_POLL'] = '0.2'
+        self.ran('wb-ran', job, 'plans')
+        self.taken_again(job, 'plans')
+
+    def test_nor_a_sessions_on_a_backend_over_ssh(self):
+        self.laptop()
+        job = self.session('look-a', 'sh', '-c', 'echo a > "$HOME/ran-a"', env={'BOSUN_POLL': '5'})
+        self.ran('ran-a', job)
+        self.taken_again(job, where='laptop')
+
 
 class Refused(Base):
     TMUX = FAILS

@@ -310,7 +310,7 @@ and `--needs` asks nothing of the one backend. A running session is never moved.
 **A session on a backend over ssh** runs in a window of the tmux session `watchbill` there: the brief `bosun enqueue`
 wrote for it, where there is one (`<reports>/<label>-brief.md`, `wb-<n>-brief.md` for `issue-<n>`), is copied to the
 same path there (`ssh <host> 'cat > <path>'`; a brief is no secret), the window is opened over ssh as one is opened here
-(the tmux session made where it is not), in `<checkouts>/watchbill`, its command typed into its shell, and the job waits
+(the tmux session made where it is not, #152), in `<checkouts>/watchbill`, its command typed into its shell, and the job waits
 until the window is gone, asking over ssh every 30 seconds. An ssh that fails while it waits is not the window gone: the
 laptop may sleep; it is said once in the log, and the job goes on waiting. The watcher reads its report there, `stat` and the first lines
 of `<reports>/<label>-report.md` over ssh, reads its pane there for a stall or a question, and closes its window there.
@@ -505,6 +505,10 @@ command, queues nothing, and the log says so once:
   origin) after the round began, has its window closed, and the bot comments once on the issue
   `[planned] <plan> round <n>: <k> questions open`, or `ready to accept (wb accept <plan>)`, or, for a round that did
   not complete, `ended <how> (wb status <plan>)`.
+- **A session's window** (#152) is opened in the tmux session `watchbill`. Where that is not there, as after a boot, or
+  where no tmux server runs, the job makes it, with a window `home` in the checkout, here as on a backend; one that is
+  there is left as it is. Where the window still cannot be opened, the job fails, and its line says why after its time
+  (`failed: no window: <tmux's message>`; `bosun done`), and so does `bosun out s<id>`. A planner round's does the same.
 - **A session killed for memory** (#155): where the kernel's out-of-memory killer takes a process in a session's window,
   systemd ends the whole window, as each has a scope of its own. The session's job reads that from the journal of its
   machine, logs `<label>: finished (killed (OOM)); its window is gone` and exits 137, so it shows as failed, also once
@@ -970,4 +974,5 @@ ANSI colours to escaped HTML, the notices from two states, their grouping and th
 service worker, with stand-ins of a browser, run in node where it is installed; `bosun` itself
 runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`BOSUN_ROOT` points it at a copy of the
 watcher's files). `install.sh` runs in them against a home and roots of their own and stand-ins of `systemctl` and
-`tsp` that record what they are asked (`BOSUN_ROOT`, `BOSUN_OLD_ROOT`). A pull request runs them, and ShellCheck, on Fedora (`.github/workflows/checks.yml`).
+`tsp` that record what they are asked (`BOSUN_ROOT`, `BOSUN_OLD_ROOT`). The window of a session is opened in a real `tmux`
+too (`tests/test_session_window.py`), whose server has its socket under the test's own folder, never the person's. A pull request runs them, and ShellCheck, on Fedora (`.github/workflows/checks.yml`).

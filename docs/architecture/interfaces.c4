@@ -192,7 +192,7 @@ model {
     technology 'the tmux session watchbill, here or over ssh'
     description 'Windows by name: <label>, plan-<issue>, home (never closed)'
     metadata {
-      commands ['new-window -d -P -e BOSUN_SESSION=<label> -c <checkout>', "send-keys (a session's command, wb start planner, Escape, /exit, a note to a draft session)", 'capture-pane -p [-e]', 'list-windows', 'list-panes -a', 'display-message pane_current_command', 'kill-window', 'attach [-r]', 'has-session, new-session -d (on a backend)']
+      commands ['new-window -d -P -e BOSUN_SESSION=<label> -c <checkout>', "send-keys (a session's command, wb start planner, Escape, /exit, a note to a draft session)", 'capture-pane -p [-e]', 'list-windows', 'list-panes -a', 'display-message pane_current_command', 'kill-window', 'attach [-r]', 'has-session, new-session -d -s watchbill -n home (where it is not there)']
     }
   }
 

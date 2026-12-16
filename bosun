@@ -1,7 +1,7 @@
 #!/bin/sh
 # bosun: the queues of the build server. Three task-spooler queues:
 #   builds:   cargo, the containers, rpm.sh
-#   sessions: a person's commands, each in a tmux window of the session "watchbill"
+#   sessions: a person's commands, each in a tmux window of the session "watchbill", made where it is not
 #   plans:    planner rounds of wb (wb start planner), each in a window plan-<issue>
 # Each queue's slots are what fits the host, from what each kind of job needs (~/.config/bosun/resources), or a count
 # set there by hand; the watcher sets them on each pass. Bosun never starts a model itself (#143): it runs commands,
@@ -22,7 +22,8 @@
 # bosun -f ...                          the same, kept up to date every 5 seconds (Ctrl-c to stop)
 # bosun out [-f] <b|s|p><id>            the last lines of a job's output (b3 = build 3, s7 = session 7, p2 = plan 2):
 #                                       a build's log, /var/tmp/bosun/logs/b<id>.log; -f follows it, as tail -f
-#                                       (for a session or a plan, -f watches its window read-only)
+#                                       (for a session or a plan, -f watches its window read-only); where its window
+#                                       could not be opened, why: "failed: no window: <tmux's message>", as on its line
 # bosun attach [-r] <name>              go into a session's tmux window (Ctrl-b d to leave it); -r only watches; a session
 #                                       on a backend over ssh is attached there (ssh -t <host> tmux attach ...)
 # bosun stop <b|s|p><id>|l:[<user>:]<label>
@@ -175,12 +176,14 @@ command_of() {
   printf '%s\n' "$2" | awk -v n="$n" '{ for (i = 0; i < n; i++) sub(/^[ \t]*[^ \t]+/, ""); sub(/^[ \t]*/, ""); print }'
 }
 label_of() { command_of "$1" "$2" | awk '/^\[/ && (k = index($0, "]")) > 0 { print substr($0, 2, k - 2) }'; }
-# Job $2 of the queue $1: its state and label in $job_state and $job_label; false where the queue does not hold it.
+# Job $2 of the queue $1: its state and label in $job_state and $job_label, and once finished its output file in
+# $job_out; false where the queue does not hold it.
 find_job() {
-  job_state=""; job_label=""; l=$(jobs "$1") || return 1
+  job_state=""; job_label=""; job_out=""; l=$(jobs "$1") || return 1
   l=$(printf '%s\n' "$l" | awk -v i="$2" '$1 == i { print; exit }'); [ -n "$l" ] || return 1
   job_state=$(printf '%s\n' "$l" | awk '{ print $2 }')
   job_label=$(label_of "$job_state" "$(printf '%s\n' "$l" | sed 's/^[0-9]*[ \t]*[a-z]*//')")
+  [ "$job_state" != finished ] || job_out=$(printf '%s\n' "$l" | awk '{ print $3 }')
 }
 init() { [ -S "$B" ] || q "$B" -S 2; [ -S "$S" ] || q "$S" -S 2; [ -S "$P" ] || q "$P" -S 1; }
 sock_of() { case $1 in builds) echo "$B" ;; sessions) echo "$S" ;; plans) echo "$P" ;; esac; }
@@ -215,6 +218,25 @@ opened() { # $1 the host ("" here), $2 the line
     scope=""; [ "$i_" = 4 ] || sleep 1
   done
 }
+# Opens a job's window (#152), the same here and on a backend over ssh: a window of the tmux session watchbill, made where it
+# is not, with its window home in the checkout; as opened leaves it, in $w and $scope. Where it cannot be opened, the job's
+# output says why, in the line no_window reads. -t =watchbill is that session alone, not one of a longer name; of two jobs
+# that make it at once, one is told it is a duplicate, and takes it. A tmux server started here gives its environment to
+# every window opened later, the person's own too, so it gets none of what bosun sets for task-spooler and for a job.
+open_window() { # $1 the host ("" here), $2 the window's name, $3 its folder
+  n_=$(shq "$2"); d_=$(shq "$3")
+  t_="tmux has-session -t =watchbill 2>/dev/null || e=\$(unset TS_SOCKET TMPDIR BOSUN_SESSION BOSUN_JOB; tmux new-session -d -s watchbill -n home -c $d_ 2>&1) || tmux has-session -t =watchbill 2>/dev/null || { echo \"\$e\"; exit 1; }"
+  t_="$t_; if tmux list-windows -t =watchbill -F '#{window_name}' 2>/dev/null | grep -qxF -e $n_; then echo 'a window $2 is already open; close it first'; exit 1; fi"
+  t_="$t_; tmux new-window -d -P -F '#{window_id} #{pane_pid} #{pid}' -e BOSUN_SESSION=$n_ -t =watchbill: -n $n_ -c $d_ 2>&1"
+  w=$(on_host "$1" sh -c "$t_"); rc_=$?
+  if [ $rc_ = 0 ]; then opened "$1" "$w"; return 0; fi
+  if [ -n "$1" ] && [ $rc_ = 255 ]; then w="$pl_name ($1) does not answer"; fi   # ssh's own, whose message is above it
+  echo "bosun: no window: $(printf '%s' "${w:-tmux said nothing, exit $rc_}" | tr -s '[:cntrl:]' ' ')" >&2
+  return 1
+}
+# Why a finished job has no window, "failed: no window: <why>", from its output file ($1, as tsp -l names it); nothing
+# where it had one. The file is the job's alone, so the reason is never another's that has its id after a queue started anew.
+no_window() { [ ! -f "$1" ] || sed -n 's/^bosun: no window: /failed: no window: /p' "$1" | head -n 1; }
 # A command on the host ("" here), what it printed in $answer. ssh's 255 is not an answer: it is asked again each
 # $BOSUN_POLL seconds (30), $misses_ counting the times, 20 in all (10 minutes); 1 where it still has none.
 answer_of() { # $1 the host, then the command
@@ -329,21 +351,22 @@ build_end() {
   esac
 }
 
-# One line a job: queue, id, state, exit, label, time running or waited; the command with -v.
+# One line a job: queue, id, state, exit, label, time running or waited, and after them, where a running one has its ETA,
+# why a failed one had no window (#152); the command with -v.
 list() { # $1 socket, $2 queue word, $3 verbose
   jobs "$1" | while read -r id state rest; do
     label=$(label_of "$state" "$rest")
-    cmd=$(command_of "$state" "$rest" | sed 's/^\[[^]]*\]//; s|^[^ ]*/bosun run-build ||')
+    why=""; cmd=$(command_of "$state" "$rest" | sed 's/^\[[^]]*\]//; s|^[^ ]*/bosun run-build ||')
     case $state in
       finished) e=$(printf '%s\n' "$rest" | awk '{print $2}'); t=$(printf '%s\n' "$rest" | awk '{split($3,a,"/"); print int(a[1])}');
                 if [ "$2" = builds ]; then st=$(build_end "$1" "$id" "$label" "$e")
-                elif [ "$e" = 0 ]; then st="done"; else st="failed($e)"; fi ;;
+                elif [ "$e" = 0 ]; then st="done"; else st="failed($e)"; why=$(no_window "${rest%%[[:space:]]*}"); fi ;;
       running)  t=$(info "$1" "$id" | sed -n 's/^Time running: \([0-9]*\).*/\1/p'); st=running
                 [ -e "$W/$label-s$id.stalled" ] && st=stalled ;;
       *)        t=""; st=$state ;;
     esac
     if [ -n "$t" ]; then t=$(printf '%dh%02dm' $((t/3600)) $((t%3600/60))); fi
-    printf '%-8s %-4s %-10s %-24s %-7s\n' "$2" "$id" "$st" "$label" "$t"
+    printf '%-8s %-4s %-10s %-24s %-7s%s\n' "$2" "$id" "$st" "$label" "$t" "${why:+ $why}"
     [ "$3" = 1 ] && printf '         %s\n' "$cmd"
   done
 }
@@ -372,7 +395,7 @@ show() {
       else if ($3 ~ /^(done|failed|exit|signal|stopped|timed|not)/) keep = 0   # by default, finished jobs only when asked
       if (w != "" && index($0, w) == 0) keep = 0
       if (!keep) next
-      if ($1 == "sessions" && ($4 in eta)) { printf "%-57s %s\n", substr($0, 1, 57), eta[$4]; next }
+      if ($1 == "sessions" && $3 !~ /^failed/ && ($4 in eta)) { printf "%-57s %s\n", substr($0, 1, 57), eta[$4]; next }
       print }'
   [ "$verbose" = 1 ] && [ -n "$e" ] && printf '\nmedians: %s\nThe ETA leaves out the time a person takes to answer or merge.\n' "$(printf '%s\n' "$e" | sed -n 's/^M //p')"
   # The sessions running on the host outside the queues (#66), a line each, found in /proc by web/outside.py.
@@ -1202,8 +1225,7 @@ case "${1:-show}" in
         there="cat > $(shq "$brief")"   # the same path, written on the backend, not here
         rsh "$pl_host" "$there" < "$brief" || { log "$n: the brief could not be copied to $pl_name ($pl_host)"; exit 1; }
       fi
-      w=$(rsh "$pl_host" "tmux has-session -t watchbill 2>/dev/null || tmux new-session -d -s watchbill; if tmux list-windows -t watchbill -F '#{window_name}' | grep -qx $(shq "$n"); then echo 'a window $n is already open there' >&2; exit 1; fi; tmux new-window -d -P -F '#{window_id} #{pane_pid} #{pid}' -e BOSUN_SESSION=$(shq "$n") -t watchbill: -n $(shq "$n") -c $(shq "$pl_co")") || exit 1
-      opened "$pl_host" "$w"
+      open_window "$pl_host" "$n" "$pl_co" || exit 1
       rsh "$pl_host" "tmux send-keys -t $w -l $(shq "$line") && tmux send-keys -t $w Enter"
       lost=""
       while :; do
@@ -1218,23 +1240,15 @@ case "${1:-show}" in
       oom_ended "$pl_host" "$scope" "$n" && exit 137
       exit 0
     fi
-    if tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$n"; then
-      echo "bosun: a window $n is already open; close it first" >&2; exit 1
-    fi
-    w=$(tmux new-window -d -P -F '#{window_id} #{pane_pid} #{pid}' -e "BOSUN_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
-    opened "" "$w"
+    open_window "" "$n" "$CHECKOUT" || exit 1
     tmux send-keys -t "$w" -l "$line"; tmux send-keys -t "$w" Enter
     while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep "${BOSUN_POLL:-30}"; done
     if oom_ended "" "$scope" "$n"; then exit 137; fi ;;
   run-plan) # the job of a planner round, run by tsp: its window is held by id, never by name
     n=$2; p=$3; dry=0
-    if tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$n"; then
-      echo "bosun: a window $n is already open; close it first" >&2; exit 1
-    fi
-    w=$(tmux new-window -d -P -F '#{window_id} #{pane_pid} #{pid}' -e "BOSUN_SESSION=$n" -t watchbill: -n "$n" -c "$CHECKOUT") || exit 1
-    opened "" "$w"
+    open_window "" "$n" "$CHECKOUT" || exit 1
     tmux send-keys -t "$w" -l "wb start planner $p"; tmux send-keys -t "$w" Enter
-    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep 30; done
+    while tmux list-windows -a -F '#{window_id}' | grep -qx "$w"; do sleep "${BOSUN_POLL:-30}"; done
     if oom_ended "" "$scope" "$n"; then exit 137; fi ;;
   plan) shift; plan "$@" ;;
   enqueue) shift; dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
@@ -1276,6 +1290,7 @@ EOF
          s*|p*) [ "${j%"$id"}" = s ] && sock=$S || sock=$P
              find_job "$sock" "$id" && [ -n "$job_label" ] || { echo "bosun out: no job $j" >&2; exit 1; }
              case $job_label in run:*) echo "bosun out: $j runs in its caller's terminal (bosun run); it has no window" >&2; exit 1 ;; esac
+             w=$(no_window "$job_out"); [ -z "$w" ] || { echo "$w"; exit 0; }   # it had no window to show (#152)
              n=$job_label; job_host=""; [ "$sock" = "$S" ] && where "$j"
              if [ $follow = 1 ] && [ -n "$job_host" ]; then exec ssh -t "$job_host" tmux attach -r -t "watchbill:$n"
              elif [ $follow = 1 ]; then exec tmux attach -r -t "watchbill:$n"

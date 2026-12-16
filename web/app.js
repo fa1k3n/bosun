@@ -2912,11 +2912,15 @@ async function turnOffPush() {
   const p = pushState;
   if (!p || !p.sub) return;
   pushTap++;
+  let was = null;   // the mark goes first: were the page closed before the browser answers, its next load would turn them on again
+  try { was = localStorage.getItem(PUSH_KEY); localStorage.removeItem(PUSH_KEY); } catch (e) { /* nothing kept */ }
   try {
     await p.sub.unsubscribe();
     pushState = { ...p, sub: null, saved: null }; pushNote = '';
-    try { localStorage.removeItem(PUSH_KEY); } catch (e) { /* nothing kept */ }
-  } catch (e) { pushNote = 'Not turned off: the browser refused. Try again.'; }
+  } catch (e) {
+    pushNote = 'Not turned off: the browser refused. Try again.';
+    try { if (was !== null) localStorage.setItem(PUSH_KEY, was); } catch (err) { /* nothing kept */ }
+  }
   pushGen++;
   renderPush();
 }

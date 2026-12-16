@@ -174,6 +174,8 @@ def write(d):
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(out, f, indent=1)
             f.write('\n')
+            f.flush()
+            os.fsync(f.fileno())   # a power cut leaves the old file or the new, never an empty one
         os.replace(tmp, path(SUBSCRIPTIONS))
     except OSError:
         if tmp:
@@ -305,8 +307,9 @@ def send(key, endpoint):
 
 
 def ask(key, endpoint, ids, end, out):
-    """The pushes of one browser, one after another: each (id, what send() said) is put in out. One that cannot be
-    reached is not asked again in this pass, nor is any once there is no time for it: what is left stays owed."""
+    """The pushes of one browser, one after another: each (id, what send() said) is put in out. One that
+    cannot be reached, or refuses, is not asked again in this pass, nor is any once there is no time for it: what is left
+    stays owed."""
     why = None
     for i in ids:
         if not why and time.monotonic() > end - TIMEOUT:
@@ -327,8 +330,7 @@ def ask(key, endpoint, ids, end, out):
                     out.put((None, GONE))
             except Trouble as t:
                 print(f'push.py: {t}', file=sys.stderr)
-        if said in (GONE, UNREACHED):
-            why = said
+        why = said   # a service that refused once (429 for one) is not pressed with the rows left
         out.put((i, said))
 
 

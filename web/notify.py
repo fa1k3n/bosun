@@ -13,7 +13,7 @@ Each browser gets each row (push.py keeps what each is still owed): one that fai
 it takes the push, is gone, or the row leaves; one that took it is not asked again. The line is written once, at the
 first browser that took it, and says how many others had failed by then and why, as "(1 of 2 failed: HTTP 500)". Where
 none took it and one failed, that is said once. A row already told in the log is not owed to a browser subscribed later.
-The browsers are sent to side by side, and one that cannot be reached is asked once a pass; all the sends of a pass take
+The browsers are sent to side by side, and one that cannot be reached, or refuses, is asked once a pass; all the sends of a pass take
 30 seconds at most (push.STEP), and never stop the watcher's pass. A subscription its push service says is gone is
 removed, and the log says "a browser's subscription is gone; removed". Off where no browser is subscribed. No endpoint
 is ever printed: each line this prints is a line for the watcher's log, and is printed as it comes, so that a pass

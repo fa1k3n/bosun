@@ -540,7 +540,7 @@ command, queues nothing, and the log says so once:
   (#124). The line is written once, at the first browser that takes the push, and says how many others had failed by
   then and why (`(1 of 2 failed: HTTP 500)`); those are asked again on every pass until they take it, are gone, or the
   row leaves Waits for you. Where none took it, that is logged once. A row told before a browser was turned on is not
-  sent to it. The browsers are sent to side by side, one that cannot be reached is asked once a pass, and all the sends
+  sent to it. The browsers are sent to side by side, one that cannot be reached, or refuses, is asked once a pass, and all the sends
   of a pass take 30 seconds at most; they never stop the pass. A subscription that its push service answers is gone (404
   or 410) is removed, and the log says `a browser's subscription is gone; removed`. It is off where no browser is
   subscribed.

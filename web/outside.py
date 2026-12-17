@@ -7,7 +7,8 @@ They are found by the process table alone, /proc (BOSUN_PROC for another folder;
 process's command line, its state, start time, resident memory, CPU time, terminal and parent. Nothing of wb's records
 and no transcript is read. A process is a queue's, and so not outside, where it or one of its parents is a running job
 of a queue (tsp -p of the job), or where its terminal is a pane of a window Bosun made for a running session or planner
-round (watchbill:<label>, as tmux list-panes -a says), or where it runs under a person's long-running job (#143), whose
+round (watchbill:<label>, as tmux list-panes -a says; a window left open after its round ended is no running one's, so a
+claude in it is outside, #173), or where it runs under a person's long-running job (#143), whose
 unit its cgroup names (/proc/<pid>/cgroup). Of the processes found, only the top one of a tree is a session: a
 `claude` under a `wb start` is that wb's, and its memory and CPU time count in it.
 
@@ -39,6 +40,7 @@ watched.
 Run as a program:
   outside.py list        a line each: the command, its state, since when, its time, its memory, its terminal, its pid
   outside.py pass [-n]   the watcher's lines of the outside wb starts first seen or ended since its last pass
+  outside.py round <terminal>...   "runs" where a wb start planner or a claude runs on one of them, else "none" (#173)
 """
 import os
 import re
@@ -514,6 +516,17 @@ def queue_side(tsp, panes):
     return pids, {tty for tty, w in panes.items() if w in labels}
 
 
+def round_in(procs, ttys):
+    """Whether a planner round runs in a window, by its panes' terminals (#173): a wb start planner or a claude, on one of
+    them or under a process on one. A suspended one is there too."""
+    for pid, p in procs.items():
+        k = kind_of(p['argv'])
+        if (k == 'claude' or (k == 'wb' and role_of(p['argv']) == 'planner')) and \
+                any(procs[a]['tty'] in ttys for a in [pid, *ancestors(procs, pid)]):
+            return True
+    return False
+
+
 def builds_now(proc=None, tsp=None, procs=None):
     """The heavy builds on this host now that the builds queue did not start (#153). procs: the table, where it is read."""
     procs = read(proc) if procs is None else procs
@@ -698,7 +711,12 @@ def main(argv):
         for x in watch_pass():
             print(x)
         return 0
-    print('outside.py list | outside.py pass [-n]', file=sys.stderr)
+    if argv[:1] == ['round'] and len(argv) > 1:
+        procs = read()
+        if procs:   # a table that could not be read says nothing
+            print('runs' if round_in(procs, set(argv[1:])) else 'none')
+        return 0
+    print('outside.py list | outside.py pass [-n] | outside.py round <terminal>...', file=sys.stderr)
     return 2
 
 

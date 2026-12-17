@@ -6,7 +6,7 @@ The watcher runs `notify.py pass` (or `notify.py pass -n`) at the end of its own
 on (#158; push.py): the page on a phone's home screen, Firefox or Chrome on a desk. The push has no word in it. The
 page's service worker then fetches what waits from the page (server.push_waiting) and shows the row: its label, or
 "Question: <label>" for a session at a question in its window (#124), and its one line; a tap opens its pane. Each row
-is notified once: the watcher's log has the line "<label>: s<id> waits for you; notified the owner's phone", written
+is notified once: the watcher's log has the line "<label>: s<id> waits for you; notified the owner's phone" (p<id> for a planner round that is idle, #173), written
 after the row stopped, and the next pass reads it. A later, new stop of the same label is a new session, so a new row.
 
 Each browser gets each row (push.py keeps what each is still owed): one that failed is asked again on every pass until
@@ -31,7 +31,12 @@ import server  # noqa: E402  the rows of Waits for you, as the page has them
 SENT = "waits for you; notified the owner's phone"
 FAILED = 'waits for you; the notification failed'
 GONE = "a browser's subscription is gone; removed"   # no name before a colon: no reader of the log takes it for a job's
-SAID_RE = re.compile(r'^(\S+): s(\d+) (' + re.escape(SENT) + '|' + re.escape(FAILED) + ')')
+SAID_RE = re.compile(r'^(\S+): ([sp]\d+) (' + re.escape(SENT) + '|' + re.escape(FAILED) + ')')
+
+
+def job_of(row):
+    """A row's job as bosun names it: s<id>, or p<id> for a planner round (#173)."""
+    return f"{server.ID_OF[row.get('queue', 'sessions')]}{row['id']}"
 
 
 def said(row, log, what=SENT):
@@ -39,7 +44,7 @@ def said(row, log, what=SENT):
     t = row.get('stopped') or 0
     for ln in log:
         m = SAID_RE.match(ln['text'])
-        if m and ln['t'] >= t and m.group(1) == row['label'] and int(m.group(2)) == row['id'] and \
+        if m and ln['t'] >= t and m.group(1) == row['label'] and m.group(2) == job_of(row) and \
                 m.group(3) == what:
             return True
     return False
@@ -63,7 +68,7 @@ def run(dry):
         trouble = str(e)
     log = server.LOG.get()
     rows = {server.stop_id(w): w for w in server.for_you_now()}
-    names = {i: f"{w['label']}: s{w['id']}" for i, w in rows.items()}
+    names = {i: f"{w['label']}: {job_of(w)}" for i, w in rows.items()}
     done = {i for i, w in rows.items() if told(w, log)}
     if dry:
         for i in rows:

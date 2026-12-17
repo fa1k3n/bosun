@@ -38,7 +38,8 @@ Its queues: three queues of
 - **builds**: the heavy builds, cargo, containers, packaging.
 - **sessions**: a person's commands, each in a window of the tmux session `watchbill`.
 - **plans**: planner rounds of `wb` (`wb start planner`), each in a window `plan-<issue>`, so a
-  planner never takes a slot from a piece being built.
+  planner never takes a slot from a piece being built. The job ends with its round, with the exit status of `wb start
+  planner`, and the next plan starts; its window may stay open (#173).
 
 **Bosun never starts a model itself** (#143). It runs commands: `wb start`, whose runner the organisation's policy
 decides, builds, and a person's own commands. A session runs the command it was given; a tracker's sessions run the
@@ -90,7 +91,7 @@ over 3 letters of the issue's title; a name that starts with `issue-` is refused
 `issue-issue-…`. Given a plan that is there, by its name or a prefix of its hash (7 digits or more), it starts the
 planner on that plan and takes nothing in, and says so where that plan does not hold the issue. It refuses, and takes nothing in, where another plan than the new one named
 holds the issue, where more than one does and none is named, and where `wb` could not read a plan. It refuses an issue that has a
-planner queued or running already. It never accepts a plan: `wb accept` is the owner's.
+planner queued or running already, or whose last round's window is still open (#173): close it, or wait for the watcher to. It never accepts a plan: `wb accept` is the owner's.
 
 **Every build keeps its own log** (#59). `bosun build` and `buildwait` queue the command under `bosun run-build`, which
 keeps its output, standard output and error, in `/var/tmp/bosun/logs/b<id>.log` as it runs (and in task-spooler's output
@@ -226,7 +227,7 @@ longer than 30 minutes for a slot, from when it was queued (`warn_wait_min`). A 
 memory, cores and Claude like a job of the queues, so Bosun finds them: in the process table, `/proc`, and nowhere else
 (no record of `wb` and no transcript is read; `web/outside.py`). A process is a queue's, and not outside, where it or a
 parent of it is a running job of a queue (`tsp -p`), or where its terminal is a pane of a window Bosun made for a running
-session or planner round. Of a tree, only its top is a session: a `claude` under a `wb start` is that wb's, and its
+session or planner round (one left open after its round ended is no running one's, #173). Of a tree, only its top is a session: a `claude` under a `wb start` is that wb's, and its
 memory counts in it. Each is shown under Running, as **outside the queue**: its command, since when, its memory (the
 resident memory of its tree), its terminal (its tmux `session:window`, "an ssh terminal", or the terminal), and its
 state, running or **suspended** (state `T`, as after Ctrl-Z), with since when where the dashboard saw it stop. There is
@@ -538,7 +539,19 @@ command, queues nothing, and the log says so once:
 - **A planner round that has ended**, its `[end]` on the plan's ref (`refs/watchbill/plans/<plan>`, fetched from
   origin) after the round began, has its window closed, and the bot comments once on the issue
   `[planned] <plan> round <n>: <k> questions open`, or `ready to accept (wb accept <plan>)`, or, for a round that did
-  not complete, `ended <how> (wb status <plan>)`.
+  not complete, `ended <how> (wb status <plan>)`. The round's job has most often ended by then, and is found by the
+  record it left, `<label>-p<id>.round` (when it began and ended, its window, its plan), for an hour after its end; the
+  window is closed by its number, as a later round's has the same name. A comment that fails is made on the next pass.
+- **A planner round's job ends with its round** (#173), not with its window: the round runs under a small `sh` in the
+  window's shell, which writes its exit status to a file, also where the round was interrupted, and the job looks for it
+  every 30 seconds and ends with it. So the queue goes on within a minute. Where the window is closed first, the job ends
+  with that, as any session's. Until the window is closed, by the person or by the watcher after the round's `[end]`,
+  the job's line says `ended, window left open` (`bosun done`), and so does its row in History. What is still run in that window,
+  a `claude` say, is no job's any more: it is shown and counted outside the queues.
+- **An idle planner round** (#173): a running job of the plans queue whose window shows no `wb start planner` and no
+  `claude`, in the process table, for more than 10 minutes. The log says `<label>: p<id> is idle, …`, and it stands in
+  Waits for you until a round is seen in its window again or its job ends; closing the window ends the job. It is never
+  stopped. Where tmux does not answer, nothing is said.
 - **A session's window** (#152) is opened in the tmux session `watchbill`. Where that is not there, as after a boot, or
   where no tmux server runs, the job makes it, with a window `home` in the checkout, here as on a backend; one that is
   there is left as it is. Where the window still cannot be opened, the job fails, and its line says why after its time
@@ -573,7 +586,7 @@ command, queues nothing, and the log says so once:
 
 - **A row coming into Waits for you** (see the dashboard) sends one push to each browser that has turned notifications
   on (#158; see Notifications under The dashboard). Each row is notified once: the log says `<label>: s<id> waits for
-  you; notified the owner's phone` (the words of before, whichever browser took it), and the next pass reads it. A later
+  you; notified the owner's phone` (`p<id>` for a planner round; the words of before, whichever browser took it), and the next pass reads it. A later
   stop of the same label is a new session, so a new row, and notifies again; so does a new question in the same session
   (#124). The line is written once, at the first browser that takes the push, and says how many others had failed by
   then and why (`(1 of 2 failed: HTTP 500)`); those are asked again on every pass until they take it, are gone, or the
@@ -732,7 +745,8 @@ starts `[session] waits for the owner` (or the watcher's log says it ended on on
 while its window shows a question (#124), with the question, from when the watcher saw it until the dialog is gone;
 its row in Running says `waits for you`, and its pane shows the dialog as the window shows it and the command that
 reaches the window to answer it, `ssh -t <host> tmux attach -t watchbill:<label>` (the host's short name, as the page
-shows it). A finished session leaves by itself where a newer
+shows it). A running planner round is in while it is idle (#173, above), since when no round was seen in its window, with
+the command that reaches it, `bosun attach plan-<n>`; its row in Running says `idle`, and its pane shows the window. A finished session leaves by itself where a newer
 session of its label or issue started or waits in the queue (#85), its issue's pull request was merged after it began, or its issue was closed.
 A session whose label names no issue (`bosun-89`, `vsc-101`) leaves where the pull request its report names is merged
 or closed (its first link to a pull request, else its first `<owner>/<repo>#<n>`, else its first `PR #<n>` in
@@ -1052,7 +1066,8 @@ and one for each `Running …` target, open where one failed, else the last. Eac
 "Raw" downloads the log. Colours (ANSI) show as colours; the text is escaped. A running build's log follows over a
 stream of its own (`/api/log/builds/<id>/events`, a line a second at most), scrolling with it unless the person
 scrolled up; the pane is patched, so the log is not drawn again from nothing. A session's or planner round's detail shows
-its window's last 30 lines, as `bosun out s<id>`, kept up to date the same way.
+its window's last 30 lines, as `bosun out s<id>`, kept up to date the same way; a planner round's that has ended too,
+while its window is left open (#173).
 
 The page reads a build's log only from `/var/tmp/bosun/logs/b<id>.log`, else from task-spooler's output file of the job
 (a `ts-out.*` of `/var/tmp/bosun`, as `tsp -l` names it); a path is resolved, links and all, and anything else is refused.

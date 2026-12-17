@@ -134,6 +134,7 @@ class Ends(Watched, test_session_window.Real):
         line = lambda: [ln for ln in self.bosun('plans', 'done').stdout.splitlines() if ' plan-20 ' in ln]
         [ln] = line()
         self.assertRegex(ln, r'^plans +\d+ +done +plan-20 .* ended, window left open$')
+        self.assertIn('wb start planner', self.bosun('out', f'p{job}').stdout)   # what was typed in it
         self.tmux('kill-window', '-t', '=watchbill:=plan-20')
         [ln] = line()
         self.assertNotIn('left open', ln)
@@ -232,6 +233,19 @@ case $1 in list-windows|list-panes) cat "$BOSUN_ROOT/$1" 2>/dev/null ;; esac
         self.watch()
         self.watch()
         self.assertEqual(len(self.said()), 2)   # the one that failed, and the one that did not
+
+    def test_a_job_that_was_killed_has_ended_by_the_next_pass(self):
+        self.job(LIST, self.now - 3600, 4000, '@3', PLAN)   # task-spooler no longer lists it, and it wrote no end
+        self.watch()
+        self.assertEqual((self.killed(), len(self.said())), (['tmux kill-window -t @3'], 1))
+        self.assertRegex(self.read('watch/plan-20-p7.round'), r'^\d+ 4000 @3 20-some-plan \d+\n$')
+
+    def test_a_job_begun_after_the_queue_was_listed_has_not_ended(self):
+        record = f'{self.now + 600} 4000 @3 {PLAN}'
+        self.job(LIST, record)
+        self.watch()
+        self.assertEqual(self.read('watch/plan-20-p7.round'), record + '\n')
+        self.assertEqual((self.killed(), self.said()), ([], []))
 
     def test_the_record_goes_with_the_window(self):
         self.job(FINISHED, self.now - 9000, 4000, '@3', PLAN, self.now - 7200)

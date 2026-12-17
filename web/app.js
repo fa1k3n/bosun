@@ -1253,11 +1253,12 @@ function pendingRows(rows) {
 
 // ---- moving a waiting job (#72): only where the server has a token set; the server runs bosun move ----
 // A grip on each waiting job of Queued that is not under a session; the drag or the keys (above) move it among the
-// waiting jobs of its queue. A row without a grip keeps its place for one, so that the kinds line up. The drag is for
+// waiting jobs of its queue. A build that waits for room (waiting, #153) has none: task-spooler has started it, so it is
+// in no order any more. A row without a grip keeps its place for one, so that the kinds line up. The drag is for
 // the wide page: on a phone (#92) a waiting job is moved from its pane (paneMoves).
 function rowGrip(x) {
   if (!(state && state.stop) || x.where !== 'queued') return '';
-  if (x.parent || x.kids || !x.j.label) return '<span class="-ml-1 mr-1 hidden md:inline-block w-4.5 align-middle"></span>';
+  if (x.parent || x.kids || !x.j.label || x.j.waiting) return '<span class="-ml-1 mr-1 hidden md:inline-block w-4.5 align-middle"></span>';
   return `<button type="button" data-row-grip="${esc(x.key)}" title="Drag to move it in its queue; or Alt+↑, Alt+↓" aria-label="Move ${esc(x.j.label)} in its queue: drag it, or Alt+Up and Alt+Down"
     class="-ml-1 mr-1 hidden md:inline-flex shrink-0 cursor-grab touch-none rounded p-0.5 align-middle text-slate-600 hover:bg-slate-700 hover:text-slate-300 focus:outline-none focus-visible:text-slate-300 focus-visible:ring-1 focus-visible:ring-sky-500 active:cursor-grabbing">${GRIP}</button>`;
 }

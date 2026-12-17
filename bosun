@@ -524,14 +524,19 @@ run_build() {
   # starts beside its command, not under it (web/load.py, #159).
   if [ -n "$id" ]; then export BOSUN_JOB="b$id"; fi
   [ -n "$id" ] || { echo "bosun run-build: this build is not in the builds queue; its log is not kept" >&2; exec "$@"; }
+  # An earlier build of its id (a queue started anew gives its ids again) may have been killed and left its marks.
+  rm -f "$L/.b$id.waiting" "$L/.b$id.start" "$L/.b$id.exit"
   # Its backend (#126): where none can take it now, it waits, and says so once in the watcher's log. On a backend over
   # ssh it runs there, in its checkout, under that backend's cap, in a scope bosun-b<id> that bosun stop stops; its output
-  # is kept here as a build's here is.
+  # is kept here as a build's here is. While it waits it has a mark, .b<id>.waiting, with the backend it is pinned to (- for
+  # none): by it the page and the other builds know that it takes no slot yet (web/backends.py's held_build, #153).
   dry=0; said=""
   until pl=$(bk place "b$id" "$on" "$needs"); do
+    printf '%s\n' "$on" > "$L/.b$id.waiting"
     [ -n "$said" ] || { find_job "$B" "$id"; log "${job_label:-b$id}: b$id waits for a backend: $pl"; said=1; }
     sleep "${BOSUN_POLL:-30}"
   done
+  rm -f "$L/.b$id.waiting"
   split_place "$pl"
   if [ "$pl_host" != - ]; then
     if [ "${1:-}" = systemd-run ] && [ "${2:-}" = --user ] && [ "${3:-}" = --scope ] && [ "${4:-}" = -q ] &&
@@ -553,14 +558,16 @@ run_build() {
   rm -f "$mark"
   return "${rc:-1}"
 }
-# A build's log goes when its queue forgets the job (past BOSUN_KEEP, or bosun clear). Where the queue does not answer,
-# nothing is removed.
+# A build's log, and the marks one that was killed left, go when its queue forgets the job (past BOSUN_KEEP, or bosun
+# clear). The files are listed before the jobs, so that those of a build queued meanwhile stay. Where the queue does not
+# answer, nothing is removed.
 prune_logs() {
   [ -d "$ROOT/logs" ] || return 0
+  set -- "$ROOT"/logs/b*.log "$ROOT"/logs/.b*.waiting "$ROOT"/logs/.b*.start "$ROOT"/logs/.b*.exit
   all=$(jobs "$B") || return 0
-  for f in "$ROOT"/logs/b*.log; do
+  for f in "$@"; do
     [ -e "$f" ] || continue
-    i=${f##*/b}; i=${i%.log}
+    i=${f##*/}; i=${i#.}; i=${i#b}; i=${i%.*}
     case $i in ''|*[!0-9]*) continue ;; esac
     printf '%s\n' "$all" | awk -v i="$i" '$1 == i { f = 1 } END { exit !f }' || rm -f "$f"
   done
@@ -616,6 +623,7 @@ stop() {
     [ -z "$job_host" ] || rsh "$job_host" "systemctl --user stop bosun-b$id.scope" ||
       echo "bosun stop: $j on $job_on ($job_host) could not be stopped there; it is stopped here" >&2
     q "$B" -k "$id" || return 1
+    rm -f "$ROOT/logs/.b$id.waiting" "$ROOT/logs/.b$id.start" "$ROOT/logs/.b$id.exit"   # run-build's, killed with it
     f=$ROOT/logs/b$id.log
     [ -f "$f" ] && printf 'bosun: stopped %s at %s (bosun stop)\n' "$who" "$(date -Is)" >> "$f"
     log "$name: $j stopped $who: tsp -k; its log is kept"

@@ -257,13 +257,19 @@ it: a session of the queue, a session outside, a long-running job, or a person i
 table too, by its program and its words, never by a shell's text: `cargo` where it compiles (test, build, check, clippy,
 run, bench, doc, install, nextest and the like; not fmt or metadata), `rustc`, `podman`, `docker` or `buildah` that runs
 or builds a container, `rpm.sh` and `rpmbuild`. Only the top of a tree counts: a `rustc` under a `cargo` is that
-cargo's. What runs under a job of the builds queue is that job's, counted once. What runs inside a container, under its
-monitor (`conmon`, `containerd-shim`), counts by the container's client: so **a detached container is not counted**, as
-its client has ended, nor is what is started in one that runs already (`podman exec`). Each takes a slot of this
-machine's builds: the header, the resources' builds line, the backend's row and card and `bosun backend` count it in
-what is used (`builds 1/2`), and its box is dashed, "outside · cargo test". It is shown by its program and subcommand
-alone, as the rest of a command may hold a secret. The queue's slots (`tsp -S`) stay as they are; a build of the queue
-that finds them full with these waits (see Placement).
+cargo's. So is one that an `sccache` server runs: a `rustc` given to `sccache` with no `cargo` is not counted. What runs
+under a job of the builds queue is that job's, counted once. What runs inside a container, under its monitor or under a
+container's daemon or runtime (`conmon`, `containerd`, `dockerd`, `buildkitd`, `runc`, `crun`), counts by the
+container's client: so **a detached container is not counted**, as its client has ended, nor is what is started in one
+that runs already (`podman exec`). Each takes a slot of this machine's builds: the header, the resources' builds line,
+the backend's row and card and `bosun backend` count it in what is used (`builds 1/2`), and its box is dashed, "outside
+· cargo test". It is shown by its program and subcommand alone, as the rest of a command may hold a secret. The queue's
+slots (`tsp -S`) stay as they are; a build of the queue that finds them full with these waits (see Placement).
+
+**A container counts for as long as its client runs**, whatever it does: a database or a server started with `podman
+run` in the foreground, in a terminal, a session or a unit, holds a build slot until it ends. With one slot, or with as
+many of them as there are slots, no build of the queue starts on this machine meanwhile, and a session that waits for a
+build beside its own container waits without end. Start a service detached (`podman run -d`): it is then not counted.
 
 ## Backends
 
@@ -328,6 +334,10 @@ A heavy build outside the queue (#153) takes a slot of this machine's here too: 
 running builds, those outside the queue and itself are no more than its slots, else to another backend or it waits as
 above, and the log says why (`… build slots in use, 1 by a build outside the queue`). With no file a build is held only
 while one runs outside the queue, and else starts at once. Of two builds that wait so, the one queued first goes first.
+A build that waits for a backend has a mark, `/var/tmp/bosun/logs/.b<id>.waiting`, from the first refusal until it is
+placed. task-spooler runs it, but it has not started: the page shows it under Queued (in `/api/state` with `waiting`), it
+counts in no slot, and its session says `waiting for a build slot`. It is in no order any more, so it has no grip. The
+mark goes as the build is placed or stopped, and one a killed build left goes with its job, or when its id is used again.
 Where the process table cannot be read, none is counted and no build is held.
 
 **A session on a backend over ssh** runs in a window of the tmux session `watchbill` there: the brief `bosun enqueue`
@@ -741,15 +751,24 @@ and of any open issue a session of the log ran, read again only when the issue's
 no network. Each browser that has turned notifications on, the phone's app or one on a desk, gets one for each row that
 comes in (see Notifications below).
 
-Under its name, a running session (or planner round) says what it does, in a few words and for how long (#153):
-`running tests, 5m`, `building`, `running a container`, `building a container` or `packaging` for a heavy build it runs
-itself; `waiting for a build slot` or `waiting for its build` while it waits for a build it queued (`bosun buildwait`);
-`waiting for checks` (`gh pr checks --watch`, `gh run watch`) or `waiting` (a `sleep`, or `tail --pid`) where it has
-waited longer than 5 minutes and nothing else runs beside it. A wait is orange; what runs is grey, and is said before a
-wait. It is worked out from the processes under its window each time, and where it cannot be told nothing is said; the
-command is not shown. The line is cut with … at the cell's width, whole on hover; the session's pane says it under Doing.
-In `/api/state` and `/api/job` it is `doing`, `{text, since}`; `wait`, `{cmd, since}`, is there while a wait has held
-5 minutes.
+Under its name, a running session (or planner round) says what it does, in a few words and for how long (#153): `running
+tests, 5m`, `building`, `running a container`, `building a container` or `packaging` for a heavy build it runs itself;
+`waiting for a build slot` or `waiting for its build` while it waits for a build it queued (`bosun buildwait`); `waiting
+for checks` (`gh pr checks --watch`, `gh run watch`) or `waiting` (a `sleep`, or `tail --pid`) where it has waited
+longer than 5 minutes and nothing else runs beside it. Such a wait is counted from its command's start only where the
+command is one `until` or `while` loop, after any `cd`, that does nothing but sleep or watch checks between its tests;
+else from the start of the `sleep` or the `gh` itself, so that a loop that works and sleeps a little is not said to
+wait. A wait is orange; what runs is grey, and is said before a wait. It is worked out from the processes under its
+window each time, and mostly nothing is said where it cannot be told. **What it cannot tell**: whether Claude waits for
+a command or left it in the background. A `gh run watch`, a `sleep` or a `bosun buildwait` in the background is said as
+a wait while the session goes on with edits or thinking, which start no process. The line is cut with … at the cell's
+width, whole on hover; the session's pane says it under Doing.
+
+The page shows no command. In `/api/state` and `/api/job` the line is `doing`, `{text, since}`; `wait`, `{cmd, since}`,
+is there while a wait has held 5 minutes, and its `cmd` is the first 120 characters of the tool call's command as the
+process table has it, where every user of the host can read it, with any secret written in it. A command that Claude
+Code gives its shell in the environment instead (one that names `pgrep`) is read there to tell the wait, and is given to
+no one: there is then `doing` and no `wait`.
 
 A session (or a planner round) is a row, and the builds and test runs it started are indented rows under it, in its
 group whatever their own state (a running session's finished build is under it in Running, and says it ended). A build

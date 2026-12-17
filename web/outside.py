@@ -14,14 +14,16 @@ unit its cgroup names (/proc/<pid>/cgroup). Of the processes found, only the top
 The same table tells the heavy builds that run on the host, whoever started them (#153): cargo where it compiles, rustc,
 a container run or built by podman, docker or buildah, rpm.sh and rpmbuild, each judged by its program and its words,
 never by a shell's text. One counts once, by the top of its tree; what runs under a job of the builds queue is counted
-by the queue, and what runs under a container's monitor (conmon, containerd-shim) by the container's client. So a
-detached container, whose client has ended, is not counted.
+by the queue, and what runs under a container's monitor, daemon or runtime (conmon, dockerd, buildkitd, runc and the like)
+by the container's client. So a detached container, whose client has ended, is not counted. A rustc that an sccache
+server runs is the cargo's that asked for it.
 
 And it tells what a session in a window of Bosun's does, in a few words (#89, #153): a heavy build of its own, its wait
 for a build it queued, or its wait for checks or for time, where that is longer than a few minutes. Where none of these
 holds, nothing is said. It is worked out on each pass and nothing of it is kept. Claude Code gives its shell the command
 of a tool call in the shell's words, or, where the command names pgrep, in its environment: of that shell that one name,
-__CLAUDE_CC_COMMAND_TEXT, is read, and no other name of an environment.
+__CLAUDE_CC_COMMAND_TEXT, is read, and no other name of an environment. What is read there is looked at here and given to
+no one: a wait whose command came from it has no 'wait'.
 
 A session outside the queue takes a slot of the sessions queue, and its declared need (sessions_memory_gb and
 sessions_cores) is held on the host before the slots are fitted (resources.py's fits). A suspended one (state T, as
@@ -101,7 +103,7 @@ def read(proc=None):
         if not name.isdigit():
             continue
         try:
-            with open(os.path.join(proc, name, 'stat')) as f:
+            with open(os.path.join(proc, name, 'stat'), encoding='utf-8', errors='replace') as f:   # a name cut within a letter
                 stat = f.read()
             with open(os.path.join(proc, name, 'cmdline'), 'rb') as f:
                 raw = f.read()
@@ -117,7 +119,9 @@ def read(proc=None):
             continue
         argv = out[int(name)]['argv']
         if len(argv) > 2 and os.path.basename(argv[0]) in SHELLS and argv[1] == '-c' and CALL_TEXT in argv[2]:
-            argv[2] = call_text(os.path.join(proc, name)) or argv[2]
+            text = call_text(os.path.join(proc, name))
+            if text:
+                argv[2], out[int(name)]['from_env'] = text, True
     return out
 
 
@@ -229,6 +233,10 @@ VALUED = {'--color', '--config', '-Z', '-C',   # cargo's, then podman's, docker'
 ASKED = ('-vV', '-V', '--version', '-h', '--help', '--print', '--explain', '--eval', '-E', '--showrc')   # it does no work
 
 
+# what runs a container beside its client: a daemon of it, its monitor, its runtime
+RUNS_CONTAINERS = re.compile(r'conmon|containerd|dockerd$|buildkitd$|(?:buildkit-)?runc$|crun$')
+
+
 def program(argv):
     """What runs, as (name, its words): a script a shell runs by name is the program; a shell given a text (-c) is itself,
     its text unread."""
@@ -283,8 +291,10 @@ def builds(procs, queue_pids=()):
         if not build_of(p['argv']):
             continue
         up = ancestors(procs, pid)
-        if queue_pids.intersection([pid, *up]) or any(base[a].startswith(('conmon', 'containerd-shim')) for a in up):
+        if queue_pids.intersection([pid, *up]) or any(RUNS_CONTAINERS.match(base[a]) for a in up):
             continue
+        if base[pid] == 'rustc' and any(base[a] == 'sccache' for a in up):
+            continue   # its server runs the rustcs of every cargo, and each cargo counts
         # a cargo that is none by its words (an alias, as cargo xtask) is one by the rustc under it
         tops = [a for a in up if build_of(procs[a]['argv'])] or [a for a in up if base[a] == 'cargo'] or [pid]
         cmd, does = build_of(procs[tops[-1]]['argv']) or ('cargo', 'building')
@@ -294,14 +304,18 @@ def builds(procs, queue_pids=()):
 
 # ---- what a session in a window of Bosun does (#89, #153) ----
 
-LOOP_RE = re.compile(r'(?:cd\s+\S+\s*(?:&&|;)\s*)*(?:until|while|for)\s')
+# A command that only waits: after any cd, one until or while loop whose body only sleeps or watches checks, to its end.
+_WATCH = r'gh\s+(?:run\s+watch\b|pr\s+(?:-\S+\s+\S+\s+)?checks\b(?=[^;&|\n]*\s--watch\b))(?:[^;&|\n]|>&\d)*'
+_WAITS = rf'(?:sleep\s+[\w.]+|{_WATCH})'
+ONLY_WAITS = re.compile(rf"""\s*(?:cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;|\n)\s*)*(?:until|while)\s
+                             (?:(?!\b(?:do|done)\b).)*[;\n]\s*do\s+
+                             {_WAITS}\s*(?:(?:;|&&|\n)\s*{_WAITS}\s*)*[;\n]\s*done\s*;?\s*""", re.S | re.X)
 READERS = {'cat', 'grep', 'head', 'sed', 'tail', 'tee'}   # at a pipe's end: they read, and wait as what they read does
 
 
-def waited_on(argv, width=None):
-    """The command of a shell Claude Code runs for a tool call, in one line cut to a width: the words it evals after its
-    preamble. None for a process that is no such shell (a server claude started, say)."""
-    width = width or WAIT_WIDTH
+def call_command(argv):
+    """The command of a shell Claude Code runs for a tool call, as it is: the words it evals after its preamble. None for a
+    process that is no such shell (a server claude started, say)."""
     if len(argv) < 3 or os.path.basename(argv[0]) not in SHELLS or argv[1] != '-c':
         return None
     try:
@@ -309,9 +323,16 @@ def waited_on(argv, width=None):
     except ValueError:
         return None
     at = [i for i, w in enumerate(words[:-1]) if w == 'eval']
-    if not at:
+    return words[at[-1] + 1] if at else None
+
+
+def waited_on(argv, width=None):
+    """The command of a tool call's shell in one line, cut to a width; None for a process that is no such shell."""
+    width = width or WAIT_WIDTH
+    s = call_command(argv)
+    if s is None:
         return None
-    s = ' '.join(words[at[-1] + 1].split())
+    s = ' '.join(s.split())
     return s if len(s) <= width else s[:width - 1] + '…'
 
 
@@ -356,8 +377,8 @@ def call_wait(call, under):
             os.path.basename(p['argv'][0]) not in READERS.union(SHELLS)]
     if not checks and (not asleep or work):
         return None
-    # a loop starts its sleep or its gh again and again: where the command is the loop, the wait began with its shell
-    start = call['start'] if LOOP_RE.match(waited_on(call['argv'])) else min(p['start'] for p in checks or asleep)
+    # a loop starts its sleep or its gh again and again: where the command is that and no more, the wait began with its shell
+    start = call['start'] if ONLY_WAITS.fullmatch(call_command(call['argv'])) else min(p['start'] for p in checks or asleep)
     return 'waiting for checks' if checks else 'waiting', round(start)
 
 
@@ -417,7 +438,7 @@ def doing(procs, panes, heavy, jobs, now):
     out = {}
     for w, (text, since, call) in said.items():
         out[w] = {'doing': {'text': text, 'since': since}}
-        if call and now - since >= WAIT_SHOWN:
+        if call and now - since >= WAIT_SHOWN and not procs[call].get('from_env'):   # what is read there is not given out
             out[w]['wait'] = {'cmd': waited_on(procs[call]['argv']), 'since': since}
     return out
 

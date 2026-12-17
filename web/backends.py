@@ -390,11 +390,32 @@ def outside_builds():
         return []
 
 
-def still_waits(job, me, rt, where):
-    """Whether a build that has task-spooler's slot has not started, and is behind this one (me): queued later, placed
-    nowhere, and with no mark of a start (run-build's). So two that wait for room do not hold each other out of it."""
-    return (job != me and job[0] == me[0] == 'b' and job[1:].isdigit() and me[1:].isdigit() and int(job[1:]) > int(me[1:]) and
-            job not in where and not os.path.exists(os.path.join(rt, 'logs', f'.{job}.start')))
+def held_build(rt, job):
+    """Whether a build that task-spooler runs waits for room (#153), by the mark run-build keeps while place refuses it,
+    logs/.b<id>.waiting: the backend it waits for, '-' for any; None where it has no mark. It is placed nowhere, whatever
+    an old record of its id says. Only a running job's mark means anything: one that was killed may leave it."""
+    try:
+        with open(os.path.join(rt, 'logs', f'.{job}.waiting'), encoding='utf-8', errors='replace') as f:
+            return f.read().strip() or '-'
+    except OSError:
+        return None
+
+
+def beside(me, running, where, rt):
+    """The running jobs and their placements, as a build (me) is placed beside them: one held for room and queued later is
+    left out, so that two that wait do not hold each other out of a free slot; one queued earlier goes first, and counts
+    where it waits to go."""
+    out, where = [], dict(where)
+    for j in running:
+        on = held_build(rt, j) if j != me and re.fullmatch(r'b\d+', j) else None
+        if on is not None:
+            if me and int(j[1:]) > int(me[1:]):
+                continue
+            where.pop(j, None)
+            if on != '-':
+                where[j] = on
+        out.append(j)
+    return out, where
 
 
 # ---- what the program and the page read ----
@@ -430,8 +451,10 @@ def page(running, c, fit, rt, this=None, outs=()):
     return out, on
 
 
-def running_env():
-    return [j for j in os.environ.get('BOSUN_RUNNING', '').split() if re.fullmatch(r'[sb]\d+', j)]
+def running_env(rt=None):
+    """The running jobs bosun gives; with rt, without the builds held for room, which run nowhere yet."""
+    ids = [j for j in os.environ.get('BOSUN_RUNNING', '').split() if re.fullmatch(r'[sb]\d+', j)]
+    return ids if rt is None else [j for j in ids if j[0] != 'b' or held_build(rt, j) is None]
 
 
 def said(b, rec):
@@ -509,7 +532,7 @@ def main(argv):
         entries, there = load()
         if not there:
             return 0
-        name = placed(rt).get(args[0])
+        name = placed(rt).get(args[0]) if held_build(rt, args[0]) is None else None
         b = next((x for x in resolve(entries, res.parse(''), {'sessions': 0, 'builds': 0}) if x['name'] == name), None)
         if b and not b['local']:
             print(b['name'], b['host'])
@@ -543,8 +566,8 @@ def main(argv):
                 needs = []
             where = placed(rt) if there else {}
             outs = len(outside_builds()) if kind == 'b' else 0
-            if outs and me:
-                running = [j for j in running if not still_waits(j, me, rt, where)]
+            if kind == 'b':
+                running, where = beside(me, running, where, rt)
             # with no file, a build runs here when task-spooler starts it, as before, but beside a build outside the queue
             if not there and kind == 'b' and not outs:
                 b, why = bs[0], None
@@ -595,7 +618,7 @@ def main(argv):
         entries, there = load()
         bs = resolve(entries, c, fit)
         where = placed(rt) if there else {}
-        running, outs = running_env(), len(outside_builds())
+        running, outs = running_env(rt), len(outside_builds())
         rows = [('NAME', 'REACHED BY', 'STATE', 'SESSIONS', 'BUILDS', 'HAS')]
         for b in bs:
             rec = latest(rt, b['name'])
@@ -670,7 +693,7 @@ def main(argv):
     if word == 'remove':
         bs = resolve(entries, c, {'sessions': 0, 'builds': 0})
         where = placed(rt) if there else {}
-        busy = [j for j in running_env() if on_of(j, bs, where) == name]
+        busy = [j for j in running_env(rt) if on_of(j, bs, where) == name]
         if busy:
             print(f'bosun backend remove: {name} runs {" ".join(busy)}; remove it when they have ended', file=sys.stderr)
             return 1

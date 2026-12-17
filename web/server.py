@@ -227,8 +227,16 @@ def tsp(queue, *args):
 
 
 def tsp_jobs(queue):
+    """The jobs of a queue as task-spooler lists them, None where it does not answer. A build it runs that still waits for
+    room (backends.held_build, #153) is queued, with waiting: it has not started, and takes no slot."""
     out = tsp(queue, '-l')
-    return None if out is None else parse_tsp_list(out, queue)
+    if out is None:
+        return None
+    jobs = parse_tsp_list(out, queue)
+    for j in jobs:
+        if queue == 'builds' and j['state'] == 'running' and backends.held_build(BACKENDS_ROOT, f"b{j['id']}") is not None:
+            j.update(state='queued', waiting=True)
+    return jobs
 
 
 def parse_tsp_list(out, queue):
@@ -1197,7 +1205,7 @@ def read_queue(q):
     for j in jobs:
         if j['state'] in ('running', 'finished', 'queued'):
             info = tsp_info(j)
-            j.update(start=info['start'], end=info['end'], enqueued=info['enqueued'], exit_status=info['exit_status'])
+            j.update(start=None if j.get('waiting') else info['start'], end=info['end'], enqueued=info['enqueued'], exit_status=info['exit_status'])
     return jobs
 
 
@@ -1477,7 +1485,7 @@ def collect():
                     r['box'] = box(r, med, now)
                 running.append(r)
             elif j['state'] == 'queued':
-                r = {**base(j), 'enqueued': j.get('enqueued')}
+                r = {**base(j), 'enqueued': j.get('enqueued'), **({'waiting': True} if j.get('waiting') else {})}
                 if q == 'sessions' and j['label'] in etas:
                     r.update(eta_start=etas[j['label']]['start'], eta=etas[j['label']]['end'])
                 queued.append(r)
@@ -1605,6 +1613,8 @@ def detail(queue, ident):
             info = {'start': j['logged']['start'], 'end': j['logged']['end']}
         else:
             info = tsp_info(j) if j['state'] in ('running', 'finished', 'queued') else {}
+            if j.get('waiting'):   # task-spooler's start is not the build's
+                info = {**info, 'start': None}
         job = {'queue': queue, 'id': ident, 'label': j['label'], 'state': j['state'], 'cmd': j['cmd'],
                'exit': j.get('exit'), 'run': j.get('run'), 'enqueued': info.get('enqueued'), 'start': info.get('start'),
                'end': info.get('end'), 'issue': issue_of(j['label']), **resources(j)}
@@ -2018,7 +2028,7 @@ def move_job(auth, queue, ident, where, other, addr):
         return no
     i = ID_OF[queue]
     with MOVE_LOCK:
-        waiting = {q: [j for j in (tsp_jobs(q) or []) if j['state'] == 'queued'] for q in SOCKS}
+        waiting = {q: [j for j in (tsp_jobs(q) or []) if j['state'] == 'queued' and not j.get('waiting')] for q in SOCKS}
         mine = {j['id']: j for j in waiting[queue]}
         if ident == other:
             return 409, {'error': f'{i}{ident} cannot go {where} itself'}

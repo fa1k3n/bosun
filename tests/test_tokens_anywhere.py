@@ -2,6 +2,7 @@
 command says, else in every folder of ~/.claude/projects, and each counted for its own session and not for another."""
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -22,7 +23,7 @@ def stamp(t):
 
 
 def name(path):
-    return path.replace('/', '-').replace('.', '-')
+    return re.sub(r'[^A-Za-z0-9]', '-', path)
 
 
 def session_cmd(label, line):
@@ -103,6 +104,45 @@ class Found(Anywhere):
         got = self.matched([job(2, 'fm-8', session_cmd('fm-8', cmd), start=START + 9),
                             job(1, 'bosun-153', session_cmd('bosun-153', cmd))])
         self.assertEqual(got, {('sessions', 1): 'first', ('sessions', 2): 'second'})
+
+    def test_one_known_from_the_log_alone_is_not_put_in_order(self):
+        # the log's start is that of the watcher's pass, up to minutes after the job's own: it says no order
+        self.write(MATE, 'old', START + 2, 10)
+        self.write(MATE, 'queue', START + 32, 100)
+        got = self.matched([job(2, 'fm-8', session_cmd('fm-8', f'sh -c cd {MATE} && claude'), start=START + 30)],
+                           logged=[job(1, 'fm-3', '', start=START + 90)])
+        self.assertEqual(got, {('sessions', 1): 'old', ('sessions', 2): 'queue'})
+
+    def test_one_that_is_sure_of_its_folder_is_served_before_one_presumed_there(self):
+        self.write(CHECKOUT, 'wb', START + 16, 1)
+        got = self.matched([job(1, 'x', session_cmd('x', './start.sh')),
+                            job(2, 'issue-9', session_cmd('issue-9', f'sh -c cd {CHECKOUT} && claude'), start=START + 5)])
+        self.assertEqual(got, {('sessions', 2): 'wb'})
+
+    def test_a_transcript_that_began_before_the_job_is_not_its_own(self):
+        self.write(MATE, 'owner', START - 100, 10)
+        self.assertEqual(self.matched([job(1, 'fm-3', session_cmd('fm-3', f'sh -c cd {MATE} && claude'))]), {})
+        self.assertEqual(self.matched(logged=[job(1, 'fm-3', '')]), {('sessions', 1): 'owner'})   # the log's start is late
+
+    def test_a_command_that_goes_on_to_another_folder_is_not_sure_of_the_first(self):
+        for rest in ('{ cd /b; claude; }', 'if true; then cd /b; fi; claude', 'pushd /b && claude', 'env -C /b claude',
+                     'env --chdir=/b claude', 'claude --worktree x'):
+            with self.subTest(rest=rest):
+                self.assertEqual(server.started_in(job(1, 'x', session_cmd('x', f'sh -c cd /a && {rest}'))), (None, False))
+        self.assertEqual(server.started_in(job(1, 'x', session_cmd('x', 'sh -c cd /a && git fetch; claude "Read /cd it."'))),
+                         ('/a', True))
+
+    def test_the_sessions_placed_on_a_backend_over_ssh(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(d + '/backends/placed')
+            for f, where in (('s1.100', 'here'), ('s2.100', 'laptop'), ('s3.100', 'removed'), ('b4.100', 'laptop'),
+                             ('s5.100', 'me')):
+                with open(f'{d}/backends/placed/{f}', 'w') as h:
+                    h.write(where + '\n')
+            file = [('here', {'host': 'local'}), ('laptop', {'host': 'user@laptop'})]
+            with mock.patch.object(server, 'BACKENDS_ROOT', d), mock.patch.object(server.backends, 'this_host', lambda: 'me'), \
+                    mock.patch.object(server.backends, 'load', lambda: (file, True)):
+                self.assertEqual(server.elsewhere(), {('sessions', 2), ('sessions', 3)})
 
     def test_a_command_with_no_cd_has_the_checkouts_first(self):
         self.write(CHECKOUT, 'wb', START + 60, 1)

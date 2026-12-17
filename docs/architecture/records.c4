@@ -134,7 +134,7 @@ model {
     webEnv = secret 'web.env' {
       #changed
       technology '~/.config/bosun/web.env, written by hand (chmod 600 advised)'
-      description 'BOSUN_WEB_TOKEN, the one token of every act of the page; BOSUN_WEB_BIND and BOSUN_WEB_PORT. systemd gives it to the server as its environment; resources.py reads the token from the file at each act'
+      description 'BOSUN_WEB_TOKEN, the one token of every act of the page; BOSUN_ACCESS_TEAM, BOSUN_ACCESS_AUD and BOSUN_WEB_OWNERS, whose login by Cloudflare Access stands for it (#168); BOSUN_WEB_BIND and BOSUN_WEB_PORT. systemd gives it to the server as its environment; resources.py reads the token and the three from the file at each act'
     }
 
     pushKey = secret 'push-key.pem' {
@@ -179,7 +179,7 @@ model {
       #changed
       #difference
       technology 'localStorage: bosun-web.token, bosun-web.cards, .nested, .panel, .groups, .notices, .notices.seen, .notice-kinds, .push'
-      description "The token, asked once and kept; a person's cards, folds, panel, notices and their kinds, and whether notifications were turned on here"
+      description "The token, typed once or given by a pairing link (#168), and kept; a person's cards, folds, panel, notices and their kinds, and whether notifications were turned on here"
       metadata {
         difference 'The shared token is kept in the browser, readable by any script of the page, until a session of a login replaces it (#137 lines 4 and 5; #139 line 2)'
       }
@@ -281,7 +281,7 @@ model {
   bosun.server.trackerRules -> bosun.trackersFile 'reads'
   bosun.server.hub -> bosun.claudeLimits 'reads'
   bosun.server.resources -> bosun.resourcesFile 'reads'
-  bosun.server.resources -> bosun.webEnv 'reads the token at each act'
+  bosun.server.resources -> bosun.webEnv 'reads the token, the team and the owners at each act'
   systemd -> bosun.webEnv "gives it to the server's environment"
   bosun.server.webPush -> bosun.pushKey 'reads for each push'
   bosun.server.webPush -> bosun.pushSubscriptions 'reads on each pass, and for the service worker'

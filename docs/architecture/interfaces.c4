@@ -8,11 +8,11 @@ model {
 
   pageApi = contract "The page's API" {
     technology 'HTTP/1.1 on BOSUN_WEB_BIND:BOSUN_WEB_PORT (127.0.0.1:8642); JSON; Server-Sent Events'
-    description 'What the page calls, and nothing else. A read is open to whoever reaches the port; an act needs Authorization: Bearer <BOSUN_WEB_TOKEN>, compared in constant time, and is refused (403) where no token is set'
+    description 'What the page calls, and nothing else. A read is open to whoever reaches the port; an act needs Authorization: Bearer <BOSUN_WEB_TOKEN>, compared in constant time, or an owner by Cloudflare Access (#168): Cf-Access-Jwt-Assertion, checked by the team keys, with X-Bosun-Page: 1 and no Origin but the page own. Else it is refused, 401, or 403 where no token is set'
 
     staticFiles = route 'GET the page files' {
       #read
-      technology 'GET /, /index.html, /app.css, /app.js, /sw.js, /icon-180.png, /icon-512.png, /manifest.webmanifest'
+      technology 'GET /, /index.html, /app.css, /app.js, /qr.js, /sw.js, /icon-180.png, /icon-512.png, /manifest.webmanifest'
       description 'The page, served from the folder of server.py. Guard: none'
     }
 
@@ -64,58 +64,76 @@ model {
       description "A build's whole log. Guard: none"
     }
 
+    whoRead = route 'GET /api/who' {
+      #read
+      technology 'JSON {owner, token}'
+      description 'Whether the request is of an owner by Cloudflare Access, whom the page asks for no token, and whether a token is set; no email (#168). Guard: none'
+    }
+
+    pairNew = route 'POST /api/pair/new' {
+      #act
+      technology 'no body; JSON {code, seconds}'
+      description 'Makes a code that gives another device the token: 128 bits, 5 minutes, one use, 4 alive at most, in memory as hashes (#168). Guard: the token alone, never an owner by Access'
+    }
+
+    pairUse = route 'POST /api/pair' {
+      #act
+      technology 'JSON {code}, 4096 bytes at most; JSON {token}'
+      description 'Gives the token for a code that is good, and ends the code; 410 for one used, out of time or unknown. Guard: the code'
+    }
+
     settingsRead = route 'GET /api/settings' {
       #read
       technology 'JSON'
-      description 'The resources settings, the pool of long-running jobs among them, defaults, what fits, the host, whether a token is set. Guard: none'
+      description 'The resources settings, the pool of long-running jobs among them, defaults, what fits, the host, whether whoever asks could act (a token is set, or they are an owner). Guard: none'
     }
 
     settingsWrite = route 'POST /api/settings' {
       #act
       technology 'JSON object of settings, 4096 bytes at most'
-      description 'Changes ~/.config/bosun/resources, the one file the server writes itself. Guard: the token'
+      description 'Changes ~/.config/bosun/resources, the one file the server writes itself. Guard: the token, or an owner by Access'
     }
 
     stop = route 'POST /api/stop/<queue>/<id>' {
       #act
       technology 'no body'
-      description 'Runs bosun stop <b|s|p><id> (a planner round is refused). Guard: the token'
+      description 'Runs bosun stop <b|s|p><id> (a planner round is refused). Guard: the token, or an owner by Access'
     }
 
     move = route 'POST /api/move/<queue>/<id>/<before|after>/<id>' {
       #act
       technology 'no body'
-      description 'Runs bosun move <name> before|after <name>, the jobs taken by name. Guard: the token'
+      description 'Runs bosun move <name> before|after <name>, the jobs taken by name. Guard: the token, or an owner by Access'
     }
 
     backend = route 'POST /api/backend/<add|set|drain|check|remove>' {
       #act
       technology 'JSON {name, host, set}, 4096 bytes at most'
-      description 'Runs bosun backend with the words checked first. Guard: the token'
+      description 'Runs bosun backend with the words checked first. Guard: the token, or an owner by Access'
     }
 
     stopLong = route 'POST /api/stop/long/<user>/<label>' {
       #act
       technology 'no body'
-      description "Runs bosun stop l:<user>:<label>: a person's long-running job, its unit stopped. Guard: the token"
+      description "Runs bosun stop l:<user>:<label>: a person's long-running job, its unit stopped. Guard: the token, or an owner by Access"
     }
 
     longPin = route 'POST /api/long/pin' {
       #act
       technology 'JSON {user, label}, 4096 bytes at most'
-      description "Writes a pin record of a person's long-running job, once; it shows in the header. Guard: the token"
+      description "Writes a pin record of a person's long-running job, once; it shows in the header. Guard: the token, or an owner by Access"
     }
 
     longUnpin = route 'POST /api/long/unpin' {
       #act
       technology 'JSON {user, label}, 4096 bytes at most'
-      description 'Writes an unpin record, once; the newest of pin and unpin since its start wins. Guard: the token'
+      description 'Writes an unpin record, once; the newest of pin and unpin since its start wins. Guard: the token, or an owner by Access'
     }
 
     pushRead = route 'GET /api/push' {
       #read
       technology 'JSON {key, writable, error}'
-      description "The public key a browser subscribes with, made at the first ask, or why there is none; and whether the token is set. Guard: none"
+      description "The public key a browser subscribes with, made at the first ask, or why there is none; and whether whoever asks could subscribe one. Guard: none"
     }
 
     pushWaiting = route 'GET /api/push/waiting' {
@@ -127,7 +145,7 @@ model {
     pushSubscribe = route 'POST /api/push/subscribe' {
       #act
       technology 'JSON {endpoint}, 4096 bytes at most'
-      description "Keeps a browser's subscription: its https address at its push service, and no more of it. Guard: the token"
+      description "Keeps a browser's subscription: its https address at its push service, and no more of it. Guard: the token, or an owner by Access"
     }
 
     trackersRead = route 'GET /api/trackers' {
@@ -145,13 +163,13 @@ model {
     trackerAct = route 'POST /api/tracker/<add|set|remove>' {
       #act
       technology 'JSON {name, repo, set}, 4096 bytes at most'
-      description 'Runs bosun tracker with the words checked first; set may give the command. Guard: the token'
+      description 'Runs bosun tracker with the words checked first; set may give the command. Guard: the token, or an owner by Access'
     }
 
     briefWrite = route 'POST /api/tracker/brief' {
       #act
       technology 'JSON {name, text}, a brief of 64 KiB at most'
-      description "Writes a tracker's brief in the config folder, the one before kept. Guard: the token"
+      description "Writes a tracker's brief in the config folder, the one before kept. Guard: the token, or an owner by Access"
     }
 
     githubAccounts = route 'GET /api/github/accounts' {
@@ -163,7 +181,7 @@ model {
     githubConnect = route 'GET|POST /api/github/connect, POST /api/github/<cancel|repos|disconnect>' {
       #act
       technology 'JSON, 4096 bytes at most'
-      description "Connect with GitHub: starts gh's device flow and says how it stands, cancels it, lists an account's repositories, logs an account out. Guard: the token"
+      description "Connect with GitHub: starts gh's device flow and says how it stands, cancels it, lists an account's repositories, logs an account out. Guard: the token, or an owner by Access"
     }
   }
 
@@ -229,6 +247,9 @@ model {
   bosun.page -> pageApi 'calls'
   bosun.server.handler -> pageApi 'serves'
   pageApi.settingsWrite -> bosun.server.acts 'is'
+  pageApi.whoRead -> bosun.server.access 'asks'
+  pageApi.pairNew -> bosun.server.acts 'is'
+  pageApi.pairUse -> bosun.server.acts 'is'
   pageApi.stop -> bosun.server.acts 'is'
   pageApi.move -> bosun.server.acts 'is'
   pageApi.backend -> bosun.server.acts 'is'

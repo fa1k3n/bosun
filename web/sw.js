@@ -3,8 +3,8 @@
 // shown: the row's label and its one line, and a tap opens its pane. Whatever fails, a push shows exactly one
 // notification, the plain one where nothing better is known: iOS takes the permission from a web app whose push shows
 // none. It serves nothing from a cache: the page is always the server's own.
-// It does not listen to pushsubscriptionchange: the server keeps a new subscription only with the token, which the page
-// holds and a worker cannot read. The page makes a lost one again when it is next loaded (healPush in app.js).
+// It does not listen to pushsubscriptionchange: the server keeps a new subscription only from the page: with the token,
+// which a worker cannot read, or of an owner logged in (#168). The page makes a lost one again when it is next loaded (healPush in app.js).
 const WAITING = '/api/push/waiting';
 const ASK_MS = 8000;     // the longest the page may take to answer; a browser soon ends a worker that shows nothing
 const CACHE_MS = 2000;   // the longest the memory of what was shown may take

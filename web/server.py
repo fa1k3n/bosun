@@ -5,7 +5,9 @@ and its drag of a waiting job (#72).
 It serves on BOSUN_WEB_BIND (127.0.0.1 by default: reached through a forwarded port) and BOSUN_WEB_PORT (8642).
 On another address, the host's firewall decides who reaches it: there is no login. The page is read-only, but for
 the settings of the resources and the Stop of a build or a session, which need the token BOSUN_WEB_TOKEN of
-~/.config/bosun/web.env; without one set, the settings are shown and cannot be changed, and there is no Stop. A waiting
+~/.config/bosun/web.env; without one set, the settings are shown and cannot be changed, and there is no Stop. Where the
+page is behind Cloudflare Access and web.env names the team, the application and the owners, an owner who is logged in there
+needs no token (#168, access.py); a device on the home network is given it by a code that works once. A waiting
 job's row in Queued is dragged to its place in its queue with the same token; the drop runs `bosun move`.
 It reads what bosun reads: the three task-spooler queues, the watcher's files in /var/tmp/bosun/watch (with what it keeps
 for the charts of quality in kpi/, see kpi.py),
@@ -31,8 +33,8 @@ config folder), and runs gh for Connect with GitHub (github.py), which never hol
 (#143) are read from their records and /proc (longjobs.py); their Stop runs `bosun stop l:<user>:<label>`, and Pin and
 Unpin write a record of their own, each with the token. Settings → Notifications (#158) keeps, with the token, the
 address of a browser's push service in ~/.config/bosun/push-subscriptions.json, and the key a push is signed with is
-made once there (push.py); the watcher's pass sends. Python's standard library only, but for that key, which needs
-python3-cryptography: without it the page runs, and says so there.
+made once there (push.py); the watcher's pass sends. Python's standard library only, but for that key and the check of an
+owner's login, which need python3-cryptography: without it the page runs, and says so.
 """
 import hashlib
 import json
@@ -53,6 +55,7 @@ from urllib.parse import parse_qs, urlparse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import eta  # noqa: E402  the ETA's rule, kept in one place, beside this file; bosun runs it too
+import access  # noqa: E402  an owner by Cloudflare Access, and pairing a device (#168)
 import resources as res  # noqa: E402  the resources' rules: needs, what fits, Claude's usage, a box's fill
 import kpi  # noqa: E402  the charts of quality: defects by the release found in, the stops for a person
 import buildlog  # noqa: E402  a build's log: where it may be read from, what failed, its sections (#59)
@@ -1545,7 +1548,7 @@ def collect():
                       **({'outside': sum(1 for o in outs if o['slot'])} if q == 'sessions' else {})} for q in SOCKS},
         'outside': outs,
         'about': about(),   # which Bosun runs, and the wb it watches (#122)
-        'stop': res.token() is not None,   # the Stop buttons show only where a token is set
+        'stop': res.token() is not None,   # the Stop buttons show only where a token is set, or to an owner (Handler.told)
         'waits_for_you': for_you_,
         'backends': backends_,
         'long': long_,   # a person's long-running jobs (#143), each person's together
@@ -1756,25 +1759,85 @@ def log_raw(queue, ident):
         return None
 
 
+# ---- who may act (#168): one question, asked by every act ----
+
+def bearer(auth):
+    """Whether the request gives the token, and it is right. auth: the request's headers, or an Authorization alone."""
+    given = auth if auth is None or isinstance(auth, str) else auth.get('Authorization')
+    return res.token_ok(given[7:] if given and given.startswith('Bearer ') else None, res.token())
+
+
+def owner(auth):
+    """Whether the request is of an owner by Cloudflare Access."""
+    return auth is not None and not isinstance(auth, str) and access.is_owner(auth)
+
+
+def allowed(auth):
+    """Whether a request may act: it gives the right token, whatever sent it; or it is the page's own, of an owner."""
+    return bearer(auth) or (owner(auth) and access.own_page(auth))
+
+
+def writable(auth):
+    """Whether whoever asks could act at all, so that the page shows its Stop and its fields: a token is set, which they
+    may have, or they are an owner."""
+    return res.token() is not None or owner(auth)
+
+
+def token_refusal(auth, what, unset=None, ok=allowed):
+    """None where the request may act; else (HTTP status, answer)."""
+    if ok(auth):
+        return None
+    if res.token() is None:
+        return 403, {'error': f'{unset or what + " needs the token"}: no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env'}
+    return 401, {'error': 'the token is not right'}
+
+
+def who(auth):
+    """GET /api/who: whether the request's person is an owner, who is asked for no token; and whether a token is set."""
+    return {'owner': owner(auth), 'token': res.token() is not None}
+
+
+def pair_new(auth, body):
+    """POST /api/pair/new: a code that gives another device the token, for 5 minutes and one use: (HTTP status, answer).
+    Only the token makes one, as it is what the code gives: an owner's login does not."""
+    no = token_refusal(auth, 'pairing a device', ok=bearer)
+    if no:
+        return no
+    return 200, {'code': access.PAIRS.new(res.token() or ''), 'seconds': access.PAIR_SECONDS}
+
+
+def pair_use(auth, body):
+    """POST /api/pair {"code": …}: the token, for a code that is good: (HTTP status, answer). One used, one out of time and
+    one never made get the same answer."""
+    try:
+        d = json.loads(body)
+    except (ValueError, RecursionError):
+        return 400, {'error': 'not JSON'}
+    code = d.get('code') if isinstance(d, dict) else None
+    if not isinstance(code, str):
+        return 400, {'error': 'pairing needs a code'}
+    token = res.token()
+    if token is None or not access.PAIRS.use(code, token):
+        return 410, {'error': 'the code is used, or out of time'}
+    return 200, {'token': token}
+
+
 # ---- the settings of the resources ----
 
-def settings():
+def settings(auth=None):
     conf = res.read()
     mem_total, cpus = host()
     return {'values': conf, 'defaults': {k: d for k, (d, _, _) in res.KEYS.items()}, 'keys': list(res.KEYS),
             'fits': res.fits(conf, mem_total, cpus), 'host': {'memory_gb': round(mem_total / res.GIB, 1), 'cores': cpus},
-            'writable': res.token() is not None, 'path': res.path()}
+            'writable': writable(auth), 'path': res.path()}
 
 
 def change_settings(auth, body):
-    """A change of the settings: (HTTP status, answer). It needs the token, as "Bearer <token>"; without a token set,
-    nothing is changed. It writes only the resources file."""
-    expected = res.token()
-    if expected is None:
-        return 403, {'error': 'the settings are read-only: no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env'}
-    given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
-    if not res.token_ok(given, expected):
-        return 401, {'error': 'the token is not right'}
+    """A change of the settings: (HTTP status, answer). It needs the token, as "Bearer <token>", or an owner
+    (token_refusal); without either nothing is changed. It writes only the resources file."""
+    no = token_refusal(auth, 'changing the settings', 'the settings are read-only')
+    if no:
+        return no
     try:
         new = json.loads(body)
     except ValueError:
@@ -1785,7 +1848,7 @@ def change_settings(auth, body):
     if err:
         return 400, {'error': err}
     res.write(res.path(), conf)
-    return 200, settings()
+    return 200, settings(auth)
 
 
 # ---- which Bosun runs, and the wb it watches (#122) ----
@@ -1857,12 +1920,9 @@ def stop_job(auth, queue, ident, addr):
     settings do. bosun stop writes the stop to the watcher's log, with the address it came from; a planner round is
     refused there. A session's clean end can take up to a minute: past STOP_ANSWER seconds, the page is told it is
     under way, and bosun stop goes on."""
-    expected = res.token()
-    if expected is None:
-        return 403, {'error': 'stopping needs the token: no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env'}
-    given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
-    if not res.token_ok(given, expected):
-        return 401, {'error': 'the token is not right'}
+    no = token_refusal(auth, 'stopping')
+    if no:
+        return no
     job = f'{ID_OF[queue]}{ident}'
     try:
         p = subprocess.Popen([BOSUN, 'stop', job], env={**os.environ, 'BOSUN_STOP_FROM': f'the page at {addr}'},
@@ -1940,12 +2000,9 @@ def move_job(auth, queue, ident, where, other, addr):
     answer). It needs the token, as Stop and the settings do. bosun move takes the jobs by name, so a job with no name, or
     whose name another waiting job has, is refused here; bosun move writes the move to the watcher's log, with the
     address it came from."""
-    expected = res.token()
-    if expected is None:
-        return 403, {'error': 'moving needs the token: no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env'}
-    given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
-    if not res.token_ok(given, expected):
-        return 401, {'error': 'the token is not right'}
+    no = token_refusal(auth, 'moving')
+    if no:
+        return no
     i = ID_OF[queue]
     with MOVE_LOCK:
         waiting = {q: [j for j in (tsp_jobs(q) or []) if j['state'] == 'queued'] for q in SOCKS}
@@ -1984,12 +2041,9 @@ def backend_action(auth, action, body):
     body is JSON: {"name": <backend>}, with "host" for add ("user@host") and "set" for set ({key: value}, the keys of
     web/backends.py); each is checked here before bosun is run, and bosun checks it again. A check reaches the backend:
     past STOP_ANSWER seconds, the page is told it is under way, and bosun goes on."""
-    expected = res.token()
-    if expected is None:
-        return 403, {'error': 'changing the backends needs the token: no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env'}
-    given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
-    if not res.token_ok(given, expected):
-        return 401, {'error': 'the token is not right'}
+    no = token_refusal(auth, 'changing the backends')
+    if no:
+        return no
     if action not in BACKEND_ACTS:
         return 404, {'error': 'no such action'}
     try:
@@ -2040,17 +2094,6 @@ TRACKER_PAGE_KEYS = ('builds_in', 'bot', 'account', 'issues', 'reviews', 'needs'
 BRIEF_MAX = 64 * 1024   # bytes of a brief
 
 
-def token_refusal(auth, what):
-    """None where the token is given and right; else (HTTP status, answer)."""
-    expected = res.token()
-    if expected is None:
-        return 403, {'error': f'{what} needs the token: no BOSUN_WEB_TOKEN in ~/.config/bosun/web.env'}
-    given = auth[7:] if isinstance(auth, str) and auth.startswith('Bearer ') else None
-    if not res.token_ok(given, expected):
-        return 401, {'error': 'the token is not right'}
-    return None
-
-
 def brief_place(t):
     """A tracker's brief: (its path, the real path where it is inside the config folder, else None)."""
     conf = os.path.realpath(res.config_dir())
@@ -2058,7 +2101,7 @@ def brief_place(t):
     return t['brief'], (real if real.startswith(conf + os.sep) else None)
 
 
-def trackers_page():
+def trackers_page(auth=None):
     """GET /api/trackers: the trackers, each with where its brief is and whether it is there, and what is left out of
     the file, and why."""
     ts, problems = trackers.read()
@@ -2066,7 +2109,7 @@ def trackers_page():
     for t in ts:
         _, real = brief_place(t)
         out.append({**t, 'brief_here': real is not None, 'brief_there': bool(real and os.path.isfile(real))})
-    return {'trackers': out, 'left_out': problems, 'path': trackers.path(), 'writable': res.token() is not None,
+    return {'trackers': out, 'left_out': problems, 'path': trackers.path(), 'writable': writable(auth),
             'bot': trackers.default_bot()}
 
 
@@ -2286,10 +2329,10 @@ def github_action(auth, method, action, body):
 
 # ---- the notifications of the page itself, by Web Push (#158) ----
 
-def push_page():
+def push_page(auth=None):
     """GET /api/push: the public key a browser subscribes with, made at the first ask, or why there is none; and whether
-    the token is set, without which no browser can be subscribed."""
-    out = {'key': None, 'writable': res.token() is not None}
+    whoever asks could subscribe one: the token is set, or they are an owner."""
+    out = {'key': None, 'writable': writable(auth)}
     try:
         out['key'] = push.public_key()
     except push.Trouble as e:
@@ -2563,6 +2606,7 @@ def token_scanner():
 
 
 STATIC = {'/': ('index.html', 'text/html; charset=utf-8'), '/index.html': ('index.html', 'text/html; charset=utf-8'),
+          '/qr.js': ('qr.js', 'text/javascript; charset=utf-8'),   # the QR code of a pairing link (#168)
           '/app.css': ('app.css', 'text/css; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
           # the home screen's icon and the manifest (#104): made once from docs/bosun.svg, see the README
           '/icon-180.png': ('icon-180.png', 'image/png'), '/icon-512.png': ('icon-512.png', 'image/png'),
@@ -2590,6 +2634,10 @@ class Handler(BaseHTTPRequestHandler):
     def json(self, obj, code=200):
         self.send(code, json.dumps(obj, separators=(',', ':')).encode())
 
+    def told(self, s):
+        """The state, which all share, as this request's person is told it: an owner may stop a job with no token set (#168)."""
+        return s if s.get('stop') or not owner(self.headers) else {**s, 'stop': True}
+
     def do_GET(self):
         u = urlparse(self.path)
         p = u.path
@@ -2602,7 +2650,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(404, b'not found', 'text/plain')
         if p == '/api/state':
             s, _ = HUB.get()
-            return self.json(s or {})
+            return self.json(self.told(s or {}))
         if p == '/api/samples':
             try:
                 h = min(max(float(parse_qs(u.query).get('hours', ['24'])[0]), 0.25), KEEP_DAYS * 24)
@@ -2634,33 +2682,35 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(d) if d else self.json({'error': 'no such job'}, 404)
         if p == '/events':
             return self.events()
+        if p == '/api/who':
+            return self.json(who(self.headers))
         if p == '/api/settings':
-            return self.json(settings())
+            return self.json(settings(self.headers))
         if p == '/api/push':
-            return self.json(push_page())
+            return self.json(push_page(self.headers))
         if p == '/api/push/waiting':
             return self.json(push_waiting())
         if p == '/api/trackers':
-            return self.json(trackers_page())
+            return self.json(trackers_page(self.headers))
         if p == '/api/tracker/brief':
             code, obj = brief_read(parse_qs(u.query).get('name', [''])[0])
             return self.json(obj, code)
         if p == '/api/github/accounts':
             return self.json(github_accounts())
         if p == '/api/github/connect':
-            code, obj = github_action(self.headers.get('Authorization'), 'GET', 'connect', None)
+            code, obj = github_action(self.headers, 'GET', 'connect', None)
             return self.json(obj, code)
         self.send(404, b'not found', 'text/plain')
 
     def do_POST(self):
         m = re.fullmatch(r'/api/move/(builds|sessions|plans)/(\d{1,9})/(before|after)/(\d{1,9})', urlparse(self.path).path)
         if m:
-            code, obj = move_job(self.headers.get('Authorization'), m.group(1), int(m.group(2)), m.group(3),
+            code, obj = move_job(self.headers, m.group(1), int(m.group(2)), m.group(3),
                                  int(m.group(4)), self.client_address[0])
             return self.json(obj, code)
         m = re.fullmatch(r'/api/stop/long/([^/]{1,64})/([^/]{1,64})', urlparse(self.path).path)
         if m:
-            code, obj = stop_long(self.headers.get('Authorization'), m.group(1), m.group(2), self.client_address[0])
+            code, obj = stop_long(self.headers, m.group(1), m.group(2), self.client_address[0])
             return self.json(obj, code)
         m = re.fullmatch(r'/api/long/([a-z]{1,16})', urlparse(self.path).path)
         if m:
@@ -2670,11 +2720,11 @@ class Handler(BaseHTTPRequestHandler):
                 n = -1
             if not 0 <= n <= 4096:
                 return self.json({'error': 'too long'}, 413)
-            code, obj = long_action(self.headers.get('Authorization'), m.group(1), self.rfile.read(n))
+            code, obj = long_action(self.headers, m.group(1), self.rfile.read(n))
             return self.json(obj, code)
         m = re.fullmatch(r'/api/stop/(builds|sessions|plans)/(\d{1,9})', urlparse(self.path).path)
         if m:
-            code, obj = stop_job(self.headers.get('Authorization'), m.group(1), int(m.group(2)), self.client_address[0])
+            code, obj = stop_job(self.headers, m.group(1), int(m.group(2)), self.client_address[0])
             return self.json(obj, code)
         m = re.fullmatch(r'/api/backend/([a-z]+)', urlparse(self.path).path)
         if m:
@@ -2684,7 +2734,7 @@ class Handler(BaseHTTPRequestHandler):
                 n = -1
             if not 0 <= n <= 4096:
                 return self.json({'error': 'too long'}, 413)
-            code, obj = backend_action(self.headers.get('Authorization'), m.group(1), self.rfile.read(n))
+            code, obj = backend_action(self.headers, m.group(1), self.rfile.read(n))
             return self.json(obj, code)
         m = re.fullmatch(r'/api/(tracker|github)/([a-z]+)', urlparse(self.path).path)
         if m:
@@ -2695,7 +2745,7 @@ class Handler(BaseHTTPRequestHandler):
                 n = -1
             if not 0 <= n <= (6 * BRIEF_MAX + 1024 if big else 4096):   # a brief JSON-escaped
                 return self.json({'error': 'too long'}, 413)
-            auth, data = self.headers.get('Authorization'), self.rfile.read(n)
+            auth, data = self.headers, self.rfile.read(n)
             if m.group(1) == 'github':
                 code, obj = github_action(auth, 'POST', m.group(2), data)
             elif big:
@@ -2704,7 +2754,9 @@ class Handler(BaseHTTPRequestHandler):
                 code, obj = tracker_action(auth, m.group(2), data)
             return self.json(obj, code)
         p = urlparse(self.path).path
-        if p not in ('/api/settings', '/api/push/subscribe'):
+        act = {'/api/settings': change_settings, '/api/push/subscribe': push_subscribe, '/api/pair': pair_use,
+               '/api/pair/new': pair_new}.get(p)
+        if act is None:
             return self.send(404, b'not found', 'text/plain')
         try:
             n = int(self.headers.get('Content-Length') or 0)
@@ -2712,8 +2764,7 @@ class Handler(BaseHTTPRequestHandler):
             n = -1
         if not 0 <= n <= 4096:
             return self.json({'error': 'too long'}, 413)
-        act = change_settings if p == '/api/settings' else push_subscribe
-        code, obj = act(self.headers.get('Authorization'), self.rfile.read(n))
+        code, obj = act(self.headers, self.rfile.read(n))
         self.json(obj, code)
 
     def events(self):
@@ -2734,7 +2785,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                     loads, last = n, time.time()
                 if s is not None and v != seen:
-                    self.wfile.write(b'data: ' + json.dumps(s, separators=(',', ':')).encode() + b'\n\n')
+                    self.wfile.write(b'data: ' + json.dumps(self.told(s), separators=(',', ':')).encode() + b'\n\n')
                     self.wfile.flush()
                     seen, last = v, time.time()
                 elif time.time() - last >= KEEPALIVE:

@@ -591,7 +591,51 @@ else, and only with the token `BOSUN_WEB_TOKEN` of `~/.config/bosun/web.env` (as
 constant time); without a token set, the settings are shown and cannot be changed. A Stop needs the same token, and
 without one set there is no Stop button; so does a move, and without one set no row has a grip; so does a change of the
 backends, which are shown read-only without one. The page speaks plain HTTP: on the LAN, the token
-crosses it in the clear.
+crosses it in the clear. Two ways spare typing it: a login in front of the page that Bosun knows, and a QR code.
+
+**An owner logged in through Cloudflare Access is asked for no token** (#168). Where the page is reached through a
+Cloudflare Tunnel with Access in front of it, each request carries a JWT that Access signs (`Cf-Access-Jwt-Assertion`).
+With these three in `~/.config/bosun/web.env`, read each time, so that nothing needs a restart, a person whose email is
+among the owners may do all that the token lets one do, from the page:
+
+```
+BOSUN_ACCESS_TEAM=example                 # the team's name, or example.cloudflareaccess.com
+BOSUN_ACCESS_AUD=<the application's AUD tag>
+BOSUN_WEB_OWNERS="owner@example.com, second@example.com"
+```
+
+- **The team** is the name in the address of your Access login, `https://<team>.cloudflareaccess.com`.
+- **The AUD tag** is in Cloudflare's dashboard: Zero Trust, Access controls, Applications, Edit on the application of this
+  page, Additional settings, Application Audience (AUD) Tag.
+- `sudo dnf install python3-cryptography`, which checks the signature; without it the token is asked, and the server's
+  journal says so.
+
+With any of the three missing or not well formed, no JWT counts and the token is asked, as before; Settings says "You are logged in as an
+owner" where it works. With them and no `BOSUN_WEB_TOKEN`, the owners alone can act. What is checked: the signature, by
+the team's public keys (RS256 alone), the audience, the issuer, the times, and the email. The header
+`Cf-Access-Authenticated-User-Email`, which anyone on the network could send, is never read. The keys are fetched from
+the team's address alone and kept an hour; where they cannot be had, those held serve for a day, and then the token is
+asked. No JWT and no email is logged.
+
+Cloudflare adds the JWT to every request of that browser, also to one that another site causes. So it counts for a change
+only with the header `X-Bosun-Page: 1`, which the page sends and another site cannot, and from the page's own origin: the
+tunnel must pass on the `Host` the browser asked for, as it does unless `httpHostHeader` is set. A script sends
+`Authorization: Bearer <the token>` as before, and needs neither. When the login runs out on a page left open, the page
+says so; load it again to log in.
+
+**Pair a device** (#168), on the home network, where no login stands in front. In a browser that has the token, Settings →
+**Pair a device** shows a QR code, and its link as text. Opened on the phone, it gives that browser the token, as typing
+it would, and the page says that the device is paired. The code is good for 5 minutes and one use; a new one is made each
+time, a restart of the server ends them all, and so does a change of the token. The limits:
+
+- The link is to the address the page is open at. On a forwarded port (`localhost`) no other device can open that, and
+  the page says so: open it at the server's address on the network first.
+- The code is after the `#` of the link, which a browser never sends, and the page takes it out of the address at once; it
+  is in no log. But whoever opens the link first gets the token: show it to no one else.
+- Over plain HTTP the code and the token cross the network in the clear, as a typed token does at each change.
+- An app on an iPhone's home screen has a storage of its own, apart from Safari's. The camera opens the link in Safari, and
+  pairs Safari, not the app: there the token is typed, or the page is reached through Access.
+- Behind Access, a login on the way may lose the code; an owner needs none there.
 
 On the left, small charts with their current values: the **resources** (memory and cores held by the needs the jobs
 declare, and Claude's usage, a line each; then each queue's slots as boxes, two to a row: a running job holds one with
@@ -842,7 +886,8 @@ desktop browser (Firefox, Chrome) and to the page on an iPhone's home screen (iO
 on by itself, and each gets every one:
 
 1. On the server, `sudo dnf install python3-cryptography`, which signs the pushes; Bosun runs without it, and the page
-   then says that it is missing. Nothing needs a restart. `BOSUN_WEB_TOKEN` must be set in `~/.config/bosun/web.env`.
+   then says that it is missing. Nothing needs a restart. `BOSUN_WEB_TOKEN` must be set in `~/.config/bosun/web.env`, or
+   the owners of Cloudflare Access (above).
 2. Open the page at an HTTPS address, as `https://bosun.example.com/`: a reverse proxy or a tunnel to `127.0.0.1:8642`,
    with a login of its own in front, as Bosun has none. Over plain HTTP, as on the server's address on the network, a
    browser has no service worker, and the section says so. (`http://localhost:8642/` through a forwarded port counts as
@@ -850,7 +895,7 @@ on by itself, and each gets every one:
 3. On an iPhone or iPad, choose Share, then Add to Home Screen, and open Bosun from there: only the app on the home
    screen may ask.
 4. Settings → Notifications, the button **Turn on notifications**, and allow them where the browser asks. The token is
-   asked for once. Where a browser cannot, its private window for one, the section says why.
+   asked for once, and not at all of an owner logged in through Cloudflare Access. Where a browser cannot, its private window for one, the section says why.
 
 **Turn off** there ends it for that browser alone; the watcher's next push to it is answered as gone, and the server
 forgets it. Clearing the site's data, or removing the app from the home screen, does the same.
@@ -1009,7 +1054,9 @@ the shapes of real ones (`tests/samples/logs/`: cargo's failed tests and failed 
 the tokens and the matching of a transcript to a job, the groups of the page, the ETA at a fixed time, and the resources
 (the settings file, the slots that fit, the token, Claude's usage from a status line, a box's fill, the warnings), and the
 charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start and end, before and during the build,
-the lead time, per milestone, the 15-minute cache of the project), the notifications (sent to a
+the lead time, per milestone, the 15-minute cache of the project), who may act with no token typed (an owner's JWT, with keys
+made in the test and a stand-in for the team's, and all that must refuse one; a pairing code; its QR code, held against
+libqrencode's and read back by a reader of the tests' own), the notifications (sent to a
 stand-in push service on `127.0.0.1`, never the network; the signature checked against its public key, which needs
 `python3-cryptography`), the sessions outside the queues (on a process table
 of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), its database (`BOSUN_DB`, always in a folder of the tests' own: the lines and samples written and read back, a restart, an id used again, the thinning, a file that is lost, corrupt, locked or full), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the

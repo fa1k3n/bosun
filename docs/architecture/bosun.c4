@@ -44,7 +44,7 @@ model {
       description "bosun web: serves the page and its API, pushes the state as Server-Sent Events every few seconds, keeps samples of the host, and runs bosun for each act (stop, a long-running job's stop, move, backends, trackers). The modules of web/ beside it hold the rules the command and the watcher run too"
       metadata {
         paths ['web/server.py', 'bosun-web.service']
-        difference "http.server, which Python's documents say is not for production, with one shared token and no login, roles, sessions, origin check or HTTPS of its own (#139 line 2; #137 lines 4 to 6)"
+        difference "http.server, which Python's documents say is not for production, with one shared token and no login, roles, sessions or HTTPS of its own; an owner is known only by a login in front of it, Cloudflare Access (#168) (#139 line 2; #137 lines 4 to 6)"
       }
 
       handler = component 'HTTP handler and routes' {
@@ -52,7 +52,7 @@ model {
         description 'Handler.do_GET and do_POST: the static files, the read routes, the two streams, and the acts; every route of interfaces.c4'
         metadata {
           paths ['web/server.py']
-          difference 'Every GET is open to whoever reaches the port, the windows, logs and report heads included; an act needs only the one token, over plain HTTP (#137 lines 4 and 6; #139 line 2)'
+          difference 'Every GET is open to whoever reaches the port, the windows, logs and report heads included; an act needs only the one token, over plain HTTP, or an owner by Cloudflare Access (#137 lines 4 and 6; #139 line 2)'
         }
       }
 
@@ -65,7 +65,7 @@ model {
 
       acts = component 'The acts' {
         #difference
-        description "change_settings, stop_job, stop_long, move_job, backend_action, tracker_action, brief_write, long_action, push_subscribe and github_action: each checks the token (Bearer, compared in constant time), checks its words, and runs bosun or gh; change_settings writes the settings, brief_write a tracker's brief, long_action a pin or an unpin record, and push_subscribe a browser's subscription, themselves"
+        description "change_settings, stop_job, stop_long, move_job, backend_action, tracker_action, brief_write, long_action, push_subscribe and github_action: each asks allowed() (the token, compared in constant time, or an owner by Access from the page itself), checks its words, and runs bosun or gh; change_settings writes the settings, brief_write a tracker's brief, long_action a pin or an unpin record, and push_subscribe a browser's subscription, themselves. pair_new and pair_use pair a device (#168)"
         metadata {
           paths ['web/server.py']
           difference 'One shared token, BOSUN_WEB_TOKEN, stands for every person; the log names "the page at <address>", not who (#137 line 4)'
@@ -106,7 +106,7 @@ model {
       }
 
       resources = component 'Resources' {
-        description 'What each kind of job needs, what fits the host, the pool of long-running jobs, the warnings, Claude usage from the status line, the token of web.env'
+        description 'What each kind of job needs, what fits the host, the pool of long-running jobs, the warnings, Claude usage from the status line, the settings of web.env'
         metadata {
           paths ['web/resources.py']
           words ['slots', 'room', 'get', 'check', 'statusline']
@@ -176,6 +176,13 @@ model {
         }
       }
 
+      access = component 'Who a request is from' {
+        description 'An owner by Cloudflare Access: the JWT of a request, checked by the public keys of the team, its audience, issuer, times and email, and that the request is the page own; and the codes that pair a device, in memory alone (#168). Needs python3-cryptography, imported only where a JWT is checked: without it the token is asked'
+        metadata {
+          paths ['web/access.py']
+        }
+      }
+
       webPush = component 'Web Push' {
         description 'The key of P-256 a push is signed with, made once; the browsers subscribed, added by the page and removed where their push service says they are gone; what each is still owed; the push itself, side by side to the browsers and 30 seconds a pass at most, a signed POST with no payload (#158). Needs python3-cryptography, imported only where a key is: without it the rest runs, and it is said'
         metadata {
@@ -224,9 +231,9 @@ model {
     page = container 'The page' {
       #difference
       technology "Plain JavaScript (2,930 lines building HTML with innerHTML), HTML, Tailwind CSS compiled once and committed; in a person's browser, on a desk or a phone"
-      description "The dashboard: Activity (Running, Queued, History, Waits for you), a person's long-running jobs under Running with Stop and Pin, a pinned job as an icon in the header, the charts, a job pane with its log or window, Resources, Settings, Trackers and Backends; it acts by the routes of the API, asking the token once and keeping it in the browser. Its service worker (sw.js), where the page is open over HTTPS, shows a notification on a push with the page closed too, with words it fetches from the server"
+      description "The dashboard: Activity (Running, Queued, History, Waits for you), a person's long-running jobs under Running with Stop and Pin, a pinned job as an icon in the header, the charts, a job pane with its log or window, Resources, Settings, Trackers and Backends; it acts by the routes of the API, asking the token once and keeping it in the browser, and not at all of an owner by Cloudflare Access; a browser with the token pairs another by a QR code (qr.js, #168). Its service worker (sw.js), where the page is open over HTTPS, shows a notification on a push with the page closed too, with words it fetches from the server"
       metadata {
-        paths ['web/app.js', 'web/sw.js', 'web/index.html', 'web/app.css', 'web/input.css', 'web/build-css.sh', 'web/icon-180.png', 'web/icon-512.png', 'web/manifest.webmanifest']
+        paths ['web/app.js', 'web/qr.js', 'web/sw.js', 'web/index.html', 'web/app.css', 'web/input.css', 'web/build-css.sh', 'web/icon-180.png', 'web/icon-512.png', 'web/manifest.webmanifest']
         difference "Its CSS is compiled by Tailwind fetched from npm (build-css.sh), not a distribution package; app.js is one file building HTML with innerHTML (#139 line 7); the token is kept in localStorage (#137 lines 4 and 5)"
       }
     }
@@ -244,7 +251,7 @@ model {
 
   // ---- the people ----
   itAdmin -> bosun.page 'sets resources, the pool, backends and trackers; stops and moves jobs' {
-    technology 'a browser, with the token'
+    technology 'a browser, with the token or an owner login'
   }
   teamPerson -> bosun.page 'follows Running, Queued, History and Waits for you; stops and pins a long-running job' {
     technology 'a browser, on a desk or a phone'
@@ -358,9 +365,9 @@ model {
   systemd -> bosun.server 'runs bosun web' {
     technology 'bosun-web.service, EnvironmentFile web.env'
   }
-  bosun.page -> bosun.server.handler 'reads the state, logs and settings; acts with the token' {
+  bosun.page -> bosun.server.handler 'reads the state, logs and settings; acts with the token or an owner login' {
     #difference
-    technology 'HTTP/1.1, JSON and Server-Sent Events; Authorization: Bearer <token>'
+    technology 'HTTP/1.1, JSON and Server-Sent Events; Authorization: Bearer <token>, or X-Bosun-Page beside the JWT of Access'
   }
   bosun.server.handler -> bosun.server.hub 'the state, a detail, a log'
   bosun.server.handler -> bosun.server.acts 'an act'
@@ -374,9 +381,17 @@ model {
   }
   bosun.server.acts -> bosun.server.webPush "keeps a browser's subscription"
   bosun.server.handler -> bosun.server.webPush 'the public key'
+  bosun.server.acts -> bosun.server.access 'whether the request is of an owner, from the page itself; a pairing code'
+  bosun.server.access -> bosun.server.resources 'imports, for web.env'
+  bosun.server.access -> cloudflare 'fetches the public keys of the team, once an hour at most while they serve' {
+    technology 'HTTPS GET https://<team>.cloudflareaccess.com/cdn-cgi/access/certs'
+  }
+  cloudflare -> bosun.server.handler "passes a person's requests on, each with a JWT of who they are" {
+    technology 'a Cloudflare Tunnel, where one is set up'
+  }
   bosun.server.acts -> bosun.server.longRules 'writes a pin or an unpin record'
   bosun.server.acts -> bosun.server.githubConnect "Connect with GitHub's acts"
-  bosun.server.acts -> bosun.server.resources 'writes the settings, checks the token'
+  bosun.server.acts -> bosun.server.resources 'writes the settings, compares the token'
   bosun.server.hub -> bosun.server.eta 'imports'
   bosun.server.hub -> bosun.server.resources 'imports'
   bosun.server.hub -> bosun.server.kpi 'imports'

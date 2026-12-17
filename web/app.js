@@ -1266,17 +1266,13 @@ function rowGrip(x) {
 function rowMove(key, mv, order) {
   pending = { queue: key.split('/')[0], order, until: now() + 30 };
   if (state) renderTables();
-  const t = storedToken();
-  if (t) sendMove(key, mv, t); else askMove(key, mv);
+  if (trusted()) sendMove(key, mv, storedToken()); else askMove(key, mv);
 }
 async function sendMove(key, mv, t) {
-  try {
-    const r = await fetch('/api/move/' + key + '/' + mv.where + '/' + mv.other.split('/')[1], { method: 'POST', headers: { Authorization: 'Bearer ' + t } });
-    const a = await r.json();
-    if (r.ok) { try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ } return; }
-    if (r.status === 401) forgetToken();
-    moveFailed('Not moved: ' + (a.error || r.status));
-  } catch (e) { moveFailed('Not moved: the server did not answer.'); }
+  const r = await ask('POST', '/api/move/' + key + '/' + mv.where + '/' + mv.other.split('/')[1], t);
+  if (r.ok) { keepToken(t); return; }
+  if (r.status === 401) forgetToken();
+  moveFailed('Not moved: ' + r.error);
 }
 let noteTimer = 0;
 function moveFailed(text) {
@@ -1350,7 +1346,7 @@ function openStop(key, where) {
 function renderStop() {
   const s = stopping, dlg = $('stop-dialog');
   if (!s) return;
-  const token = storedToken() || s.done ? '' : `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="stop-token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>`;
+  const token = trusted() || s.done ? '' : `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="stop-token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>`;
   const what = s.j.queue === 'long' ? `${s.j.label} · ${s.j.user}` : `${ID[s.j.queue] + s.j.id} ${s.j.label}`;
   dlg.innerHTML = `<h2 class="text-base font-semibold text-slate-100">Stop ${esc(what)}?</h2>
     <p class="mt-2 text-slate-300">${esc(stopText(s.j, s.where))}</p>${token}
@@ -1362,19 +1358,16 @@ function renderStop() {
 async function doStop() {
   const s = stopping;
   const t = $('stop-token') ? $('stop-token').value.trim() : storedToken();
-  if (!t) { s.note = 'The token is needed to stop a job.'; renderStop(); return; }
+  if (!t && !owner) { s.note = 'The token is needed to stop a job.'; renderStop(); return; }
   s.busy = true; s.note = ''; renderStop();
-  try {
-    const r = await fetch('/api/stop/' + s.key, { method: 'POST', headers: { Authorization: 'Bearer ' + t } });
-    const a = await r.json();
-    if (r.ok) {
-      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
-      s.done = true; s.note = a.message || 'Stopped.';
-    } else {
-      if (r.status === 401) forgetToken();
-      s.note = 'Not stopped: ' + (a.error || r.status);
-    }
-  } catch (e) { s.note = 'Not stopped: the server did not answer.'; }
+  const r = await ask('POST', '/api/stop/' + s.key, t);
+  if (r.ok) {
+    keepToken(t);
+    s.done = true; s.note = r.a.message || 'Stopped.';
+  } else {
+    if (r.status === 401) forgetToken();
+    s.note = 'Not stopped: ' + r.error;
+  }
   s.busy = false;
   if (stopping === s) renderStop();
 }
@@ -1547,7 +1540,161 @@ const TOKEN_KEY = 'bosun-web.token';
 let settingsData = null, settingsNote = '';
 let settingsSection = 'general';   // the section of Settings shown: general, backends (#126), trackers (#132) or notifications (#158)
 const storedToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } };
-function forgetToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* nothing kept */ } renderSettings(); }
+function forgetToken() {
+  try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* nothing kept */ }
+  renderSettings();
+}
+// A token that was taken is kept; an owner's change is sent with none.
+function keepToken(t) {
+  if (t) try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
+}
+// #168: what the page knows of who is at it. An owner logged in through Cloudflare Access, in front of the page, is asked
+// for no token: each request carries their login, which the server checks.
+let owner = false, loginGone = false;
+let known = Promise.resolve();   // the first answer to that
+const trusted = () => owner || !!storedToken();
+const LOGIN_OVER = 'your login has run out: load the page again to log in';
+let pairing = null;   // the open dialog of pairing: {title, text} said, or {link, until} of a code; null where it is shut
+let pairTimer = 0, pairGen = 0;   // pairGen: the last dialog opened or shut; an answer to one before it is dropped
+// ----
+// Whether an answer is of the login in front of the page, and not of Bosun, which answers no call with a redirect or a page.
+function loginPage(r) {
+  return r.type === 'opaqueredirect' || (r.status < 500 && /^text\/html/.test(r.headers.get('Content-Type') || ''));
+}
+function loginOver() {
+  owner = false;
+  if (!loginGone) showToast({ kind: 'update', text: 'Your login has run out: load the page again', tone: 'amber', reload: true });
+  loginGone = true;
+}
+// One request that acts: { ok, status, a (the answer), error (why not, in words) }. The header says that it is this page's
+// own, which another site's page cannot: the login counts only beside it. The token goes with it where there is one.
+async function ask(method, path, t, body) {
+  const headers = { 'X-Bosun-Page': '1' };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (t) headers.Authorization = 'Bearer ' + t;
+  const no = (status, error, a = {}) => ({ ok: false, status, a, error });
+  try {
+    const r = await fetch(path, { method, headers, redirect: 'manual', body: body === undefined ? undefined : JSON.stringify(body) });
+    if (loginPage(r)) { loginOver(); return no(0, LOGIN_OVER); }
+    const a = await r.json();
+    if (r.ok) return { ok: true, status: r.status, a, error: '' };
+    const was = owner;
+    if ([401, 403].includes(r.status) && path !== '/api/pair/new') owner = false;   // a code is made with the token alone
+    return no(r.status, r.status === 401 && was && !t ? 'your login is not taken as an owner\'s now: give the token, or load the page again' : a.error || String(r.status), a);
+  } catch (e) { return no(0, 'the server did not answer'); }
+}
+// Whether the person at the page is an owner: asked at its load, and when the stream is back after it was away.
+async function loadWho() {
+  const was = owner;
+  try {
+    const r = await fetch('/api/who', { headers: { 'X-Bosun-Page': '1' }, cache: 'no-store', redirect: 'manual' });
+    if (loginPage(r)) loginOver();
+    else if (r.status < 500) owner = r.ok && (await r.json()).owner === true;
+  } catch (e) { /* as it was: the next answer says */ }
+  if (owner === was) return;
+  renderSettings();
+  if (longKey && state) renderLongPane();
+}
+// What Settings says of the token: why none can be given, that none is asked, that one is kept here, or the field for it.
+function tokenRow(ro) {
+  if (ro) return '<p class="rounded border border-slate-800 bg-slate-900 px-3 py-2 text-slate-400">Read-only: there is no <code class="text-xs">BOSUN_WEB_TOKEN</code> in <code class="text-xs">~/.config/bosun/web.env</code>. Set one there to change the settings from this page.</p>';
+  const login = owner ? '<p class="text-[11px] text-slate-500">You are logged in as an owner (Cloudflare Access): no token is asked.</p>' : '';
+  if (storedToken()) {
+    return login + `<div class="flex flex-wrap items-center gap-3"><span class="text-[11px] text-slate-500">The token is kept in this browser. <button type="button" id="token-forget" class="text-sky-400 hover:underline">Forget it</button></span>
+      <button type="button" data-pair title="Give another device this token, by a QR code" class="rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800 phone:min-h-11">Pair a device</button></div>`;
+  }
+  return login || `<label class="flex items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-64 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
+}
+
+// ---- pairing a device (#168): a browser with the token shows a QR code of a link, good for 5 minutes and one use; the
+// browser that opens it is given the token, as if it had been typed there. The code is in the link's fragment, which no
+// browser sends: so it is in no request's address, no proxy's log and no Referer; and it leaves the address at once. ----
+const pairNow = () => Date.now();
+// The code of a link's fragment: null where it is no pairing link, "" where the code is not whole.
+function pairCodeOf(hash) {
+  if (!hash.startsWith('#pair=')) return null;
+  const code = hash.slice(6);
+  return /^[A-Za-z0-9_-]{16,128}$/.test(code) ? code : '';
+}
+// Where the page was opened by a pairing link: the code leaves the address and the history before all else.
+function takePairing() {
+  const code = pairCodeOf(location.hash);
+  if (code === null) return false;
+  history.replaceState(null, '', location.pathname + location.search);
+  usePairing(code);
+  return true;
+}
+async function usePairing(code) {
+  const gen = ++pairGen;
+  const say = (title, text) => { if (gen === pairGen) { pairing = { title, text }; renderPair(); } };
+  if (!code) { say('This device is not paired', 'The link is not whole. Make a new one on the device that has the token, and scan it again.'); return; }
+  say('Pairing this device…', '');
+  const x = await ask('POST', '/api/pair', '', { code });
+  const token = x.ok && typeof x.a.token === 'string' ? x.a.token : '';
+  if (token) keepToken(token);
+  if (token && storedToken() === token) {
+    say('This device is paired', 'This browser has the token now, and is not asked for it again. An app on an iPhone\'s home screen keeps its own: pair it apart, or type the token there.');
+    renderSettings();
+    if (longKey && state) renderLongPane();
+  } else if (x.status === 410) say('This device is not paired', 'The code is used, or out of time: one is good for 5 minutes, and once. Make a new one on the device that has the token.');
+  else say('This device is not paired', token ? 'This browser keeps nothing for this page, as a private window may not.' : `It did not work: ${x.error || 'the server gave no token'}.`);
+}
+// Whether another device can reach the page at this host: not where it is open on a forwarded port.
+function farHost(host) {
+  const h = host.toLowerCase();
+  return !(h === 'localhost' || h.endsWith('.localhost') || h === '[::1]' || h === '0.0.0.0' || /^127\.\d+\.\d+\.\d+$/.test(h));
+}
+async function openPair() {
+  const gen = ++pairGen;
+  if (!farHost(location.hostname)) {
+    pairing = { title: 'Pair a device', text: `This page is open at ${location.origin}, a forwarded port of this machine: another device cannot open that address. Open the page at the server's own address on the network, and pair from there.` };
+    renderPair();
+    return;
+  }
+  pairing = { title: 'Pair a device', text: 'Making a code…' };
+  renderPair();
+  const x = await ask('POST', '/api/pair/new', storedToken());
+  if (x.status === 401) forgetToken();
+  if (gen !== pairGen) return;
+  pairing = x.ok ? { link: `${location.origin}/#pair=${x.a.code}`, until: pairNow() + x.a.seconds * 1000 }
+    : { title: 'Pair a device', text: `No code was made: ${x.error}.` };
+  renderPair();
+}
+function renderPair() {
+  const p = pairing, dlg = $('pair-dialog');
+  clearInterval(pairTimer);
+  if (!p) return;
+  const left = p.link ? Math.ceil((p.until - pairNow()) / 1000) : 0;
+  if (p.link && left <= 0) { delete p.link; p.title = 'Pair a device'; p.text = 'The code is out of time.'; p.again = true; }
+  const buttons = `<div class="mt-3 flex justify-end gap-2">${p.again ? '<button type="button" data-pair class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Make a new one</button>' : ''}<button type="button" data-pair-close class="rounded px-3 py-1 text-slate-300 hover:bg-slate-800">Close</button></div>`;
+  if (p.link) {
+    const m = qrMatrix(p.link), time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    morph(dlg, `<h2 data-key="title" class="text-base font-semibold text-slate-100">Pair a device</h2>
+      <p data-key="how" class="mt-2 text-slate-300">Scan this with the other device's camera, on the same network. It works once, and gives that browser the token: whoever opens it can do all that this page can.</p>
+      ${m ? `<div data-key="qr" class="mt-3 flex justify-center">${qrSvg(m)}</div>` : ''}
+      <p data-key="left" class="mt-2 text-center text-slate-400">Good for <span class="tabular-nums text-slate-200">${time}</span></p>
+      <p data-key="link" class="mt-3 text-[11px] text-slate-500">Or open this link there: <code class="select-all break-all text-slate-300">${esc(p.link)}</code></p>${buttons}`);
+    pairTimer = setInterval(renderPair, 1000);
+  } else {
+    morph(dlg, `<h2 data-key="title" class="text-base font-semibold text-slate-100">${esc(p.title)}</h2><p data-key="text" class="mt-2 text-slate-300">${esc(p.text)}</p>${buttons}`);
+  }
+  if (!dlg.open) dlg.showModal();
+}
+function closePair() {
+  pairGen++;
+  pairing = null;
+  clearInterval(pairTimer);
+  const dlg = $('pair-dialog');
+  dlg.innerHTML = '';
+  if (dlg.open) dlg.close();
+}
+$('pair-dialog').addEventListener('close', () => { if (pairing) closePair(); });   // Escape too
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-pair-close]')) closePair();
+  else if (e.target.closest('[data-pair]')) openPair();
+});
+
+// ---- the settings as they are, and their change ----
 async function loadSettings() {
   try { settingsData = await (await fetch('/api/settings')).json(); } catch (e) { settingsData = null; settingsNote = 'The settings could not be read.'; }
   renderSettings();
@@ -1588,35 +1735,29 @@ function renderSettings() {
     <span class="flex items-center gap-2">${k.endsWith('_slots') ? `<span class="text-[11px] text-slate-500">fits ${d.fits[k.replace('_slots', '')]}</span>` : ''}
     <input data-setting="${k}" value="${esc(d.values[k] ?? '')}" placeholder="${esc(d.defaults[k] ?? '')}" inputmode="numeric" ${dis}
       class="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-right tabular-nums text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none disabled:opacity-60"></span></label>`;
-  const tokenRow = ro ? `<p class="rounded border border-slate-800 bg-slate-900 px-3 py-2 text-slate-400">Read-only: there is no <code class="text-xs">BOSUN_WEB_TOKEN</code> in <code class="text-xs">~/.config/bosun/web.env</code>. Set one there to change the settings from this page.</p>`
-    : storedToken() ? `<p class="text-[11px] text-slate-500">The token is kept in this browser. <button type="button" id="token-forget" class="text-sky-400 hover:underline">Forget it</button></p>`
-      : `<label class="flex items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-64 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
   page(notices + `<div class="max-w-2xl space-y-4">
     <div class="flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Settings of the resources</h2>
       <a href="#resources" data-view="resources" class="text-xs text-sky-400 hover:underline">Resources</a></div>
     <p class="text-[11px] text-slate-500">In <code>${esc(d.path)}</code>. This host: ${fmtNum(d.host.memory_gb)} GiB, ${d.host.cores} cores. The watcher sets the slots with tsp -S on its next pass (every 2 minutes); a running job is never stopped.</p>
     ${SETTING_GROUPS.map(([title, note, keys]) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">${esc(title)}</div>
       <div class="mb-1 text-[11px] text-slate-500">${esc(note)}</div>${keys.map(field).join('')}</div>`).join('')}
-    ${tokenRow}
+    ${tokenRow(ro)}
     ${ro ? '' : '<button type="button" id="settings-save" class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Save</button>'}
     <p id="settings-note" class="text-[11px] text-slate-400">${esc(settingsNote)}</p></div>`);
 }
 async function saveSettings() {
   const t = $('token') ? $('token').value.trim() : storedToken();
-  if (!t) { settingsNote = 'The token is needed to change the settings.'; renderSettings(); return; }
+  if (!t && !owner) { settingsNote = 'The token is needed to change the settings.'; renderSettings(); return; }
   const body = {};
   document.querySelectorAll('[data-setting]').forEach((e) => { body[e.dataset.setting] = e.value.trim(); });
-  try {
-    const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify(body) });
-    const a = await r.json();
-    if (r.ok) {
-      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
-      settingsData = a; settingsNote = 'Saved. The watcher sets the slots on its next pass.';
-    } else {
-      if (r.status === 401) forgetToken();
-      settingsNote = 'Not saved: ' + (a.error || r.status);
-    }
-  } catch (e) { settingsNote = 'Not saved: the server did not answer.'; }
+  const r = await ask('POST', '/api/settings', t, body);
+  if (r.ok) {
+    keepToken(t);
+    settingsData = r.a; settingsNote = 'Saved. The watcher sets the slots on its next pass.';
+  } else {
+    if (r.status === 401) forgetToken();
+    settingsNote = 'Not saved: ' + r.error;
+  }
   renderSettings();
 }
 
@@ -1742,7 +1883,7 @@ function renderBackends() {
   const field = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none';
   const here = (bs.find((b) => b.local) || {}).name;
   const token = !state.stop ? `<p data-key="read-only" class="mb-3 rounded border border-slate-800 bg-slate-900 px-3 py-2 text-[11px] text-slate-400">Read-only: there is no <code>BOSUN_WEB_TOKEN</code> in <code>~/.config/bosun/web.env</code>. Set one there to change the backends from this page.</p>`
-    : storedToken() ? '' : `<label data-key="token" class="mb-3 flex flex-wrap items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-64 ${field}"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
+    : trusted() ? '' : `<label data-key="token" class="mb-3 flex flex-wrap items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-64 ${field}"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
   const add = !state.stop ? '' : adding
     ? `<div data-key="adding" class="space-y-2 rounded-lg border border-dashed border-slate-700 p-3"><div class="flex flex-wrap gap-2"><input id="backend-add-name" placeholder="name, as laptop" autocomplete="off" class="w-36 ${field}"><input id="backend-add-host" placeholder="user@host" autocomplete="off" class="w-48 font-mono ${field}"></div>
       <div class="flex gap-2"><button type="button" data-backend-add-go class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Add</button><button type="button" data-backend-add-no class="rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800">Cancel</button></div>
@@ -1760,22 +1901,19 @@ function renderBackends() {
 // and the controls go back to what the state holds.
 async function backendAct(act, body, done) {
   const t = $('token') ? $('token').value.trim() : storedToken();
-  if (!t) { backendNote = 'The token is needed to change the backends.'; backendGen++; renderBackends(); return; }
+  if (!t && !owner) { backendNote = 'The token is needed to change the backends.'; backendGen++; renderBackends(); return; }
   backendNote = act === 'check' ? `Checking ${body.name}…` : 'Saving…';
   renderBackends();
-  try {
-    const r = await fetch('/api/backend/' + act, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify(body) });
-    const a = await r.json();
-    if (r.ok) {
-      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
-      backendNote = a.message || 'Done.';
-      if (done) done();
-    } else {
-      backendNote = 'Not done: ' + (a.error || r.status);
-      backendGen++;
-      if (r.status === 401) forgetToken();
-    }
-  } catch (e) { backendNote = 'Not done: the server did not answer.'; backendGen++; }
+  const r = await ask('POST', '/api/backend/' + act, t, body);
+  if (r.ok) {
+    keepToken(t);
+    backendNote = r.a.message || 'Done.';
+    if (done) done();
+  } else {
+    backendNote = 'Not done: ' + r.error;
+    backendGen++;
+    if (r.status === 401) forgetToken();
+  }
   renderBackends();
 }
 const chosenBackend = () => { const bs = (state && state.backends) || []; return bs.find((b) => b.name === backendSel) || bs[0]; };
@@ -1993,7 +2131,7 @@ function renderTrackers() {
   const ts = d.trackers || [], sel = chosenTracker();
   const field = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none';
   const token = !d.writable ? `<p data-key="read-only" class="mb-3 rounded border border-slate-800 bg-slate-900 px-3 py-2 text-[11px] text-slate-400">Read-only: there is no <code>BOSUN_WEB_TOKEN</code> in <code>~/.config/bosun/web.env</code>. Set one there to change the trackers from this page.</p>`
-    : storedToken() ? '' : `<label data-key="token" class="mb-3 flex flex-wrap items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-64 ${field}"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
+    : trusted() ? '' : `<label data-key="token" class="mb-3 flex flex-wrap items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-64 ${field}"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>`;
   const add = !d.writable ? '' : connecting && !connecting.for ? connectPanel(connecting)
     : `<button type="button" data-key="connect" data-connect ${connecting ? 'disabled' : ''} class="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-600 bg-slate-950 py-2.5 font-semibold text-slate-100 hover:border-slate-400 disabled:opacity-50">${GITHUB_MARK}Connect with GitHub</button>`;
   const left = (d.left_out || []).length ? `<div data-key="left-out" class="rounded-lg border border-amber-900/60 p-3 text-[11px] text-amber-300"><div class="mb-1 font-semibold">Left out of ${esc(d.path)}</div>${d.left_out.map((x) => `<div>${esc(x)}</div>`).join('')}</div>` : '';
@@ -2010,38 +2148,32 @@ function renderTrackers() {
 // settings, and the controls go back to what the file holds.
 async function trackerAct(act, body, done) {
   const t = trackerToken();
-  if (!t) { trackersNote = 'The token is needed to change the trackers.'; trackerGen++; renderTrackers(); return; }
+  if (!t && !owner) { trackersNote = 'The token is needed to change the trackers.'; trackerGen++; renderTrackers(); return; }
   trackersNote = 'Saving…';
   renderTrackers();
-  try {
-    const r = await fetch('/api/tracker/' + act, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify(body) });
-    const a = await r.json();
-    if (r.ok) {
-      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
-      trackersNote = a.message || 'Done.';
-      if (done) done();
-    } else {
-      trackersNote = 'Not done: ' + (a.error || r.status);
-      if (r.status === 401) forgetToken();
-    }
-  } catch (e) { trackersNote = 'Not done: the server did not answer.'; }
+  const r = await ask('POST', '/api/tracker/' + act, t, body);
+  if (r.ok) {
+    keepToken(t);
+    trackersNote = r.a.message || 'Done.';
+    if (done) done();
+  } else {
+    trackersNote = 'Not done: ' + r.error;
+    if (r.status === 401) forgetToken();
+  }
   trackerGen++;
   await loadTrackers();
 }
-// A call of Connect with GitHub's, with the token: { ok, status, a }, or null where there is no token or no answer.
+// A call of Connect with GitHub's, with the token: { ok, status, a }, a.error why not; null where there is no token.
 async function ghAsk(method, path, body) {
   const t = trackerToken();
-  if (!t) { trackersNote = 'The token is needed to connect.'; renderTrackers(); return null; }
-  try {
-    const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: method === 'POST' ? JSON.stringify(body || {}) : undefined });
-    const a = await r.json();
-    if (r.ok) { try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ } }
-    if (r.status === 401) forgetToken();
-    return { ok: r.ok, status: r.status, a };
-  } catch (e) { return null; }
+  if (!t && !owner) { trackersNote = 'The token is needed to connect.'; renderTrackers(); return null; }
+  const r = await ask(method, path, t, method === 'POST' ? body || {} : undefined);
+  if (r.ok) keepToken(t);
+  if (r.status === 401) forgetToken();
+  return r.ok ? r : { ...r, a: { ...r.a, error: r.error } };
 }
 async function startConnect(forName) {
-  if (!trackerToken()) { trackersNote = 'The token is needed to connect.'; renderTrackers(); return; }
+  if (!trackerToken() && !owner) { trackersNote = 'The token is needed to connect.'; renderTrackers(); return; }
   connecting = { s: { state: 'starting' }, for: forName || null, repos: null, tracker: '', builtIn: [], filter: '', name: '', note: '' };
   trackersNote = '';
   renderTrackers();
@@ -2120,23 +2252,20 @@ document.addEventListener('click', async (e) => {
 async function saveBrief(t) {
   const el = document.querySelector('#settings-trackers [data-brief]'), tok = trackerToken();
   if (!el) return;
-  if (!tok) { briefNote = 'The token is needed to save the brief.'; renderTrackers(); return; }
+  if (!tok && !owner) { briefNote = 'The token is needed to save the brief.'; renderTrackers(); return; }
   briefNote = 'Saving…';
   renderTrackers();
-  try {
-    const r = await fetch('/api/tracker/brief', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ name: t.name, text: el.value }) });
-    const a = await r.json();
-    if (r.ok) {
-      try { localStorage.setItem(TOKEN_KEY, tok); } catch (e) { /* asked again next time */ }
-      briefNote = a.message || 'Saved.';
-      briefDraft = null;
-      await loadBrief(t.name);
-      loadTrackers();
-      return;
-    }
-    briefNote = 'Not saved: ' + (a.error || r.status);
-    if (r.status === 401) forgetToken();
-  } catch (e) { briefNote = 'Not saved: the server did not answer.'; }
+  const r = await ask('POST', '/api/tracker/brief', tok, { name: t.name, text: el.value });
+  if (r.ok) {
+    keepToken(tok);
+    briefNote = r.a.message || 'Saved.';
+    briefDraft = null;
+    await loadBrief(t.name);
+    loadTrackers();
+    return;
+  }
+  briefNote = 'Not saved: ' + r.error;
+  if (r.status === 401) forgetToken();
   renderTrackers();
 }
 document.addEventListener('keydown', (e) => {
@@ -2584,6 +2713,7 @@ function setHash(v, pane) {
 const openPane = (pane) => setHash(view, pane);
 const closePane = () => setHash(view, null);
 function fromHash() {
+  takePairing();   // a pairing link opened on the page already (#168)
   const parts = location.hash.replace(/^#/, '').split(';');
   const was = view, wasSection = settingsSection, [v0, sub] = parts[0].split('/');
   view = VIEWS.includes(v0) ? v0 : 'main';
@@ -3019,12 +3149,9 @@ function sameKey(sub, key) {
 }
 // Give the server a subscription's address: null where it keeps it, else why not.
 async function savePush(sub, token) {
-  try {
-    const r = await fetch('/api/push/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify({ endpoint: sub.endpoint }) });
-    if (r.ok) return null;
-    if (r.status === 401) { try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* nothing kept */ } }   // asked again; what the tap said stays
-    return (await r.json()).error || String(r.status);
-  } catch (e) { return 'the server did not answer'; }
+  const r = await ask('POST', '/api/push/subscribe', token, { endpoint: sub.endpoint });
+  if (r.status === 401) { try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* nothing kept */ } }   // asked again; what the tap said stays
+  return r.ok ? null : r.error;
 }
 // All that the tap needs, made ready while the section is shown.
 async function loadPush() {
@@ -3039,7 +3166,7 @@ async function loadPush() {
       const sub = await p.reg.pushManager.getSubscription();
       if (sub && sameKey(sub, p.key)) {
         p.sub = sub;
-        if (p.writable && storedToken()) p.saved = await savePush(sub, storedToken()) === null;
+        if (p.writable && trusted()) p.saved = await savePush(sub, storedToken()) === null;
       }
     } catch (e) { p.trouble = 'This browser could not start the page\'s service worker, which shows the notifications. Open this section again.'; }
   }
@@ -3054,7 +3181,9 @@ async function subscribePush(reg, key) {
 // where they were turned on here and the subscription is gone, or is of another key, a new one is made. Turn off ends that.
 async function healPush() {
   try {
-    if (!pushHere().here || Notification.permission !== 'granted' || !storedToken()) return;
+    if (!pushHere().here || Notification.permission !== 'granted') return;
+    await known;
+    if (!trusted()) return;
     const on = localStorage.getItem(PUSH_KEY) !== null;
     let reg = await navigator.serviceWorker.getRegistration('/');
     let sub = reg ? await reg.pushManager.getSubscription() : null;
@@ -3072,7 +3201,7 @@ async function healPush() {
 // The tap on Turn on. It asks for the permission at once: after an await, iOS no longer takes it as the tap's.
 function turnOnPush() {
   const t = $('token') ? $('token').value.trim() : storedToken(), p = pushState;
-  if (!t) { pushNote = 'The token is needed to turn notifications on.'; renderPush(); return; }
+  if (!t && !owner) { pushNote = 'The token is needed to turn notifications on.'; renderPush(); return; }
   if (!p || !p.key || !p.reg) { pushNote = 'This page is not ready yet: try again in a moment.'; renderPush(); loadPush(); return; }
   finishPush(Notification.requestPermission(), p, t);
 }
@@ -3090,7 +3219,7 @@ async function finishPush(asked, was, token) {
       p.sub = await subscribePush(p.reg, p.key);
       const why = await savePush(p.sub, token);
       p.saved = why === null;
-      if (p.saved) { try { localStorage.setItem(TOKEN_KEY, token); localStorage.setItem(PUSH_KEY, '1'); } catch (e) { /* asked again next time */ } }
+      if (p.saved) { keepToken(token); try { localStorage.setItem(PUSH_KEY, '1'); } catch (e) { /* not made again by itself */ } }
       else note = `Not turned on: ${why}.`;
     }
   } catch (e) { note = 'Not turned on: the browser could not subscribe at its push service.'; }
@@ -3121,7 +3250,7 @@ function renderPush() {
   if (!el) return;
   const v = pushView(), s = pushStatus(v);
   const field = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none';
-  const token = s.on && !storedToken() ? `<label data-key="token" class="mt-3 flex flex-wrap items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-64 ${field}"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>` : '';
+  const token = s.on && !trusted() ? `<label data-key="token" class="mt-3 flex flex-wrap items-center gap-3"><span class="text-slate-400">Token</span><input id="token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-64 ${field}"><span class="text-[11px] text-slate-500">asked once, kept in this browser</span></label>` : '';
   morph(el, `<div data-key="push" class="max-w-2xl rounded-lg border border-slate-800 bg-slate-900 p-3">
     <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Notifications</h2>
     <p class="mt-1 text-[11px] text-slate-500">A row that comes into Waits for you gives a notification with its label and its one line, and a click on it opens the row. Each browser is turned on by itself, on a desk or a phone, and each gets every notification. The words are fetched from this page: the browser's push service is told only that something happened.</p>
@@ -3240,7 +3369,7 @@ function renderLongPane() {
     ['CPU', cpuText(j.cpu)], ['Command', `<code class="text-xs">${esc(j.cmd)}</code>`], ['Folder', `<code class="text-xs">${esc(j.cwd || '')}</code>`],
     ['Unit', `<code class="text-xs">${esc(j.unit)}</code>`], ['Output', `<code class="text-xs">${esc(j.log || '')}</code>`],
     ['Header', j.pinned ? 'pinned' : 'not pinned']];
-  const token = state.stop && !storedToken() ? `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="long-token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>` : '';
+  const token = state.stop && !trusted() ? `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="long-token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>` : '';
   const can = state.stop ? `<div class="mt-5 flex flex-wrap items-center gap-2">${longButtons(j)}</div>${token}`
     : `<p class="mt-5 text-[11px] text-slate-500">Stop, Pin and Unpin need a <code class="text-xs">BOSUN_WEB_TOKEN</code> in <code class="text-xs">~/.config/bosun/web.env</code>; from the command line: <code class="text-xs">bosun stop l:${esc(j.user)}:${esc(j.label)}</code>.</p>`;
   morph($('pane'), closeBar(`<span class="text-base font-semibold text-slate-100">${esc(j.label)}</span> <span class="text-slate-400">long-running · ${esc(j.user)}</span>`) +
@@ -3249,22 +3378,19 @@ function renderLongPane() {
 async function longAct(key, act) {
   const o = longOfPane(key), t = $('long-token') ? $('long-token').value.trim() : storedToken();
   if (!o) return;
-  if (!t) { longNote = 'The token is needed.'; if (longKey) renderLongPane(); else openPane(key); return; }
+  if (!t && !owner) { longNote = 'The token is needed.'; if (longKey) renderLongPane(); else openPane(key); return; }
   if (longBusy) return;
   longBusy = true; longNote = '';
-  try {
-    const r = await fetch('/api/long/' + act, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify(o) });
-    const a = await r.json();
-    if (r.ok) {
-      try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* asked again next time */ }
-      longNote = a.message || 'Done.';
-      const j = longOf(key);
-      if (j) j.pinned = act === 'pin';   // the next state says the same
-    } else {
-      if (r.status === 401) forgetToken();
-      longNote = 'Not done: ' + (a.error || r.status);
-    }
-  } catch (e) { longNote = 'Not done: the server did not answer.'; }
+  const r = await ask('POST', '/api/long/' + act, t, o);
+  if (r.ok) {
+    keepToken(t);
+    longNote = r.a.message || 'Done.';
+    const j = longOf(key);
+    if (j) j.pinned = act === 'pin';   // the next state says the same
+  } else {
+    if (r.status === 401) forgetToken();
+    longNote = 'Not done: ' + r.error;
+  }
   longBusy = false;
   if (state) renderTables();
   if (longKey) renderLongPane();
@@ -3274,7 +3400,7 @@ async function longAct(key, act) {
 function connect() {
   const es = new EventSource('/events');
   const dot = $('dot');
-  es.onopen = () => { dot.style.background = '#34d399'; dot.title = 'live'; };
+  es.onopen = () => { if (away) loadWho(); dot.style.background = '#34d399'; dot.title = 'live'; };
   es.addEventListener('load', (ev) => { newLoads(JSON.parse(ev.data), ev.lastEventId); drawLoads(); });
   es.onmessage = (ev) => {
     const next = JSON.parse(ev.data);
@@ -3296,9 +3422,11 @@ function connect() {
   es.onerror = () => {
     away = true;
     dot.style.background = '#f97316'; dot.title = 'reconnecting';
-    if (es.readyState === EventSource.CLOSED) { es.close(); setTimeout(connect, 3000); }
+    if (es.readyState === EventSource.CLOSED) { if (!loginGone) loadWho(); es.close(); setTimeout(connect, 3000); }
   };
 }
+takePairing();   // first of all: its code leaves the address
+known = loadWho();   // before healPush, which waits for it
 readFilter();
 renderFilter();
 renderCardMenu();

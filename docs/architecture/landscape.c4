@@ -31,6 +31,11 @@ model {
     description "Apple's, Mozilla's or Google's, as the person's browser has it: each carries a push to a browser that turned notifications on (#158). A push has no word in it: the service learns that something happened, when, and for which browser"
   }
 
+  cloudflare = system 'Cloudflare Access' {
+    technology 'HTTPS; a JWT of RS256 in Cf-Access-Jwt-Assertion'
+    description 'Optional: the login in front of the page where it is reached through a Cloudflare Tunnel. It signs who each request is from; Bosun fetches the public keys of the team and checks it (#168)'
+  }
+
   backends = system 'Backends over ssh' {
     technology 'ssh -o BatchMode=yes -o ConnectTimeout=5'
     description 'Machines that run sessions and builds, each with its own slots, wb, tmux, Claude and checkout. Nothing of Bosun is installed there: Bosun reaches them over ssh alone'

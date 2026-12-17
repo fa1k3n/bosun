@@ -1072,16 +1072,16 @@ watch_idle() {
 # stay open after the take-back (watchbill#706). The job may have ended with the round (#173): it is found by its record
 # for an hour more, and an [end] over a minute after its job is a later round's. A finished job with no record is from
 # before there were any, and nothing is said of it. bosun never accepts a plan.
-watch_rounds() { # $now is from before $pl_: a record begun since is of a job not in it
+watch_rounds() { # $asked is from before $pl_: a record begun since is of a job not in it
   live=$(rounds_running)
   todo=$(printf '%s\n' "$live" | sed 's/$/ -/'
     for f in "$W"/*-p*.round; do
-      round_of "$f" && [ "$r_start" -lt "$now" ] || continue
+      round_of "$f" && [ "$r_start" -lt "$asked" ] || continue
       k=${f##*/}; k=${k%.round}; id=${k##*-p}; name=${k%-p*}
       ! printf '%s\n' "$live" | grep -q "^$id $name " || continue
       # a job that was killed wrote no end: it is now
-      [ -n "$r_end" ] || { r_end=$now; [ "$dry" = 1 ] || echo "$r_start $server_ $w $r_plan $now" > "$f"; }
-      if [ -e "$W/$k.planned" ] || [ $((now - r_end)) -gt 3600 ]; then   # its record stays while its window does
+      [ -n "$r_end" ] || { r_end=$asked; [ "$dry" = 1 ] || echo "$r_start $server_ $w $r_plan $asked" > "$f"; }
+      if [ -e "$W/$k.planned" ] || [ $((asked - r_end)) -gt 3600 ]; then   # its record stays while its window does
         window_there "" || [ "$dry" = 1 ] || rm -f "$f" "$W/$k.quiet" "$W/$k.idle"
         continue
       fi
@@ -1268,7 +1268,7 @@ EOF
   # #158); web/notify.py has the rule. Each line it prints is a line of the log, which tells the next pass it was sent.
   if [ "$dry" = 1 ]; then python3 "$WEB/notify.py" pass -n; else python3 "$WEB/notify.py" pass; fi |
     while IFS= read -r line; do log "$line"; done
-  now=$(date +%s); if pl_=$(jobs "$P"); then watch_rounds; fi
+  asked=$(date +%s); if pl_=$(jobs "$P"); then watch_rounds; fi
   # The leftovers of a piece merged since the watcher began are listed once, for a person to remove.
   # bosun deletes nothing.
   [ -f "$W/since" ] || { [ "$dry" = 1 ] || date -Is > "$W/since"; return 0; }

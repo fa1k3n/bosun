@@ -541,7 +541,9 @@ command, queues nothing, and the log says so once:
   `[planned] <plan> round <n>: <k> questions open`, or `ready to accept (wb accept <plan>)`, or, for a round that did
   not complete, `ended <how> (wb status <plan>)`. The round's job has most often ended by then, and is found by the
   record it left, `<label>-p<id>.round` (when it began and ended, its window, its plan), for an hour after its end; the
-  window is closed by its number, as a later round's has the same name. A comment that fails is made on the next pass.
+  window is closed by its number, as a later round's has the same name. An `[end]` from after the plan's next round
+  began is that round's. The log says what was done: whether the window was closed or was already, and `said [planned]` once the comment is
+  made. One that fails is said once, and tried again on each pass for that hour.
 - **A planner round's job ends with its round** (#173), not with its window: the round runs under a small `sh` in the
   window's shell, which writes its exit status to a file, also where the round was interrupted, and the job looks for it
   every 30 seconds and ends with it. So the queue goes on within a minute. Where the window is closed first, the job ends
@@ -1066,8 +1068,8 @@ and one for each `Running …` target, open where one failed, else the last. Eac
 "Raw" downloads the log. Colours (ANSI) show as colours; the text is escaped. A running build's log follows over a
 stream of its own (`/api/log/builds/<id>/events`, a line a second at most), scrolling with it unless the person
 scrolled up; the pane is patched, so the log is not drawn again from nothing. A session's or planner round's detail shows
-its window's last 30 lines, as `bosun out s<id>`, kept up to date the same way; a planner round's that has ended too,
-while its window is left open (#173).
+its window's last 30 lines, as `bosun out s<id>`, kept up to date the same way while it runs. Of a planner round that
+has ended with its window left open (#173), the lines are read once, as the pane is opened, and do not follow the window.
 
 The page reads a build's log only from `/var/tmp/bosun/logs/b<id>.log`, else from task-spooler's output file of the job
 (a `ts-out.*` of `/var/tmp/bosun`, as `tsp -l` names it); a path is resolved, links and all, and anything else is refused.

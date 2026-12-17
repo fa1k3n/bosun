@@ -903,7 +903,7 @@ plan() {
 run_plan() { # $1 the window's name, $2 the plan
   dry=0; id_=$(own_id "$P") || id_=""
   k_=$W/$1-p${id_:-x$$}
-  rm -f "$k_.round" "$k_.status" "$k_.planned" "$k_.quiet" "$k_.idle"   # a queue started anew gives its ids again
+  rm -f "$k_.round" "$k_.status" "$k_.planned" "$k_.unsaid" "$k_.quiet" "$k_.idle"   # a queue started anew gives its ids again
   open_window "" "$1" "$CHECKOUT" || exit 1
   r_="$(date +%s) ${server_:--} $w $2"
   # With no id there is no record: the job ends with the round all the same, and its window is left to the person.
@@ -1070,11 +1070,12 @@ watch_idle() {
 # A planner round is over when its [end] is on the plan's ref after the job began: its window is closed, and the bot
 # says once on the issue what the round left (the first [end] after the job began is its round). The window's session may
 # stay open after the take-back (watchbill#706). The job may have ended with the round (#173): it is found by its record
-# for an hour more, and an [end] over a minute after its job is a later round's. A finished job with no record is from
+# for an hour more. An [end] may be written up to a minute after its job; one from after the plan's next round began is that
+# round's. The log says what was done, and once where the comment fails, which is tried again on each pass. A finished job with no record is from
 # before there were any, and nothing is said of it. bosun never accepts a plan.
 watch_rounds() { # $asked is from before $pl_: a record begun since is of a job not in it
   live=$(rounds_running)
-  todo=$(printf '%s\n' "$live" | sed 's/$/ -/'
+  todo=$(printf '%s\n' "$live" | sed -n 's/..*/& -/p'
     for f in "$W"/*-p*.round; do
       round_of "$f" && [ "$r_start" -lt "$asked" ] || continue
       k=${f##*/}; k=${k%.round}; id=${k##*-p}; name=${k%-p*}
@@ -1082,10 +1083,12 @@ watch_rounds() { # $asked is from before $pl_: a record begun since is of a job 
       # a job that was killed wrote no end: it is now
       [ -n "$r_end" ] || { r_end=$asked; [ "$dry" = 1 ] || echo "$r_start $server_ $w $r_plan $asked" > "$f"; }
       if [ -e "$W/$k.planned" ] || [ $((asked - r_end)) -gt 3600 ]; then   # its record stays while its window does
-        window_there "" || [ "$dry" = 1 ] || rm -f "$f" "$W/$k.quiet" "$W/$k.idle"
+        window_there "" || [ "$dry" = 1 ] || rm -f "$f" "$W/$k.quiet" "$W/$k.idle" "$W/$k.unsaid"
         continue
       fi
-      echo "$id $name $r_plan $r_end"
+      to=$(awk -v f="$f" -v p="$r_plan" -v e="$r_end" 'BEGIN { t = e + 60 }
+        FILENAME != f && $4 == p && $1 >= e && $1 < t { t = $1 } END { print t }' "$W"/*-p*.round)
+      echo "$id $name $r_plan $to"
     done)
   if [ -n "$todo" ] && [ "$dry" = 0 ]; then
     git -C "$CHECKOUT" fetch -q origin 'refs/watchbill/plans/*:refs/watchbill/plans/*' 2>/dev/null
@@ -1098,7 +1101,7 @@ watch_rounds() { # $asked is from before $pl_: a record begun since is of a job 
     if round_of "$W/$name-p$id.round"; then st=$r_start
     else st=$(epoch "$(info "$P" "$id" | sed -n 's/^Start time: //p')"); fi
     end=$(git -C "$CHECKOUT" log --reverse --format='%ct %s' "refs/watchbill/plans/$p" |
-      awk -v st="$st" -v to="$to" '$1 > st && (to == "-" || $1 <= to + 60) && $2 == "[end]" { print; exit }')
+      awk -v st="$st" -v to="$to" '$1 > st && (to == "-" || $1 <= to + 0) && $2 == "[end]" { print; exit }')
     [ -n "$end" ] || continue
     stamp=$(printf '%s\n' "$end" | awk '{ print $3 }'); how=$(printf '%s\n' "$end" | sed -n 's/.* end: \([a-z_]*\).*/\1/p')
     rd=$(git -C "$CHECKOUT" log -1 --format=%s "$stamp" 2>/dev/null | sed -n 's/^\[stamp\] planner round \([0-9]*\).*/\1/p')
@@ -1108,13 +1111,18 @@ watch_rounds() { # $asked is from before $pl_: a record begun since is of a job 
       case $k in ''|*[!0-9]*) said="ended; wb status $p says how it stands" ;;
         0) said="ready to accept (wb accept $p)" ;; 1) said="1 question open" ;; *) said="$k questions open" ;; esac
     fi
-    log "$name: round ${rd:-?} of $p ended ($how); closed its window; said [planned] on #$n"
-    [ "$dry" = 1 ] && continue
+    over="round ${rd:-?} of $p ended ($how)"; key=$W/$name-p$id; shut="closed its window"
     # its window by its number: a later round of the issue has a window of the same name
-    if [ -z "$w" ]; then tmux kill-window -t "watchbill:$name" 2>/dev/null
-    elif window_there ""; then tmux kill-window -t "$w" 2>/dev/null; fi
-    [ -n "$R" ] || { : > "$W/$name-p$id.planned"; continue; }
-    as_bot "$BOT" issue comment "$n" -R "$R" --body "[planned] $p round ${rd:-?}: $said" > /dev/null && : > "$W/$name-p$id.planned"
+    if [ -n "$w" ] && ! window_there ""; then shut="its window was closed already"
+    elif [ "$dry" != 1 ] && ! tmux kill-window -t "${w:-watchbill:$name}" 2>/dev/null; then shut="its window could not be closed"; fi
+    [ "$dry" = 1 ] && { log "$name: $over; $shut; said [planned] on #$n"; continue; }
+    if [ -z "$R" ]; then
+      log "$name: $over; $shut; no tracker is labelled issue, so [planned] is not said"; : > "$key.planned"
+    elif as_bot "$BOT" issue comment "$n" -R "$R" --body "[planned] $p round ${rd:-?}: $said" > /dev/null; then
+      if [ -e "$key.unsaid" ]; then log "$name: said [planned] on #$n, of round ${rd:-?} of $p"
+      else log "$name: $over; $shut; said [planned] on #$n"; fi
+      : > "$key.planned"; rm -f "$key.unsaid"
+    elif [ ! -e "$key.unsaid" ]; then log "$name: $over; $shut; [planned] could not be said on #$n"; : > "$key.unsaid"; fi
   done
 }
 watch() {

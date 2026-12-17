@@ -948,7 +948,9 @@ The answer is a success, 200, only where a browser's push service took the push,
 subscribed (or the last one is gone), 503 where each push failed, 500 where there is no key to sign with, no `python3-cryptography`, or
 a file that cannot be read; 400 for what is no notice, 401 or 403 without the token. It comes within 30 seconds, most often
 at once. A notice is sent once: unlike a row's, a push that failed is not asked again on later passes, so whoever asked may ask
-again. A browser that did not get it, or was turned on later, never shows it in place of what a later push is for. A
+again. A browser that did not get it, or was turned on later, never shows it in place of what a later push is for. Where a
+push service took the push and its answer was late or lost, that browser counts as failed, and its push shows "Bosun:
+something waits for you" without the words. A
 subscription that is gone is removed, as by the watcher.
 
 The words are held in the server's memory alone, the last 50 notices and none older than a day, for the service worker to

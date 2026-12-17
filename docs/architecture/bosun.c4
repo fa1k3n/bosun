@@ -383,7 +383,7 @@ model {
   bosun.server.handler -> bosun.server.webPush 'the public key'
   bosun.server.acts -> bosun.server.access 'whether the request is of an owner, from the page itself; a pairing code'
   bosun.server.access -> bosun.server.resources 'imports, for web.env'
-  bosun.server.access -> cloudflare 'fetches the public keys of the team, once an hour at most while they serve' {
+  bosun.server.access -> cloudflare 'fetches the public keys of the team, once an hour; sooner for a key id it does not know, every 30 seconds at most' {
     technology 'HTTPS GET https://<team>.cloudflareaccess.com/cdn-cgi/access/certs'
   }
   cloudflare -> bosun.server.handler "passes a person's requests on, each with a JWT of who they are" {

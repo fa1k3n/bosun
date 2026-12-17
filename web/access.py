@@ -8,6 +8,7 @@ is one of the owners'. Three settings of ~/.config/bosun/web.env, read each time
   BOSUN_ACCESS_TEAM   the team: example, or example.cloudflareaccess.com
   BOSUN_ACCESS_AUD    the application's audience (AUD) tag
   BOSUN_WEB_OWNERS    the owners' emails, between commas or spaces
+One of them not well formed, or only some of them set, is said in the journal, by its name and never its value.
 Only the signature counts: Cf-Access-Authenticated-User-Email, which anyone on the home network can send, is never read.
 The keys are asked of the team's own address alone, never of one the JWT names, and kept an hour; where they cannot be had
 the ones held serve for a day at most, and then the token is asked. Neither a JWT nor an email is ever printed.
@@ -15,7 +16,8 @@ the ones held serve for a day at most, and then the token is asked. Neither a JW
 Cloudflare adds the JWT to every request that carries the browser's cookie, so also to one that another site's page
 caused. It counts for an act only beside the header X-Bosun-Page, which the page sends and another site's cannot (the
 browser asks first, by a preflight the server never grants), and where the request's Origin, if it has one, is the
-page's own (own_page()).
+page's own (own_page()). That says which page sent it, not who made it: shown in a frame of another site, unseen, the page
+itself would send what its person is led to click. So every answer of the server forbids a frame (Handler.end_headers).
 
 **Pairing.** A browser that has the token asks for a code; the browser that opens its link gives the code back and is given
 the token: once, and within 5 minutes. The codes are in memory alone, each as its hash, and a restart ends them.
@@ -65,15 +67,30 @@ def clock():
 
 # ---- the settings ----
 
+NAMES = ('BOSUN_ACCESS_TEAM', 'BOSUN_ACCESS_AUD', 'BOSUN_WEB_OWNERS')
+_trouble = {'lock': threading.Lock(), 'said': ''}
+
+
 def settings():
-    """(team, audience, owners) where all three are set as they should be, else None."""
-    team, aud, owners = res.web_env('BOSUN_ACCESS_TEAM', 'BOSUN_ACCESS_AUD', 'BOSUN_WEB_OWNERS')
-    team = (team or '').strip().lower().removesuffix(DOMAIN)
-    aud = (aud or '').strip()
-    owners = frozenset(o.casefold() for o in re.split(r'[,\s]+', owners or '') if '@' in o)
-    if not re.fullmatch(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?', team) or not aud or not owners:
-        return None
-    return team, aud, owners
+    """(team, audience, owners) where all three are set as they should be, else None. Each must be well formed whole: an
+    owner read out of a remark behind the owners would be let in."""
+    given = res.web_env(*NAMES)
+    team = (given[0] or '').strip().lower().removesuffix(DOMAIN)
+    aud = (given[1] or '').strip()
+    owners = [o.casefold() for o in re.split(r'[,\s]+', given[2] or '') if o]
+    good = (re.fullmatch(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?', team), re.fullmatch(r'[A-Za-z0-9_-]+', aud),
+            owners and all(re.fullmatch(r'[^@"\'#<>]+@[^@"\'#<>]+', o) for o in owners))
+    say_trouble([f'{n} is ' + ('not well formed' if v else 'not set') for n, v, ok in zip(NAMES, given, good) if not ok] if any(given) else [])
+    return (team, aud, frozenset(owners)) if all(good) else None
+
+
+def say_trouble(what):
+    """One line in the journal as the settings come to be wrong, or wrong in another way; none for each request."""
+    text = '; '.join(what)
+    with _trouble['lock']:
+        new, _trouble['said'] = text != _trouble['said'], text
+    if text and new:
+        print(f'bosun web: web.env: {text}: no login of Cloudflare Access counts, and the token is asked', file=sys.stderr)
 
 
 # ---- the team's keys ----
@@ -175,7 +192,10 @@ KEYS = Keys()
 # ---- the JWT ----
 
 def number(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:   # an integer that no float can hold
+        return False
 
 
 def signed_by_team(jwt, conf, now):

@@ -172,7 +172,8 @@ Every route of `do_GET` and `do_POST` in `web/server.py`, each an element of "Th
 `Authorization: Bearer <BOSUN_WEB_TOKEN>`, compared in constant time; with no token set, an act is refused (403) and
 the page shows no button for it. An owner by Cloudflare Access (#168) needs no token: their request carries a JWT that
 Access signed, and counts for an act only with `X-Bosun-Page: 1` and, where it has an `Origin`, the page's own. `allowed()`
-of `web/server.py` is the one place that decides. No route checks a session or a role. The role below is the one
+of `web/server.py` is the one place that decides. Every answer forbids a frame (`X-Frame-Options: DENY`,
+`frame-ancestors 'none'`), as a page framed by another site would itself send what its person is led to click. No route checks a session or a role. The role below is the one
 #137 line 4 gives it.
 
 | Element | Role | What it does | Guard today | Role by #137 |
@@ -317,7 +318,7 @@ The view `trust` groups the elements by where they run and who reaches them.
 | A browser | The server | The whole state, logs and windows; the token on each act | HTTP, in the clear beyond the host |
 | The build server | GitHub | Reads; the bot's comments, which name the build server's short host name | HTTPS, through gh |
 | The build server | Each browser's push service | That something happened, and when, for that browser; Bosun's public key and the project's address. No label, no word | HTTPS, signed |
-| The server | Cloudflare | A request for the team's public keys, at most once an hour while they serve | HTTPS |
+| The server | Cloudflare | A request for the team's public keys, once an hour while they serve; before that where a JWT names a key (`kid`) not among them, its signature not yet checked, every 30 seconds at most, as after a fetch that failed | HTTPS |
 | The server | A browser's service worker, on a push | The rows of Waits for you: labels, and a decision or a question in one line | as the page itself: over HTTPS, through whatever proxy or tunnel stands before it, which can read it where it ends the HTTPS |
 | The build server | A backend | Briefs, commands, a window's lines, a report's first 5 lines, a check; its processes' CPU time, memory, names and scopes, every 10 seconds while a job runs there | ssh |
 | The build server | The checkout's origin | A fetch of `refs/watchbill/plans/*` | git |

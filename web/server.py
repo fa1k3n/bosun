@@ -2631,6 +2631,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def end_headers(self):
+        """Every answer, a stream's and an error's too, forbids showing it in a frame: another site could lay the page unseen
+        under its own, and lead an owner whose login the frame has to click there (#168)."""
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Content-Security-Policy', "frame-ancestors 'none'")
+        super().end_headers()
+
     def json(self, obj, code=200):
         self.send(code, json.dumps(obj, separators=(',', ':')).encode())
 
@@ -2852,6 +2859,7 @@ def main():
         store_try()   # the jobs the database has are taken before the first sample
         for f in (HUB.loop, sampler, token_scanner, load_sampler, store_writer):
             threading.Thread(target=f, daemon=True).start()
+        access.settings()   # says what is wrong in them, before anyone asks
         print(f'bosun web: http://{BIND}:{PORT}/ (Ctrl-c to stop)', file=sys.stderr)
         srv.serve_forever()
     except KeyboardInterrupt:

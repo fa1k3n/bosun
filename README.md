@@ -599,8 +599,11 @@ With these three in `~/.config/bosun/web.env`, read each time, so that nothing n
 among the owners may do all that the token lets one do, from the page:
 
 ```
-BOSUN_ACCESS_TEAM=example                 # the team's name, or example.cloudflareaccess.com
-BOSUN_ACCESS_AUD=<the application's AUD tag>
+# the team's name, or example.cloudflareaccess.com
+BOSUN_ACCESS_TEAM=example
+# the application's AUD tag
+BOSUN_ACCESS_AUD=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+# the owners' emails, between commas or spaces
 BOSUN_WEB_OWNERS="owner@example.com, second@example.com"
 ```
 
@@ -610,16 +613,22 @@ BOSUN_WEB_OWNERS="owner@example.com, second@example.com"
 - `sudo dnf install python3-cryptography`, which checks the signature; without it the token is asked, and the server's
   journal says so.
 
-With any of the three missing or not well formed, no JWT counts and the token is asked, as before; Settings says "You are logged in as an
+A remark goes on a line of its own: behind a value it would be part of the value.
+
+With any of the three missing or not well formed, no JWT counts and the token is asked, as before, and the server's journal
+names the one that is wrong (`journalctl --user -u bosun-web`); Settings says "You are logged in as an
 owner" where it works. With them and no `BOSUN_WEB_TOKEN`, the owners alone can act. What is checked: the signature, by
 the team's public keys (RS256 alone), the audience, the issuer, the times, and the email. The header
 `Cf-Access-Authenticated-User-Email`, which anyone on the network could send, is never read. The keys are fetched from
-the team's address alone and kept an hour; where they cannot be had, those held serve for a day, and then the token is
+the team's address alone and kept an hour, or asked for again before that, every 30 seconds at most, where a JWT names a
+key that is not among them; where they cannot be had, those held serve for a day, and then the token is
 asked. No JWT and no email is logged.
 
 Cloudflare adds the JWT to every request of that browser, also to one that another site causes. So it counts for a change
-only with the header `X-Bosun-Page: 1`, which the page sends and another site cannot, and from the page's own origin: the
-tunnel must pass on the `Host` the browser asked for, as it does unless `httpHostHeader` is set. A script sends
+only with the header `X-Bosun-Page: 1`, which the page sends and another site cannot, and from the page's own origin. Nor can
+another site show Bosun in a frame, where a person could be led to click on it unseen: every answer forbids it
+(`X-Frame-Options: DENY` and `frame-ancestors 'none'`). The tunnel must pass on the `Host` the browser asked for, as it
+does unless `httpHostHeader` is set. A script sends
 `Authorization: Bearer <the token>` as before, and needs neither. When the login runs out on a page left open, the page
 says so; load it again to log in.
 

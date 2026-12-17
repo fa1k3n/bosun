@@ -8,7 +8,7 @@ model {
 
   pageApi = contract "The page's API" {
     technology 'HTTP/1.1 on BOSUN_WEB_BIND:BOSUN_WEB_PORT (127.0.0.1:8642); JSON; Server-Sent Events'
-    description 'What the page calls, and nothing else. A read is open to whoever reaches the port; an act needs Authorization: Bearer <BOSUN_WEB_TOKEN>, compared in constant time, or an owner by Cloudflare Access (#168): Cf-Access-Jwt-Assertion, checked by the team keys, with X-Bosun-Page: 1 and no Origin but the page own. Else it is refused, 401, or 403 where no token is set'
+    description 'What the page calls, and nothing else. A read is open to whoever reaches the port; an act needs Authorization: Bearer <BOSUN_WEB_TOKEN>, compared in constant time, or an owner by Cloudflare Access (#168): Cf-Access-Jwt-Assertion, checked by the team keys, with X-Bosun-Page: 1 and no Origin but the page own. Else it is refused, 401, or 403 where no token is set. Every answer forbids a frame: X-Frame-Options DENY, frame-ancestors none'
 
     staticFiles = route 'GET the page files' {
       #read

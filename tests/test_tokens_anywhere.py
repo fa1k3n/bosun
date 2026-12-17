@@ -96,8 +96,7 @@ class Found(Anywhere):
         self.assertEqual(got, {('sessions', 1): 'mate'})
 
     def test_two_started_together_in_one_folder_are_told_apart_by_their_order(self):
-        # as fm-8 and bosun-153 on 2026-12-17: 9 s apart, each transcript some 2 s after its job; the second one's is
-        # nearer 15 s after the first
+        # as fm-8 and bosun-153 on 2026-12-17: 9 s apart, each transcript some 2 s after its job
         self.write(MATE, 'first', START + 2, 10)
         self.write(MATE, 'second', START + 11, 100)
         cmd = f'sh -c cd {MATE} && claude'
@@ -112,6 +111,13 @@ class Found(Anywhere):
         got = self.matched([job(2, 'fm-8', session_cmd('fm-8', f'sh -c cd {MATE} && claude'), start=START + 30)],
                            logged=[job(1, 'fm-3', '', start=START + 90)])
         self.assertEqual(got, {('sessions', 1): 'old', ('sessions', 2): 'queue'})
+
+    def test_two_known_from_the_log_alone_are_put_in_order(self):
+        # as issue-650 and issue-725: the same passes of the watcher saw both, so their order is theirs
+        self.write(CHECKOUT, 'first', START - 57, 10)
+        self.write(CHECKOUT, 'second', START - 56, 100)
+        got = self.matched(logged=[job(1, 'issue-650', ''), job(2, 'issue-725', '', start=START + 1)])
+        self.assertEqual(got, {('sessions', 1): 'first', ('sessions', 2): 'second'})
 
     def test_one_that_is_sure_of_its_folder_is_served_before_one_presumed_there(self):
         self.write(CHECKOUT, 'wb', START + 16, 1)

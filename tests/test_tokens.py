@@ -69,7 +69,7 @@ class Matching(unittest.TestCase):
     def test_a_transcript_is_the_job_that_started_just_before_it(self):
         got = server.match_sessions([(('sessions', 49), NOW - 3600), (('sessions', 47), NOW - 7200),
                                      (('sessions', 50), NOW - 10800)], self.sessions)
-        # A began 20 s after s49 and B 100 s after: the nearest to 15 s is taken, and B is no one's
+        # A began 20 s after s49 and B 100 s after: the nearest to 2 s is taken, and B is no one's
         self.assertEqual(got, {('sessions', 49): A, ('sessions', 47): C})
 
     def test_a_transcript_is_one_jobs_at_most(self):

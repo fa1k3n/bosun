@@ -722,7 +722,8 @@ TOKENS = Tokens(TRANSCRIPTS) if TRANSCRIPTS else Tokens(PROJECTS, every=True)
 
 SH_RE = re.compile(r'^\S*/?bosun run-session .*? -- (?:\S*/)?(?:ba|da|z)?sh -l?c (.*)$', re.S)   # a session's line of shell
 CD_RE = re.compile(r'\s*cd\s+("[^"]*"|\'[^\']*\'|[^\s;&|"\']+)\s*(?:&&|;)')   # the cd it begins with
-CD_LATER_RE = re.compile(r'(?:&&|\|\||[;(])\s*cd\s')
+# a later cd, or another way to another folder; one in a prompt's words only makes it less sure
+CD_LATER_RE = re.compile(r'(?<![\w./-])(?:cd|pushd)\s|\benv\s+(?:-C|--chdir)|\s--worktree\b')
 
 
 def started_in(j):
@@ -738,10 +739,10 @@ def started_in(j):
     m = SH_RE.match(cmd)
     line = m.group(1) if m else ''
     cd = CD_RE.match(line)
-    if CD_LATER_RE.search(line[cd.end() - 2:] if cd else line):
-        return None, False   # it goes on to another folder
+    if CD_LATER_RE.search(line[cd.end():] if cd else line):
+        return None, False   # it goes on to another folder, or to one this does not read
     if not cd:
-        return (None, False) if re.match(r'\s*cd\s', line) else (CHECKOUT, False)
+        return CHECKOUT, False
     path = cd.group(1)
     if path[0] != "'":
         path = re.sub(r'^"?(?:\$HOME|\$\{HOME\})(?=/|"|$)', lambda _: os.path.expanduser('~'), path).strip('"')
@@ -758,43 +759,48 @@ def folder_of(path):
 
 
 def elsewhere():
-    """The sessions placed on a backend over ssh (#126), as (queue, id): their transcripts are there, not here."""
-    entries, there = backends.load()
-    if not there:
-        return set()
-    raw = dict(entries)
+    """The sessions placed on a backend over ssh (#126), as (queue, id): their transcripts are there, not here. One
+    placed on a backend the file no longer names is taken to have run there too."""
+    here = {name for name, raw in backends.load()[0] if backends.is_local(raw)} | {backends.this_host()}
     return {('sessions', int(job[1:])) for job, name in backends.placed(BACKENDS_ROOT).items()
-            if job[0] == 's' and name in raw and not backends.is_local(raw[name])}
+            if job[0] == 's' and name not in here}
 
 
 def transcripts_of(sessions_, plans, logged, sessions):
     """The transcript of each job that ran here: {(queue, id): session}. All the jobs are matched at once, so that one's
     transcript is never shown as another's."""
     away, jobs = elsewhere(), []
-    for j in [*sessions_, *plans, *logged]:
+    for j, late in [(j, False) for j in [*sessions_, *plans]] + [(j, True) for j in logged]:
         if j['state'] in ('running', 'finished') and (j['queue'], j['id']) not in away:
             path, sure = started_in(j)
-            jobs.append(((j['queue'], j['id']), j.get('start'), folder_of(path) if path else None, sure))
+            jobs.append(((j['queue'], j['id']), j.get('start'), folder_of(path) if path else None, sure, late))
     return match_sessions(jobs, sessions)
 
 
 def match_sessions(jobs, sessions):
-    """A transcript is a job's when its first timestamp is within 2 minutes of the job's start. A session's
-    transcript begins some seconds after its job (its command starts, then is given its first words), so where two
-    could match, the pair nearest 15 seconds after is taken; a transcript is one job's at most.
-    A job is (key, start), or (key, start, folder, sure) where the folder of its transcript is known (#170): a transcript
-    there is taken before any elsewhere, and where the folder is sure, one elsewhere is never taken. Of jobs whose
-    transcripts are in one folder, the one that started first has the one that began first."""
-    pairs = []
-    for key, start, *where in jobs:
-        folder, sure = where or (None, False)
-        if start is None:
+    """A transcript is a job's when its first timestamp is within 2 minutes after the job's start. A session's
+    transcript begins some seconds after its job (its command starts, then is given its first words; 1 to 3 seconds for
+    nearly all), so where two could match, the pair nearest 2 seconds after is taken; a transcript is one job's at most.
+    A job is (key, start), or (key, start, folder, sure, late) (#170). Where the folder of its transcript is known, one
+    there is taken before any elsewhere, by a job that is sure of it first, which takes none elsewhere. Of jobs whose
+    transcripts are in one folder, the one that started first has the one that began first. late is a job known from the
+    watcher's log alone: its start is that of the watcher's pass, some time after its own, so its transcript may begin 2
+    minutes before it as well, it is put in order only with others of the log, and it is served last."""
+    pairs, start, late = [], {}, set()
+    for key, at, *where in jobs:
+        folder, sure, is_late = where or (None, False, False)
+        if at is None:
             continue
+        start[key] = at
+        if is_late:
+            late.add(key)
         for sid, s in sessions.items():
-            if s['first'] is not None and abs(s['first'] - start) <= 120:
+            # a start is in whole seconds: a second or two before it may be rounding
+            if s['first'] is not None and (-120 if is_late else -2) <= s['first'] - at <= 120:
                 own = folder is not None and s.get('folder') in (folder, None)   # None: one folder alone is read
                 if own or not sure:
-                    pairs.append((not own, abs(s['first'] - start - 15), key, sid))
+                    rank = 3 if is_late else 2 if not own else 0 if sure else 1
+                    pairs.append((rank, abs(s['first'] - at - 2), key, sid))
     pairs.sort()
     got, used = {}, set()
     for _, _, key, sid in pairs:
@@ -802,18 +808,22 @@ def match_sessions(jobs, sessions):
             got[key] = sid
             used.add(sid)
     # Two started within seconds of each other may have each other's by the nearness alone: they are put in order.
-    start, first = {job[0]: job[1] for job in jobs}, {sid: s['first'] for sid, s in sessions.items()}
+    first = {sid: s['first'] for sid, s in sessions.items()}
     order = sorted(got, key=lambda k: start[k])
+
+    def near(key, sid):
+        return (-120 if key in late else -2) <= first[sid] - start[key] <= 120
+
     crossed = True
     while crossed:   # each swap puts two in order, so it ends
         crossed = False
         for i, a in enumerate(order):
             for b in order[i + 1:]:
                 if start[b] - start[a] > 240:
-                    break   # no transcript is within 2 minutes of both
+                    break   # no transcript is near both
                 x, y = got[a], got[b]
-                if (start[a] < start[b] and first[x] > first[y] and sessions[x].get('folder') == sessions[y].get('folder')
-                        and abs(first[y] - start[a]) <= 120 and abs(first[x] - start[b]) <= 120):
+                same = sessions[x].get('folder') == sessions[y].get('folder') and (a in late) == (b in late)
+                if same and start[a] < start[b] and first[x] > first[y] and near(a, y) and near(b, x):
                     got[a], got[b] = y, x
                     crossed = True
     return got

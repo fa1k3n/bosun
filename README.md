@@ -252,6 +252,19 @@ no slot: it is a model's server, not a session. The sessions queue warns of a se
 the longest session or planner round of the queues' history, that has been suspended over 10 minutes, or that has added
 no CPU time for an hour (the last two from what the dashboard has seen since it started).
 
+**Heavy builds outside the queue** (#153). A heavy build that runs on this machine counts in "builds", whoever started
+it: a session of the queue, a session outside, a long-running job, or a person in a terminal. It is found in the process
+table too, by its program and its words, never by a shell's text: `cargo` where it compiles (test, build, check, clippy,
+run, bench, doc, install, nextest and the like; not fmt or metadata), `rustc`, `podman`, `docker` or `buildah` that runs
+or builds a container, `rpm.sh` and `rpmbuild`. Only the top of a tree counts: a `rustc` under a `cargo` is that
+cargo's. What runs under a job of the builds queue is that job's, counted once. What runs inside a container, under its
+monitor (`conmon`, `containerd-shim`), counts by the container's client: so **a detached container is not counted**, as
+its client has ended, nor is what is started in one that runs already (`podman exec`). Each takes a slot of this
+machine's builds: the header, the resources' builds line, the backend's row and card and `bosun backend` count it in
+what is used (`builds 1/2`), and its box is dashed, "outside · cargo test". It is shown by its program and subcommand
+alone, as the rest of a command may hold a secret. The queue's slots (`tsp -S`) stay as they are; a build of the queue
+that finds them full with these waits (see Placement).
+
 ## Backends
 
 A backend is a machine that runs sessions and builds (#126): this machine, where Bosun runs, or `user@host` reached over
@@ -311,6 +324,12 @@ record, `/var/tmp/bosun/backends/placed/<s|b><id>.<epoch>`, holding the backend'
 queue started anew gives its ids again: the newest record of an id is its job's). With no file nothing is recorded,
 and `--needs` asks nothing of the one backend. A running session is never moved.
 
+A heavy build outside the queue (#153) takes a slot of this machine's here too: a build goes to this machine where its
+running builds, those outside the queue and itself are no more than its slots, else to another backend or it waits as
+above, and the log says why (`… build slots in use, 1 by a build outside the queue`). With no file a build is held only
+while one runs outside the queue, and else starts at once. Of two builds that wait so, the one queued first goes first.
+Where the process table cannot be read, none is counted and no build is held.
+
 **A session on a backend over ssh** runs in a window of the tmux session `watchbill` there: the brief `bosun enqueue`
 wrote for it, where there is one (`<reports>/<label>-brief.md`, `wb-<n>-brief.md` for `issue-<n>`), is copied to the
 same path there (`ssh <host> 'cat > <path>'`; a brief is no secret), the window is opened over ssh as one is opened here
@@ -344,7 +363,8 @@ bosun backend remove <name>            refused while a job runs there (exit 1)
 
 - `name`; `host` (`user@host`, or null here); `reached_by` (`this machine` or the host); `local`
 - `available` (`always` or `reachable`); `drain` (true or false)
-- `sessions` and `builds`, each `{slots, used}`: its slots (0 for none) and the running jobs placed there
+- `sessions` and `builds`, each `{slots, used}`: its slots (0 for none) and the running jobs placed there; this
+  machine's builds used count the heavy builds outside the queue, which `outside` lists where there are any
 - `build_memory_gb`; `checkouts` (null here, where it is not set); `checkout`, the checkout its check runs `wb check` in
 - `has`: `{found, added}`, what the check found (the OS first) and the owner's words, apart
 - `check`: its latest check, `{t, reachable, wb, matches, os, load, cores}`, or null before the first
@@ -720,6 +740,16 @@ is read by the watcher with the other marks of the comments (`web/kpi.py`): of t
 and of any open issue a session of the log ran, read again only when the issue's `updatedAt` moves; so the page asks
 no network. Each browser that has turned notifications on, the phone's app or one on a desk, gets one for each row that
 comes in (see Notifications below).
+
+Under its name, a running session (or planner round) says what it does, in a few words and for how long (#153):
+`running tests, 5m`, `building`, `running a container`, `building a container` or `packaging` for a heavy build it runs
+itself; `waiting for a build slot` or `waiting for its build` while it waits for a build it queued (`bosun buildwait`);
+`waiting for checks` (`gh pr checks --watch`, `gh run watch`) or `waiting` (a `sleep`, or `tail --pid`) where it has
+waited longer than 5 minutes and nothing else runs beside it. A wait is orange; what runs is grey, and is said before a
+wait. It is worked out from the processes under its window each time, and where it cannot be told nothing is said; the
+command is not shown. The line is cut with … at the cell's width, whole on hover; the session's pane says it under Doing.
+In `/api/state` and `/api/job` it is `doing`, `{text, since}`; `wait`, `{cmd, since}`, is there while a wait has held
+5 minutes.
 
 A session (or a planner round) is a row, and the builds and test runs it started are indented rows under it, in its
 group whatever their own state (a running session's finished build is under it in Running, and says it ended). A build
@@ -1101,7 +1131,7 @@ the lead time, per milestone, the 15-minute cache of the project), who may act w
 made in the test and a stand-in for the team's, and all that must refuse one; a pairing code; its QR code, held against
 libqrencode's and read back by a reader of the tests' own), the notifications, and those others ask for (sent to a
 stand-in push service on `127.0.0.1`, never the network; the signature checked against its public key, which needs
-`python3-cryptography`), the sessions outside the queues (on a process table
+`python3-cryptography`), the sessions and heavy builds outside the queues and what a session does (on a process table
 of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), its database (`BOSUN_DB`, always in a folder of the tests' own: the lines and samples written and read back, a restart, an id used again, the thinning, a file that is lost, corrupt, locked or full), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list, what Settings → Notifications says and does) and its

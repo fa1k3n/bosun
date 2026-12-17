@@ -229,8 +229,8 @@ class Place(unittest.TestCase):
 
     def test_with_no_file_it_waits_where_the_slots_are_full_with_them(self):
         self.assertEqual(self.run_it('place', 'b8', '-', '-', running='b8')[0], 0)
-        rc, why = self.run_it('place', 'b8', '-', 'podman', running='b7 b8')
-        self.assertEqual((rc, why.split(' ', 1)[1]), (1, 'is full: 2 of 2 build slots in use, 1 by a build outside the queue'))
+        self.assertEqual(self.run_it('place', 'b8', '-', 'podman', running='b7 b8'),
+                         (1, 'no backend has a free build slot, 1 taken by a build outside the queue'))
 
     def test_with_no_file_and_none_outside_it_starts_at_once_as_before(self):
         self.assertEqual(self.run_it('place', 'b9', '-', '-', running='b7 b8 b9', proc=NO_PROC)[0], 0)
@@ -238,7 +238,7 @@ class Place(unittest.TestCase):
 
     def test_with_a_file(self):
         self.write('backends', 'nuc.host=local\nnuc.builds=1\n')
-        self.assertEqual(self.run_it('place', 'b8', '-', '-', running='b8'), (1, 'no backend has a free build slot'))
+        self.assertEqual(self.run_it('place', 'b8', '-', '-', running='b8'), (1, 'no backend has a free build slot, 1 taken by a build outside the queue'))
         self.assertEqual(self.run_it('place', 'b8', '-', '-', running='b8', proc=NO_PROC)[0], 0)
 
     def test_two_that_wait_do_not_hold_each_other(self):

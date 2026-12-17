@@ -20,7 +20,8 @@ With no file there is one backend, this machine, named by its short host name, a
 
 What holds of a backend is its latest check, a record $BOSUN_ROOT/backends/<name>/check-<epoch>.json, written once and
 never changed; where a job was placed, a record $BOSUN_ROOT/backends/placed/<s|b><id>.<epoch> holding the backend's name.
-The plans queue stays on this machine.
+The plans queue stays on this machine. A heavy build that runs on this machine outside the queue (#153, outside.py) takes
+one of its slots for builds: in what is used, and where a build is placed.
 
 Run as a program (BOSUN_RUNNING: the running jobs, s<id> and b<id>, as bosun gives them):
   backends.py list                      the backends, one a line: name, reached by, state, slots in use, has
@@ -347,9 +348,10 @@ def in_use(name, kind, bs, where, running, me=None):
     return sum(1 for j in running if j[0] == kind and j != me and on_of(j, bs, where) == name)
 
 
-def choose(kind, me, on, needs, bs, recs, where, running):
+def choose(kind, me, on, needs, bs, recs, where, running, outs=0):
     """Where a job of the kind (s or b) goes now: (backend, None), or (None, why). The backend it is pinned to, else
-    the first in the file's order that may take work, runs that kind, has a slot free and has every word needed."""
+    the first in the file's order that may take work, runs that kind, has a slot free and has every word needed.
+    outs: the heavy builds on this machine outside the queue (#153), each of which takes one of its slots for builds."""
     q = KIND[kind]
     tried = [b for b in bs if b['name'] == on] if on else bs
     if on and not tried:
@@ -364,21 +366,43 @@ def choose(kind, me, on, needs, bs, recs, where, running):
         elif [w for w in needs if w not in has(b, rec)]:
             why = f'{b["name"]} has no {", ".join(w for w in needs if w not in has(b, rec))}'
         else:
-            used = in_use(b['name'], kind, bs, where, running, me)
+            n = outs if kind == 'b' and b['name'] == home(bs) else 0
+            used = in_use(b['name'], kind, bs, where, running, me) + n
             if used + 1 > b[q]:
-                why = f'{b["name"]} is full: {used} of {b[q]} {ONE[q]} slots in use'
+                why = f'{b["name"]} is full: {used} of {b[q]} {ONE[q]} slots in use' + (
+                    f', {n} by {"a build" if n == 1 else "builds"} outside the queue' if n else '')
         if why is None:
             return b, None
         if on:
             return None, why
-    return None, f'no backend has a free {ONE[q]} slot' + (f' and {", ".join(needs)}' if needs else '')
+    by = f', {outs} taken by {"a build" if outs == 1 else "builds"} outside the queue' if outs and kind == 'b' else ''
+    return None, f'no backend has a free {ONE[q]} slot' + (f' and {", ".join(needs)}' if needs else '') + by
+
+
+def outside_builds():
+    """The heavy builds on this machine that the builds queue did not start (outside.py, beside this file). Where they
+    cannot be read, none is counted, and that is said: a fault there never holds a queue."""
+    try:
+        import outside
+        return outside.builds_now()
+    except Exception as e:   # noqa: BLE001
+        print(f'backends.py: the builds outside the queue could not be read: {type(e).__name__}: {e}', file=sys.stderr)
+        return []
+
+
+def still_waits(job, me, rt, where):
+    """Whether a build that has task-spooler's slot has not started, and is behind this one (me): queued later, placed
+    nowhere, and with no mark of a start (run-build's). So two that wait for room do not hold each other out of it."""
+    return (job != me and job[0] == me[0] == 'b' and job[1:].isdigit() and me[1:].isdigit() and int(job[1:]) > int(me[1:]) and
+            job not in where and not os.path.exists(os.path.join(rt, 'logs', f'.{job}.start')))
 
 
 # ---- what the program and the page read ----
 
-def page(running, c, fit, rt, this=None):
+def page(running, c, fit, rt, this=None, outs=()):
     """The backends as the page reads them, and each running job's backend: (list, {(queue, id): name}).
-    running: the running jobs of the queues, each {'queue', 'id', 'label'}; this: this machine's name, with no file."""
+    running: the running jobs of the queues, each {'queue', 'id', 'label'}; this: this machine's name, with no file;
+    outs: the heavy builds on this machine outside the queue, as the page refers to them."""
     entries, there = load(this=this)
     bs = resolve(entries, c, fit)
     where = placed(rt) if there else {}
@@ -391,11 +415,13 @@ def page(running, c, fit, rt, this=None):
     for b in bs:
         rec = latest(rt, b['name'])
         mine = [{'queue': j['queue'], 'id': j['id'], 'label': j['label']} for k, j in jobs if on[(j['queue'], j['id'])] == b['name']]
+        theirs = list(outs) if b['name'] == home(bs) else []
         out.append({
             'name': b['name'], 'host': b['host'], 'reached_by': 'this machine' if b['local'] else b['host'],
             'local': b['local'], 'available': b['available'], 'drain': b['drain'],
             'sessions': {'slots': b['sessions'], 'used': sum(1 for j in mine if j['queue'] == 'sessions')},
-            'builds': {'slots': b['builds'], 'used': sum(1 for j in mine if j['queue'] == 'builds')},
+            'builds': {'slots': b['builds'], 'used': sum(1 for j in mine if j['queue'] == 'builds') + len(theirs),
+                       **({'outside': theirs} if theirs else {})},
             'build_memory_gb': b['build_memory_gb'],
             'has': {'found': found(rec), 'added': list(b['has'])},
             'checkouts': b['checkouts'], 'checkout': b['checkout'],
@@ -515,10 +541,15 @@ def main(argv):
                 running.append(kind + '?')
             if not there:   # one backend, this machine: nothing to choose between, and nothing it lacks
                 needs = []
-            if not there and kind == 'b':   # with no file, a build runs here when task-spooler starts it, as before
+            where = placed(rt) if there else {}
+            outs = len(outside_builds()) if kind == 'b' else 0
+            if outs and me:
+                running = [j for j in running if not still_waits(j, me, rt, where)]
+            # with no file, a build runs here when task-spooler starts it, as before, but beside a build outside the queue
+            if not there and kind == 'b' and not outs:
                 b, why = bs[0], None
             else:
-                b, why = choose(kind, me or kind + '?', on, needs, bs, recs, placed(rt) if there else {}, running)
+                b, why = choose(kind, me or kind + '?', on, needs, bs, recs if there or kind == 's' else {}, where, running, outs)
             if b is None:
                 if not there and held and kind == 's':
                     why = (f'the host has no room for another session: {len(held)} outside the queue hold '
@@ -564,11 +595,12 @@ def main(argv):
         entries, there = load()
         bs = resolve(entries, c, fit)
         where = placed(rt) if there else {}
-        running = running_env()
+        running, outs = running_env(), len(outside_builds())
         rows = [('NAME', 'REACHED BY', 'STATE', 'SESSIONS', 'BUILDS', 'HAS')]
         for b in bs:
             rec = latest(rt, b['name'])
             u = {q: in_use(b['name'], k, bs, where, running) for k, q in KIND.items()}
+            u['builds'] += outs if b['name'] == home(bs) else 0
             rows.append((b['name'], 'this machine' if b['local'] else b['host'], state(b, rec),
                          f'{u["sessions"]}/{b["sessions"]}', f'{u["builds"]}/{b["builds"]}' if b['builds'] or u['builds'] else 'off',
                          ', '.join(has(b, rec))))

@@ -30,7 +30,7 @@ GIT = '''#!/bin/sh
 case "$1" in
   for-each-ref) [ ! -e "$BOSUN_ROOT/ref" ] || echo "abc commit $2" ;;
   log) case $2 in --reverse) cat "$BOSUN_ROOT/ref" ;; *) echo "[stamp] planner round 3 x" ;; esac ;;
-  fetch) ;;
+  fetch) echo "$*" >> "$BOSUN_ROOT/fetched" ;;
   *) exit 1 ;;
 esac
 '''
@@ -177,7 +177,10 @@ class Watcher(Watched, test_backends_bosun.Base):
         super().setUpClass()
         stand_in(cls, git=GIT, gh=GH, tmux='''#!/bin/sh
 echo "tmux $*" >> "$BOSUN_ROOT/acts"
-case $1 in list-windows|list-panes) cat "$BOSUN_ROOT/$1" 2>/dev/null ;; esac
+case $1 in
+  list-windows|list-panes) cat "$BOSUN_ROOT/$1" 2>/dev/null ;;
+  kill-window) : > "$BOSUN_ROOT/list-windows" ;;
+esac
 ''')
 
     def setUp(self):
@@ -224,6 +227,63 @@ case $1 in list-windows|list-panes) cat "$BOSUN_ROOT/$1" 2>/dev/null ;; esac
         self.job(FINISHED, self.now - 3600, 4000, '@3', PLAN, self.now - 1800)   # it ended with no [end]
         self.watch()
         self.assertEqual((self.killed(), self.said()), ([], []))
+
+    def two_rounds(self, *ends):
+        """p7 ended 1000 s ago with no [end] of its own; p8, of the same plan, began 10 s later, and is over too."""
+        t = self.now - 1000
+        self.job(FINISHED + FINISHED.splitlines(True)[1].replace('7 ', '8 ', 1), t - 600, 4000, '@3', PLAN, t)
+        self.put('watch/plan-20-p8.round', f'{t + 10} 4000 @4 {PLAN} {t + 50}\n')
+        self.put('ref', ''.join(end(t + x) for x in ends))
+        self.watch()
+        return [k for k in ('p7', 'p8') if self.has(f'watch/plan-20-{k}.planned')], len(self.said())
+
+    def test_the_end_of_a_round_soon_after_is_said_once_and_is_that_rounds(self):
+        self.assertEqual(self.two_rounds(40), (['p8'], 1))
+
+    def test_an_end_written_late_is_still_the_first_rounds(self):
+        self.assertEqual(self.two_rounds(5), (['p7'], 1))
+
+    def test_an_end_in_the_second_the_next_round_begins_is_not_lost(self):
+        self.assertEqual(self.two_rounds(10, 40), (['p7', 'p8'], 2))
+
+    def test_a_round_beside_another_of_its_plan_keeps_its_end(self):
+        self.job(FINISHED, self.now - 3600, 4000, '@3', PLAN, self.now - 50)
+        self.put('watch/plan-21-p8.round', f'{self.now - 1800} 4000 @4 {PLAN} {self.now - 1700}\n')   # began and ended meanwhile
+        self.watch()
+        self.assertTrue(self.has('watch/plan-20-p7.planned'))
+
+    def test_nothing_to_look_for_fetches_nothing(self):
+        self.job(LIST)
+        self.watch()
+        self.assertEqual(self.read('fetched'), '')
+        self.job(FINISHED)
+        self.watch()
+        self.assertEqual(self.read('fetched'), '')
+        self.job(RUNNING)
+        self.watch()
+        self.assertEqual(len(self.read('fetched').splitlines()), 1)
+
+    def lines(self):
+        return [x for x in self.logged() if x.startswith('plan-20: ') and 'planned' in x]
+
+    def test_the_log_says_the_comment_once_it_is_made(self):
+        self.put('gh-fails', '1\n')
+        self.job(FINISHED, self.now - 3600, 4000, '@3', PLAN, self.now - 50)
+        first = f'plan-20: round 3 of {PLAN} ended (cancelled); closed its window; [planned] could not be said on #20'
+        for _ in range(3):
+            self.watch()
+            self.assertEqual(self.lines(), [first])
+        self.put('gh-fails', '0\n')
+        self.watch()
+        self.watch()
+        self.assertEqual(self.lines(), [first, f'plan-20: said [planned] on #20, of round 3 of {PLAN}'])
+
+    def test_the_log_does_not_say_it_closed_a_window_that_was_gone(self):
+        self.put('list-windows', '')
+        self.job(FINISHED, self.now - 3600, 4000, '@3', PLAN, self.now - 50)
+        self.watch()
+        self.assertEqual(self.lines(), [
+            f'plan-20: round 3 of {PLAN} ended (cancelled); its window was closed already; said [planned] on #20'])
 
     def test_a_comment_that_failed_is_made_on_the_next_pass(self):
         self.put('gh-fails', '1\n')

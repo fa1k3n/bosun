@@ -1,6 +1,6 @@
-"""A running row's wait is one line cut with … at the row's width, whole on hover and in the session's pane, and the
-warning mark beside a resource's line is in proportion to it (#102). The script's pure parts run in node where it is
-installed; the rest is read as text, as tests/test_motion.py does."""
+"""A running row says what its session does on a line under the session's name (#153), cut with … at its cell's width and
+whole on hover and in the session's pane; and the warning mark beside a resource's line is in proportion to it (#102).
+The script's pure parts run in node where it is installed; the rest is read as text, as tests/test_motion.py does."""
 import json
 import re
 import shutil
@@ -10,8 +10,6 @@ import unittest
 from test_motion import const, function, read
 
 NODE = shutil.which('node')
-LONG = 'until gh pr checks 753 --watch --interval 30 && gh pr view 753 --json reviews,statusCheckRollup; do sleep 15; done'
-LONG_HTML = LONG.replace('&', '&amp;')
 
 
 def classes(html):
@@ -24,37 +22,37 @@ class Pure(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         js = read('app.js')
-        cls.lib = '\n'.join([const(js, 'esc'), function(js, 'waitNote'), function(js, 'withWait'), function(js, 'badge')])
+        cls.lib = '\n'.join(['const now = () => 1000;', const(js, 'esc'), function(js, 'dur'), function(js, 'doingNote'),
+                             function(js, 'badge')])
 
     def run_js(self, expr):
         out = subprocess.run([NODE, '-e', self.lib + f'\nprocess.stdout.write(JSON.stringify({expr}));'],
                              capture_output=True, text=True, check=True)
         return json.loads(out.stdout)
 
-    def test_WAIT_the_rows_line_is_cut_at_the_rows_width_and_whole_on_hover(self):
-        html = self.run_js(f'waitNote({{cmd: {json.dumps(LONG)}, since: 1}})')
+    def test_the_rows_line_is_under_the_name_cut_at_the_cells_width_and_whole_on_hover(self):
+        html = self.run_js('doingNote({text: "running tests", since: 700})')
         c = classes(html)
-        # a block of its own that asks its cell for a fixed width, not its length, and fills the width the row gives it
-        for k in ('block', 'w-48', 'max-md:w-28', 'min-w-full', 'truncate'):
+        # it asks its column for no width, and fills what the cell has; it begins where the name does: past the
+        # chevron's room on the wide page, at the edge on a phone, which has none
+        for k in ('block', 'w-0', 'min-w-full', 'truncate', 'pl-4', 'phone:pl-0'):
             self.assertIn(k, c)
-        self.assertNotIn('max-w-2xl', c)
-        self.assertIn(f'title="{LONG_HTML}"', html)
+        self.assertIn('title="running tests, 5m"', html)
+        self.assertIn('>running tests, <span data-since="700"', html)
 
-    def test_WAIT_the_panes_line_is_whole(self):
-        html = self.run_js(f'waitNote({{cmd: {json.dumps(LONG)}, since: 1}}, true)')
-        c = classes(html)
-        for k in ('truncate', 'w-48', 'max-w-2xl', 'whitespace-nowrap'):
+    def test_only_a_wait_is_orange(self):
+        for text, orange in (('running tests', False), ('building', False), ('waiting', True), ('waiting for a build slot', True)):
+            c = classes(self.run_js(f'doingNote({{text: "{text}", since: 1}})'))
+            self.assertEqual('text-orange-300' in c, orange, text)
+            self.assertEqual('text-slate-400' in c, not orange, text)
+
+    def test_the_panes_line_is_whole(self):
+        c = classes(self.run_js('doingNote({text: "waiting", since: 1}, true)'))
+        for k in ('truncate', 'w-0', 'pl-4'):
             self.assertNotIn(k, c)
-        self.assertIn('break-words', c)
-        self.assertIn(f'on {LONG_HTML}', html)
-        self.assertEqual(self.run_js('[waitNote(null, true), waitNote(undefined)]'), ['', ''])
 
-    def test_WAIT_the_line_goes_under_the_last_cell_after_its_stop(self):
-        got = self.run_js('withWait(["a", "<span class=\\"flex\\">p<button>Stop</button></span>"], {cmd: "x", since: 1})')
-        self.assertEqual(got[0], 'a')
-        self.assertTrue(got[1].startswith('<span class="flex">p<button>Stop</button></span><span'), got[1])
-        self.assertIn('on x', got[1])
-        self.assertEqual(self.run_js('withWait(["a", "b"], undefined)'), ['a', 'b'])
+    def test_nothing_where_nothing_is_known(self):
+        self.assertEqual(self.run_js('[doingNote(undefined), doingNote(null, true)]'), ['', ''])
 
     def test_MARK_beside_a_resources_line_is_smaller_with_its_sign_scaled(self):
         small = classes(self.run_js('badge({level: "warn", text: "w"}, true)'))
@@ -73,15 +71,17 @@ class Text(unittest.TestCase):
     def setUpClass(cls):
         cls.js, cls.css = read('app.js'), read('app.css')
 
-    def test_WAIT_a_running_row_carries_its_wait_below_its_state_and_stop(self):
-        self.assertNotIn('waitNote', function(self.js, 'runningCells'))
-        self.assertIn('withWait(withStop(runningCells(x), x), x.j.wait)', function(self.js, 'drawTables'))
+    def test_it_is_in_the_activity_cell_and_no_longer_under_stop(self):
+        self.assertRegex(function(self.js, 'runningCells'), r"const head = \[kindTag\(j\.queue\), activity\(x\).*doingNote\(j\.doing\), icons\(j\)")
+        self.assertIn('tr(x.key, withStop(runningCells(x), x), x.parent, rn)', function(self.js, 'drawTables'))
+        for gone in ('waitNote', 'withWait', '.wait)'):
+            self.assertNotIn(gone, self.js)
 
-    def test_WAIT_the_pane_says_it_whole_under_its_state(self):
+    def test_the_pane_says_it_under_its_state(self):
         d = function(self.js, 'renderDetail')
         rows = re.findall(r"\['([A-Z][a-z ]+)',", d)
-        self.assertEqual(rows[rows.index('State') + 1], 'Waits on')
-        self.assertIn("['Waits on', waitNote(d.wait, true)]", d)
+        self.assertEqual(rows[rows.index('State') + 1], 'Doing')
+        self.assertIn("['Doing', doingNote(d.doing, true)]", d)
 
     def test_MARK_every_line_of_the_card_takes_the_small_mark(self):
         # the check at 1280 and 390 px showed the queues' 16 px mark out of step under the 12 px ones of cores and
@@ -90,8 +90,8 @@ class Text(unittest.TestCase):
         self.assertIn('badge(r.warning, true)', card)
         self.assertNotRegex(card, r'badge\(r\.warning\)')
 
-    def test_MARK_and_WAIT_the_stylesheet_has_the_new_classes(self):
-        for sel in (r'\.h-3\{', r'\.w-3\{', r'\.text-\\\[7\\\.5px\\\]\{', r'\.w-48\{', r'\.max-md\\:w-28\{', r'\.min-w-full\{', r'\.break-words\{'):
+    def test_MARK_and_the_line_the_stylesheet_has_the_new_classes(self):
+        for sel in (r'\.h-3\{', r'\.w-3\{', r'\.text-\\\[7\\\.5px\\\]\{', r'\.w-0\{', r'\.min-w-full\{', r'\.pl-4\{', r'\.phone\\:pl-0\{'):
             self.assertRegex(self.css, sel)
 
 

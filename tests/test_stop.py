@@ -1,5 +1,6 @@
 """bosun stop and the page's Stop (#62): a running build, a running session (cleanly, and hard after the wait), a queued
-job (and a queued issue's bot unassigned, with its comment), a planner round refused; each stop in the watcher's log.
+job (and a queued issue's bot unassigned, with its comment), a planner round refused while it runs and taken out while it
+is queued (#174), by the command and by the page; each stop in the watcher's log.
 task-spooler, tmux and gh are stand-ins that write what they were asked to a file; nothing real is asked."""
 import json
 import os
@@ -37,6 +38,17 @@ case "$1 $2" in "auth token") echo bot-token; exit 0 ;; esac
 echo "gh $* (token ${GH_TOKEN:-none})" >> "$BOSUN_ROOT/acts"
 ''',
 }
+
+
+def with_plans(to, *jobs):
+    """A copy of the samples in the folder to, its plans queue holding the jobs given as (id, state, label)."""
+    shutil.copytree(SAMPLES, to)
+    with open(os.path.join(to, 'tsp', 'plans-l.txt'), 'w') as f:
+        f.write('ID   State      Output               E-Level  Times(r/u/s)   Command [run=1/1]\n')
+        for i, state, label in jobs:
+            out = {'queued': '(file)', 'running': '/var/tmp/bosun/ts-out.P'}.get(state, '/var/tmp/bosun/ts-out.P 0 9.00/0.10/0.20')
+            f.write(f'{i:<4} {state:<10} {out} [{label}]/home/user/.local/bin/bosun run-plan {label} {label[5:]}-sample-plan\n')
+    return to
 
 
 class Stop(unittest.TestCase):
@@ -123,7 +135,23 @@ class Stop(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn('wb stop (fa1k3n/watchbill#534)', r.stderr)
         self.assertIn('bosun attach plan-20, then /exit', r.stderr)
+        self.assertIn('plan-20 is a running planner round of wb', r.stderr)
         self.assertEqual((self.acts(), self.logged()), ([], before))
+
+    def plans(self, *jobs):
+        return with_plans(os.path.join(self.root, 'samples'), *jobs)
+
+    def test_a_queued_planner_job_is_taken_out_of_the_queue(self):
+        s = self.plans((3, 'running', 'plan-20'), (4, 'queued', 'plan-21'))
+        r = self.stop('p4', BOSUN_TEST_SAMPLES=s)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'stopped p4 plan-21: taken out of the queue\n', ''))
+        self.assertEqual(self.acts(), ['tsp plans -r 4'])
+        self.assertEqual(self.logged()[-1], 'plan-21: p4 stopped by the owner, from the command line: taken out of the queue')
+
+    def test_a_finished_planner_job_is_said_to_be_finished(self):
+        r = self.stop('p2', BOSUN_TEST_SAMPLES=self.plans((2, 'finished', 'plan-19')))
+        self.assertEqual((r.returncode, r.stderr), (1, 'bosun stop: p2 plan-19 is finished, not running or queued\n'))
+        self.assertEqual(self.acts(), [])
 
     def test_a_finished_job_or_none_or_a_wrong_word(self):
         self.assertEqual(self.stop('b6').returncode, 1)
@@ -219,6 +247,31 @@ class StopOverHttp(unittest.TestCase):
         code, a = self.post('/api/stop/plans/3', 'Bearer sekret')
         self.assertEqual(code, 409)
         self.assertIn('wb stop', a['error'])
+
+    def test_bosun_stop_itself_takes_a_queued_planner_job_out_and_refuses_a_running_one(self):
+        # bosun itself, not a stand-in, over a task-spooler that is one.
+        d = tempfile.mkdtemp(dir=self.dir)
+        for name, text in FAKES.items():
+            os.makedirs(os.path.join(d, 'bin'), exist_ok=True)
+            with open(os.path.join(d, 'bin', name), 'w') as f:
+                f.write(text)
+            os.chmod(os.path.join(d, 'bin', name), 0o755)
+        root = os.path.join(d, 'root')
+        shutil.copytree(os.path.join(SAMPLES, 'watch'), os.path.join(root, 'watch'))
+        self.token('sekret')
+        env = {'PATH': os.path.join(d, 'bin') + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': d, 'BOSUN_ROOT': root,
+               'BOSUN_WEB_DIR': WEB, 'BOSUN_REPO': 'example/repo', 'BOSUN_BOT': 'the-bot',
+               'BOSUN_TEST_SAMPLES': with_plans(os.path.join(d, 'samples'), (3, 'running', 'plan-20'), (4, 'queued', 'plan-21'))}
+        with mock.patch.object(server, 'BOSUN', BOSUN), mock.patch.object(server, 'STOP_ANSWER', 20), mock.patch.dict(os.environ, env):
+            self.assertEqual(self.post('/api/stop/plans/4', 'Bearer sekret'),
+                             (200, {'message': 'stopped p4 plan-21: taken out of the queue'}))
+            code, a = self.post('/api/stop/plans/3', 'Bearer sekret')
+        self.assertEqual(code, 409)
+        self.assertIn('p3 plan-20 is a running planner round of wb', a['error'])
+        with open(os.path.join(root, 'acts')) as f:
+            self.assertEqual(f.read(), 'tsp plans -r 4\n')
+        with open(os.path.join(root, 'watch', 'watch.log')) as f:
+            self.assertRegex(f.read().splitlines()[-1], r'plan-21: p4 stopped by the owner, from the page at 127\.0\.0\.1: taken out of the queue$')
 
     def test_a_session_still_ending_is_said_to_be_under_way(self):
         self.token('sekret')

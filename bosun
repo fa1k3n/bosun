@@ -33,7 +33,8 @@
 #                                       running session cleanly, /exit sent to its window, and hard (tsp -k, its window
 #                                       killed) only if it has not ended within a minute; a queued job taken out of the
 #                                       queue (tsp -r), and a queued issue's session also unassigned from the bot, which
-#                                       comments [dequeued]. A planner round is refused: wb stop ends it. Each stop is a
+#                                       comments [dequeued]. A planner job is stopped only while it is queued: a running
+#                                       round is refused, wb stop ends it. Each stop is a
 #                                       line in the watcher's log. l:<label> is the caller's long-running job (l:<user>:<label>
 #                                       another person's): its unit is stopped; its record stays, and it shows as not running
 # bosun clear                           forget the finished jobs of the three queues
@@ -580,8 +581,8 @@ prune_logs() {
 }
 
 # bosun stop: a build or a session, running or queued; the page's Stop button runs this too, with BOSUN_STOP_FROM saying
-# from which address. A planner round is wb's to stop. Each stop is a line in the watcher's log: the job, where it came
-# from, and the time.
+# from which address. A planner job is taken out of the queue while it is queued (#174); once it runs, its round is wb's to
+# stop. Each stop is a line in the watcher's log: the job, where it came from, and the time.
 stop() {
   dry=0; j=${1:-}; id=${j#?}; usage='bosun stop <b|s|p><id>|l:[<user>:]<label>'
   case $j in l:*) stop_long "${j#l:}"; return ;; esac
@@ -589,8 +590,8 @@ stop() {
   case $id in ''|*[!0-9]*) echo "$usage" >&2; return 2 ;; esac
   case $j in b*) sock=$B ;; s*) sock=$S ;; *) sock=$P ;; esac
   find_job "$sock" "$id" || { echo "bosun stop: no job $j" >&2; return 1; }
-  case $j in p*)
-    echo "bosun stop: $j ${job_label:-plan-<n>} is a planner round of wb: it is stopped through wb stop (fa1k3n/watchbill#534), which records the round as cancelled and takes its work back. Until then, end it by hand: bosun attach ${job_label:-plan-<n>}, then /exit." >&2
+  case $j:$job_state in p*:running)
+    echo "bosun stop: $j ${job_label:-plan-<n>} is a running planner round of wb: it is stopped through wb stop (fa1k3n/watchbill#534), which records the round as cancelled and takes its work back. Until then, end it by hand: bosun attach ${job_label:-plan-<n>}, then /exit." >&2
     return 1 ;;
   esac
   case $job_state in running|queued) ;; *) echo "bosun stop: $j ${job_label:-} is $job_state, not running or queued" >&2; return 1 ;; esac
@@ -600,7 +601,7 @@ stop() {
     q "$sock" -r "$id" > /dev/null || { echo "bosun stop: $j $name could not be taken out of the queue (has it just started?)" >&2; return 1; }
     log "$name: $j stopped $who: taken out of the queue"
     echo "stopped $j $name: taken out of the queue"
-    case $j in b*) return 0 ;; esac
+    case $j in s*) ;; *) return 0 ;; esac
     # A queued issue's session: its tracker's bot is unassigned, so that the watcher does not queue it again, and says
     # so on the issue, in the issue's own tracker (#132).
     load_trackers

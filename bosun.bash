@@ -13,6 +13,8 @@ _bosun_jobs() {
   _bosun_list sessions | awk '$2 != "finished" { print "s" $1 }'
   _bosun_list plans | awk '$2 != "finished" { print "p" $1 }'
 }
+# What bosun stop takes: a planner job only while it is queued (#174).
+_bosun_stoppable() { _bosun_jobs | grep -v '^p'; _bosun_list plans | awk '$2 == "queued" { print "p" $1 }'; }
 _bosun_waiting() { for s in builds sessions plans; do _bosun_list "$s" | awk '$2 == "queued"' | _bosun_label; done; }
 _bosun_labels() {
   for s in builds sessions plans; do
@@ -35,7 +37,7 @@ _bosun() {
           else COMPREPLY=($(compgen -W "$(_bosun_waiting)" -- "$cur")); fi ;;
     attach) COMPREPLY=($(compgen -W "-r $(_bosun_windows)" -- "$cur")) ;;
     out) COMPREPLY=($(compgen -W "-f $(_bosun_jobs)" -- "$cur")) ;;
-    stop) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(_bosun_jobs | grep -v '^p') $(_bosun_long)" -- "$cur")) ;;
+    stop) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$(_bosun_stoppable) $(_bosun_long)" -- "$cur")) ;;
     session|run) case ${COMP_WORDS[COMP_CWORD-1]} in
            --on) COMPREPLY=($(compgen -W "$(_bosun_backends)" -- "$cur")) ;;
            --needs|--label) ;;

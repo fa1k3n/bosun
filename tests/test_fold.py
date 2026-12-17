@@ -63,10 +63,19 @@ class Text(unittest.TestCase):
         self.assertIn("`${x.n} earlier builds, ${x.failed ? x.failed + ' failed' : 'all ok'}`", function(self.js, 'foldRow'))
         self.assertIn('foldEarlier(', function(self.js, 'arrange'))
 
-    def test_stop_shows_only_with_a_token_set_and_never_for_a_planner_round(self):
-        b = function(self.js, 'stopButton')
-        self.assertIn('state.stop', b)
-        self.assertIn("['builds', 'sessions'].includes(queue)", b)
+    @unittest.skipUnless(NODE, 'node is not installed')
+    def test_stop_shows_only_with_a_token_set_and_for_a_planner_job_only_while_it_is_queued(self):
+        lib = 'const esc = String;\n' + function(self.js, 'stopButton')
+        jobs = [(q, w) for q in ('builds', 'sessions', 'plans', 'held') for w in ('running', 'queued', 'history', '')]
+        for token in (True, False):
+            out = subprocess.run([NODE, '-e', f'let state = {{ stop: {json.dumps(token)} }};\n{lib}\nprocess.stdout.write(JSON.stringify('
+                                  f'{json.dumps(jobs)}.filter(([q, w]) => stopButton(q + "/4", q, w))))'],
+                                 capture_output=True, text=True, check=True).stdout
+            self.assertEqual([tuple(j) for j in json.loads(out)],
+                             [('builds', 'running'), ('builds', 'queued'), ('sessions', 'running'), ('sessions', 'queued'),
+                              ('plans', 'queued')] if token else [])
+
+    def test_stop_asks_the_server(self):
         do = function(self.js.replace('async function doStop', 'function doStop'), 'doStop')
         self.assertIn("await ask('POST', '/api/stop/' + s.key, t)", do)
         self.assertIn("'/api/stop/' + s.key", do)

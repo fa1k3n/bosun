@@ -97,7 +97,7 @@ model {
     stop = route 'POST /api/stop/<queue>/<id>' {
       #act
       technology 'no body'
-      description 'Runs bosun stop <b|s|p><id> (a planner round is refused). Guard: the token, or an owner by Access'
+      description 'Runs bosun stop <b|s|p><id> (a running planner round is refused). Guard: the token, or an owner by Access'
     }
 
     move = route 'POST /api/move/<queue>/<id>/<before|after>/<id>' {

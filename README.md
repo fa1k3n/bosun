@@ -101,15 +101,15 @@ as long as task-spooler keeps the job (`BOSUN_KEEP`, or until `bosun clear`), an
 queue does not answer, nothing is removed. `buildwait` says the build's id on standard error, and the brief asks
 sessions not to redirect a build and to read its log with `bosun out b<id>`.
 
-**Stopping a job** (#62). `bosun stop <b|s><id>` stops a build or a session, running or queued; the dashboard's Stop
+**Stopping a job** (#62). `bosun stop <b|s|p><id>` stops a build or a session, running or queued; the dashboard's Stop
 button runs the same. A running build is stopped at once (`tsp -k`); its log is kept, and its last line says it was
 stopped, by whom and when. A running session is ended cleanly: what it is doing is interrupted (Escape), `/exit` is sent
 to its window, and the window is closed once its command has ended (`/exit` ends Claude Code), which ends the job; only where it has not ended
 within a minute (`BOSUN_STOP_WAIT`, 60 seconds) is it stopped hard, `tsp -k` of its job and then its window killed. A
 queued job is taken out of the queue (`tsp -r`); a queued issue's session is also unassigned from the bot, so that the
-watcher does not queue it again, and the bot comments `[dequeued] … stopped by the owner` on the issue. A planner round
-(`p<id>`) is refused: it is stopped through `wb stop` (fa1k3n/watchbill#534), which records the round as cancelled and
-takes its work back; until then, end it by hand with `bosun attach plan-<n>`, then `/exit`. Every stop is a line in the
+watcher does not queue it again, and the bot comments `[dequeued] … stopped by the owner` on the issue. A planner
+job (`p<id>`) is taken out of the queue while it is queued (#174); a running round is refused: it is stopped through
+`wb stop` (fa1k3n/watchbill#534), which records the round as cancelled and takes its work back; until then, end it by hand with `bosun attach plan-<n>`, then `/exit`. Every stop is a line in the
 watcher's log: the job, where it came from (the command line, or the page and its address), and the time.
 
 **A command run through the queue** (#128). `bosun run [--on <backend>] [--needs <word>,…] -- <command…>` runs a
@@ -883,8 +883,8 @@ as before. `bosun` lists a finished build the same way: `exit 101`, `stopped`, `
 build's log is unchanged: its failure is still shown first.
 
 **Stop** (#62). Where a token is set, each running or queued build and session has a Stop button, on its row and in
-its pane; a planner round has none. A dialog says what is lost ("s55 issue-660 has run 40m; what it has not committed is
-lost") and asks the token once, as the settings do. The page runs `bosun stop` (see above), and the watcher's log has the
+its pane; a planner job has one only while it is queued (#174). A dialog says what is
+lost ("s55 issue-660 has run 40m; what it has not committed is lost") and asks the token once, as the settings do. The page runs `bosun stop` (see above), and the watcher's log has the
 address it came from.
 
 **Moving a waiting job** (#72). Where a token is set, each waiting job in Queued has a grip: drag it up or down among

@@ -1315,10 +1315,11 @@ function withStop(cells, x) {
 }
 
 // ---- stopping a build or a session (#62): only where the server has a token set; the server runs bosun stop ----
-// A planner round has no Stop: it is stopped through wb stop (fa1k3n/watchbill#534). A confirm dialog says what is lost;
-// the token is asked there once, as the settings ask it, and kept in this browser.
+// A planner job has one only while it is queued (#174): a running round is stopped through wb stop (fa1k3n/watchbill#534).
+// A confirm dialog says what is lost; the token is asked there once, as the settings ask it, and kept in this browser.
 function stopButton(key, queue, where) {
-  if (!(state && state.stop) || !['builds', 'sessions'].includes(queue) || !['running', 'queued'].includes(where)) return '';
+  const from = { builds: ['running', 'queued'], sessions: ['running', 'queued'], plans: ['queued'] }[queue] || [];
+  if (!(state && state.stop) || !from.includes(where)) return '';
   return `<button type="button" data-stop="${esc(key)}" data-where="${where}" title="Stop it" class="rounded border border-rose-900 px-1.5 text-[11px] leading-5 text-rose-300 hover:bg-rose-950 max-md:min-h-11 max-md:px-3">Stop</button>`;
 }
 function stopText(j, where) {

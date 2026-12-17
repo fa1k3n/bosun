@@ -91,7 +91,10 @@ class Plans(Base):
         r = self.bosun('run-plan', 'plan-20', '20-some-plan')
         self.assertEqual(r.returncode, 0, r.stderr)
         typed = [a for a in self.acts() if a.startswith('tmux send-keys')]
-        self.assertEqual(typed, ['tmux send-keys -t @3 -l wb start planner 20-some-plan', 'tmux send-keys -t @3 Enter'])
+        self.assertEqual(len(typed), 2, typed)
+        self.assertEqual(typed[1], 'tmux send-keys -t @3 Enter')
+        # under a sh that writes its exit status down (#173), and nothing else
+        self.assertRegex(typed[0], r"^tmux send-keys -t @3 -l sh -c '[^']*' \S+ wb start planner 20-some-plan$")
 
 
 class Help(Base):

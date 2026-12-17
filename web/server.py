@@ -323,10 +323,11 @@ def slots():
     return _slots['v']
 
 
-def capture(label):
-    """The lines of a session's window, with their colours, as tmux shows them; None where it has none."""
+def capture(label, at=None):
+    """The lines of a session's window, with their colours, as tmux shows them; None where it has none. at: the window's
+    number, where its name may be another's."""
     try:
-        r = subprocess.run(['tmux', 'capture-pane', '-p', '-e', '-t', f'watchbill:{label}'],
+        r = subprocess.run(['tmux', 'capture-pane', '-p', '-e', '-t', at or f'watchbill:{label}'],
                            capture_output=True, text=True, errors='replace', timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -388,6 +389,34 @@ def windows():
         return set(r.stdout.split())
     except (OSError, subprocess.TimeoutExpired):
         return set()
+
+
+def window_ids():
+    """The windows of tmux's server, "<its pid> <window's number>" each, as bosun's window_there reads them."""
+    try:
+        r = subprocess.run(['tmux', 'list-windows', '-a', '-F', '#{pid} #{window_id}'], capture_output=True, text=True,
+                           timeout=5)
+        return set(r.stdout.splitlines())
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+
+
+def left_open(plans):
+    """The finished jobs of the plans queue whose window is still open (#173), {id: the window's number}, from the record
+    bosun keeps of a round, <label>-p<id>.round: "<start> <tmux server's pid> <window> <plan> <when its job ended>"."""
+    kept = {}
+    for j in plans:
+        if j['state'] != 'finished' or not PLAIN_LABEL.match(j['label'] or ''):
+            continue
+        try:
+            with open(f"{W}/{j['label']}-p{j['id']}.round", encoding='utf-8', errors='replace') as f:
+                r = f.read().split()
+        except OSError:
+            continue
+        if len(r) == 5:
+            kept[j['id']] = (f'{r[1]} {r[2]}', r[2])
+    there = window_ids() if kept else ()
+    return {i: w for i, (key, w) in kept.items() if key in there}
 
 
 def tmux_panes():
@@ -1346,11 +1375,41 @@ def question_rows(sessions):
     return rows
 
 
-def waiting(sessions, done, log, issues, now=None):
+def idles(plans):
+    """The running planner rounds whose window has shown no wb start planner and no claude for 10 minutes (#173), as the
+    watcher's pass found it and keeps it in <label>-p<id>.idle until one is seen: {id: since when}."""
+    out = {}
+    for j in plans:
+        if j['state'] != 'running' or not PLAIN_LABEL.match(j['label'] or ''):
+            continue
+        try:
+            with open(f"{W}/{j['label']}-p{j['id']}.idle", encoding='utf-8') as f:
+                out[j['id']] = int(f.read())
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def idle_rows(plans):
+    """A row of Waits for you for each idle planner round (#173), linked to its issue: its job holds the plans queue."""
+    since, rows = idles(plans), []
+    for j in plans:
+        if j['state'] != 'running' or j['id'] not in since:
+            continue
+        n = issue_of(j['label'])
+        rows.append({'queue': 'plans', 'id': j['id'], 'label': j['label'], 'issue': n, 'why': 'idle',
+                     'text': f"idle: no wb start planner runs in its window; look at it: bosun attach {j['label']}",
+                     'url': tracker_of(j['label'])[1] if n else None, 'link': f'#{n}' if n else None,
+                     'stopped': since[j['id']]})
+    return rows
+
+
+def waiting(sessions, done, log, issues, now=None, plans=()):
     """The rows of Waits for you, from the sessions' queue, the finished rows (done: of any queue, the sessions' with
     their outcome), the watcher's log and its issues file. Sets "waits" on each finished session that waits, and
     "waits_aged" on one that has left after 7 days (#99), which History says. A running session at a question in its
-    window (#124) is a row too, from when the watcher saw it, until the dialog is gone."""
+    window (#124) is a row too, from when the watcher saw it, until the dialog is gone; and so is an idle planner round
+    (#173; plans: the plans queue's jobs), until a round is seen in its window or its job ends."""
     now = time.time() if now is None else now
     for d in done:
         if d['queue'] == 'sessions':
@@ -1370,7 +1429,7 @@ def waiting(sessions, done, log, issues, now=None):
         if m:
             starts.append({'id': int(m.group(1)), 'label': ln['name'], 'issue': issue_of(ln['name']), 'start': ln['t']})
     out = for_you(done, starts, issues, KPI_COMMENTS.get(), pr_of, pr_of_report, now, number_gone) + \
-        question_rows(sessions)
+        question_rows(sessions) + idle_rows(plans)
     out.sort(key=lambda w: (w['stopped'] or 0, w['id']), reverse=True)
     return out
 
@@ -1386,7 +1445,7 @@ def for_you_now():
             for j in sessions if j['state'] == 'finished'] + \
         [{'queue': 'sessions', 'id': x['id'], 'label': x['label'], 'issue': issue_of(x['label']), 'start': x['start'],
           'end': x['end'], 'outcome': x['why']} for x in logged_only(sessions, log)]
-    return waiting(sessions, done, log, issues)
+    return waiting(sessions, done, log, issues, plans=tsp_jobs('plans') or [])
 
 
 def outcome(job, log):
@@ -1561,6 +1620,7 @@ def collect():
     build_kinds, plan_median = job_medians(queues)
     does, heavy = doing_now(queues['builds'], now)
     asks = questions(queues['sessions'])
+    idle, opened = idles(queues['plans']), left_open(queues['plans'])
     for q in ('sessions', 'plans', 'builds'):
         for j in queues[q]:
             if j['state'] == 'running':
@@ -1569,6 +1629,8 @@ def collect():
                      'window': j['label'] in wins if q != 'builds' else None}
                 if q == 'sessions' and (j['label'], j['id']) in asks:
                     r['question'] = asks[(j['label'], j['id'])][0]   # it waits for the owner (#124)
+                if q == 'plans' and j['id'] in idle:
+                    r['idle'] = idle[j['id']]   # no round runs in its window, since when (#173)
                 if q != 'builds' and 'caller' not in r:
                     r.update(does.get(f"watchbill:{j['label']}", {}))   # doing: in a few words (#153); wait: #89
                 if 'caller' in r:
@@ -1588,13 +1650,14 @@ def collect():
             elif j['state'] == 'finished':
                 done.append({**base(j), 'start': j.get('start'), 'end': j.get('end'), 'run': j.get('run'),
                              'exit': j.get('exit'), 'outcome': outcome(j, log) if q != 'builds' else None,
-                             **({'fault': fault(j, log)} if q == 'builds' else {})})
+                             **({'fault': fault(j, log)} if q == 'builds' else {}),
+                             **({'window_open': True} if q == 'plans' and j['id'] in opened else {})})
     for x in logged:
         done.append({**base(x), 'start': x['start'], 'end': x['end'], 'run': int(x['end'] - x['start']),
                      'exit': None, 'outcome': x['why'], 'source': 'log'})
     done.sort(key=lambda x: (x.get('end') or 0, x['id']), reverse=True)
     # Waits for you (#83): of every finished session, before History is cut to its rows; History keeps them too.
-    for_you_ = waiting(queues['sessions'], done, log, issues, now)
+    for_you_ = waiting(queues['sessions'], done, log, issues, now, queues['plans'])
     done = done[:HISTORY_ROWS]
     for d in done:
         d['failed'] = failed(d)   # the log tells no exit: a session it saw end is done, unless it was killed or waits for the owner
@@ -1741,6 +1804,8 @@ def detail(queue, ident):
                 job['backend'] = remote[0]
                 job['attach'] = attach_line(remote[1], j['label'])
                 job['window_open'] = capture_on(remote[1], j['label']) is not None
+            elif queue == 'plans' and j['state'] == 'finished':   # a later round's window has the same name (#173)
+                job['window_open'] = ident in left_open([j])
             else:
                 job['window_open'] = j['label'] in windows()
             if j['state'] == 'running':
@@ -1835,7 +1900,8 @@ def job_log(queue, ident, start=0):
         return d   # a run (#128): its output is in its caller's terminal, not in a window
     if queue != 'builds':
         remote = remote_of(queue, ident) if j['state'] == 'running' else None   # on a backend over ssh (#126)
-        got = None if j['state'] != 'running' else capture_on(remote[1], j['label']) if remote else capture(j['label'])
+        at = left_open([j]).get(ident) if queue == 'plans' else None   # its round ended, its window did not (#173)
+        got = capture(j['label'], at) if at else None if j['state'] != 'running' else capture_on(remote[1], j['label']) if remote else capture(j['label'])
         ask = question.find(got) if got is not None else None
         if ask is not None:   # a question waits (#124): the dialog as the window shows it, and how to answer it
             got = got[ask['top']:ask['foot'] + 1]

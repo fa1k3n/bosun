@@ -863,7 +863,8 @@ function outcomePill(j) {
   // a session ended on a report that waits for the owner (#76): marked, with the report's first lines on hover; one
   // whose label names no issue says "left after 7 days" once it has left Waits for you on that (#99), in slate
   const m = j.waits_aged ? ['left after 7 days', 'bg-slate-800 text-slate-400'] : ['waits for you', 'bg-amber-950 text-amber-300'], w = j.waits != null ? ` <span class="rounded px-1.5 py-0.5 text-[11px] cursor-help ${m[1]}" title="${esc(j.waits)}">${esc(m[0])}</span>` : '';
-  return (o ? pill(o, bad ? 'bg-rose-950 text-rose-300' : 'bg-slate-800 text-slate-300') : '') + w;
+  return (o ? pill(o, bad ? 'bg-rose-950 text-rose-300' : 'bg-slate-800 text-slate-300') : '') + w +
+    (j.window_open ? ' ' + pill('ended, window left open', 'bg-slate-800 text-slate-400') : '');   // a planner round's, its job ended with it (#173)
 }
 // Why a job failed (#159), short, beside its outcome: the fault of the machine that ended a build (#78), else the exit of
 // a session or planner round, else, where its exit is gone with its queue's entry, that it was killed for memory (#155);
@@ -1148,7 +1149,7 @@ function runningCells(x) {
   if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', tokensCell(j), loadCell(j, true), outcomePill(j)]);
   if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
   return head.concat([since(j.start), barCell(j), etaCell(j), tokensCell(j), loadCell(j),
-    (j.question ? pill('waits for you', 'bg-amber-950 text-amber-300') : j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
+    (j.question ? pill('waits for you', 'bg-amber-950 text-amber-300') : j.idle ? pill('idle', 'bg-orange-950 text-orange-300') : j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
 }
 // What a running session or planner round does, in a few words, and for how long, from the server's look at its process
 // tree (#153); nothing where it cannot be told. In a row a line of its own in the Activity cell, beginning where the name
@@ -1175,7 +1176,7 @@ function historyCells(x) {
 // for_you works it out each time). A row: the session, its decision in one line, a link to the comment or the pull
 // request, and since when; a click on it opens the session in the pane, as its row in History does. ----
 const WHY = { report: 'its report', 'changes requested': 'a review requests changes', comment: 'its last [session] comment',
-  question: 'a question in its window (#124)' };
+  question: 'a question in its window (#124)', idle: 'its window, where no round runs (#173)' };
 function waitsRows(list) {
   // on a phone (#92) a row is 44 px high, its decision is cut with an ellipsis, and when it stopped is for the wide page
   const narrow = [' max-md:whitespace-nowrap max-md:py-0', ' max-md:w-full max-md:max-w-0 max-md:truncate max-md:py-0',
@@ -2325,7 +2326,8 @@ function renderDetail(d) {
     ['Queued', at(d.enqueued)], ['Started', at(d.start)], ['Ended', at(d.end)],
     ['Length', len != null ? dur(len) : ''],
     ['Outcome', (d.queue === 'builds' ? buildEnd(d) : d.outcome ? esc(d.outcome) : d.exit != null ? (d.exit === '0' ? 'done' : `failed (${esc(d.exit)})`) : '') +
-      (d.waits != null ? ' ' + (d.waits_aged ? pill('left after 7 days', 'bg-slate-800 text-slate-400') : pill('waits for you', 'bg-amber-950 text-amber-300')) : '')],
+      (d.waits != null ? ' ' + (d.waits_aged ? pill('left after 7 days', 'bg-slate-800 text-slate-400') : pill('waits for you', 'bg-amber-950 text-amber-300')) : '') +
+      (d.queue === 'plans' && d.state === 'finished' && d.window_open ? ' ' + pill('ended, window left open', 'bg-slate-800 text-slate-400') : '')],
     ['Plan', d.plan ? `<code class="text-xs">${esc(d.plan)}</code>` : ''],
     ['Command', d.cmd ? `<code class="break-all text-xs text-slate-400">${esc(d.cmd)}</code>` : ''],
   ]);

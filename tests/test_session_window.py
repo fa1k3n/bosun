@@ -35,6 +35,13 @@ case $1 in
               echo "@3 4242 4000" ;;
 esac
 '''
+# wb start planner: it says what it was asked, and the round runs until its window is gone, or the file round-ends holds its
+# exit status (#173).
+WB = '''#!/bin/sh
+echo "wb $*" > "$BOSUN_ROOT/wb-ran"
+until [ -s "$BOSUN_ROOT/round-ends" ]; do sleep 0.1; done
+exit "$(cat "$BOSUN_ROOT/round-ends")"
+'''
 GONE = 'no server running on /tmp/tmux-1000/default'
 DENIED = 'error connecting to /tmp/tmux-1000/default (Permission denied)'
 
@@ -45,7 +52,7 @@ class Base(test_run.Base):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        for name, text in (('ssh', SSH), ('wb', '#!/bin/sh\necho "wb $*" > "$BOSUN_ROOT/wb-ran"\n'), ('tmux', cls.TMUX)):
+        for name, text in (('ssh', SSH), ('wb', WB), ('tmux', cls.TMUX)):
             p = os.path.join(cls.bin, name)
             if text is None:
                 os.unlink(p)
@@ -104,8 +111,9 @@ class Base(test_run.Base):
             return f.read()
 
 
-@unittest.skipUnless(TMUX, 'tmux is not installed')
-class Made(Base):
+class Real(Base):
+    """Against a real tmux, with servers of the test's own."""
+
     def tearDown(self):
         # the servers of this test alone, each by its socket; their windows gone, the jobs end
         for where in ('here', 'laptop'):
@@ -150,6 +158,9 @@ class Made(Base):
         with open(p) as f:
             return f.read()
 
+
+@unittest.skipUnless(TMUX, 'tmux is not installed')
+class Made(Real):
     def test_with_no_server_a_session_makes_watchbill_with_home_and_runs(self):
         self.assertFalse(os.path.exists(self.socket()))
         job = self.session('look-1', 'sh', '-c', 'echo "$BOSUN_SESSION in $(pwd)" > "$HOME/ran"')

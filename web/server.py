@@ -2102,9 +2102,9 @@ def about():
 
 def stop_job(auth, queue, ident, addr):
     """Stop a build or a session, running or queued, with bosun stop: (HTTP status, answer). It needs the token, as the
-    settings do. bosun stop writes the stop to the watcher's log, with the address it came from; a planner round is
-    refused there. A session's clean end can take up to a minute: past STOP_ANSWER seconds, the page is told it is
-    under way, and bosun stop goes on."""
+    settings do. bosun stop writes the stop to the watcher's log, with the address it came from; a planner job is
+    taken out of the queue while it is queued, and a running round is refused there (#174). A session's clean end can take
+    up to a minute: past STOP_ANSWER seconds, the page is told it is under way, and bosun stop goes on."""
     no = token_refusal(auth, 'stopping')
     if no:
         return no

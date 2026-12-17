@@ -219,7 +219,7 @@ wrongly. The command acts as whoever runs it; no word checks a role.
 | `show` (and no word, `-v`, `-f`, a queue, a state, a word) | What runs and waits, one line a job, with the ETA; sessions outside the queues; windows |
 | `out [-f]` | A build's log, or a window's last lines |
 | `attach [-r]` | Into a session's window, here or over ssh |
-| `stop` | Stops a build or a session, or with `l:[<user>:]<label>` a long-running job; refuses a planner round |
+| `stop` | Stops a build or a session, or with `l:[<user>:]<label>` a long-running job; a planner job only while it is queued |
 | `clear` | Forgets the finished jobs of the three queues |
 | `move` | A waiting job to the front, or before or after another |
 | `build`, `buildwait` | Queues a heavy build, with `--on` and `--needs`; `buildwait` waits for it |

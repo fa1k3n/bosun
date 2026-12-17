@@ -281,7 +281,7 @@ class Text(unittest.TestCase):
     def test_a_drop_posts_the_move_with_the_token(self):
         s = function(self.js, 'sendMove')
         self.assertIn("'/api/move/'", s)
-        self.assertIn("Authorization: 'Bearer '", s)
+        self.assertIn("await ask('POST', ", s)   # which sends the token as the Bearer (#168, test_access_page.py)
 
     def test_the_drag_follows_the_pointer_and_the_keys(self):
         for text in ("'pointerdown'", "'pointermove'", "'pointerup'", "'pointercancel'", 'e.altKey', "'ArrowUp'", "'ArrowDown'"):

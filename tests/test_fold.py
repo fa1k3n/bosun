@@ -68,7 +68,7 @@ class Text(unittest.TestCase):
         self.assertIn('state.stop', b)
         self.assertIn("['builds', 'sessions'].includes(queue)", b)
         do = function(self.js.replace('async function doStop', 'function doStop'), 'doStop')
-        self.assertIn("'Bearer ' + t", do)
+        self.assertIn("await ask('POST', '/api/stop/' + s.key, t)", do)
         self.assertIn("'/api/stop/' + s.key", do)
         self.assertIn('id="stop-dialog"', read('index.html'))
 

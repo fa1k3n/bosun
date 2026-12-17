@@ -7,7 +7,7 @@ views {
   view index {
     title 'Bosun in its landscape'
     description 'The people, Bosun, and the systems around it'
-    include itAdmin, teamPerson, bosun, wb, forge, pushService, backends, runners, tmux, systemd, host, taskSpooler, gh, firstMate
+    include itAdmin, teamPerson, bosun, wb, forge, pushService, cloudflare, backends, runners, tmux, systemd, host, taskSpooler, gh, firstMate
   }
 
   view containers of bosun {
@@ -15,7 +15,7 @@ views {
     description 'What runs, in which language, and on which machine'
     include itAdmin, teamPerson
     include bosun.command, bosun.queues, bosun.watcher, bosun.server, bosun.page, bosun.installer
-    include wb, forge, pushService, backends, runners, tmux, systemd, host, taskSpooler, gh, wbJsonForms, firstMate
+    include wb, forge, pushService, cloudflare, backends, runners, tmux, systemd, host, taskSpooler, gh, wbJsonForms, firstMate
     style element.tag = #difference {
       color amber
     }
@@ -38,7 +38,7 @@ views {
     include bosun.command, bosun.queues, bosun.watcher, bosun.page, bosun.installer
     include bosun.server.hub, bosun.server.acts, bosun.server.samples, bosun.server.tokens, bosun.server.wbFiles
     include bosun.server.eta, bosun.server.resources, bosun.server.backendRules, bosun.server.runs, bosun.server.kpi
-    include bosun.server.waits, bosun.server.buildlog, bosun.server.notify, bosun.server.webPush, bosun.server.longRules, bosun.server.trackerRules, bosun.server.store
+    include bosun.server.waits, bosun.server.buildlog, bosun.server.notify, bosun.server.webPush, bosun.server.access, bosun.server.longRules, bosun.server.trackerRules, bosun.server.store
     include element.kind = record, element.kind = secret
     include itAdmin, runners, wb, systemd, gh
     style element.tag = #once {
@@ -57,7 +57,7 @@ views {
     description "The page's API, route by route, the command's words, and what Bosun asks of the systems around it"
     include pageApi, pageApi.*, commandWords, wbJsonForms, forgeCalls, tmuxUse, tspUse, pushMessage, statusLine, reportForm
     include bosun.page, bosun.server.handler, bosun.server.acts, bosun.command, bosun.watcher, bosun.queues
-    include wb, gh, tmux, taskSpooler, pushService, runners
+    include wb, gh, tmux, taskSpooler, pushService, cloudflare, runners
     style element.tag = #act {
       color amber
     }
@@ -89,7 +89,7 @@ views {
     }
     group 'Services on the internet' {
       color red
-      include forge, pushService, runners
+      include forge, pushService, cloudflare, runners
     }
   }
 

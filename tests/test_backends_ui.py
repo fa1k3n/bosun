@@ -60,7 +60,7 @@ class Text(unittest.TestCase):
     def test_each_change_posts_with_the_token(self):
         a = function(self.js, 'backendAct')
         self.assertIn("'/api/backend/' + act", a)
-        self.assertIn("Authorization: 'Bearer ' + t", a)
+        self.assertIn("await ask('POST', '/api/backend/' + act, t, body)", a)
         self.assertIn('forgetToken()', a)   # a token refused is forgotten, as the settings do
 
     def test_remove_asks_first(self):

@@ -2,7 +2,8 @@
 
 Bosun's architecture in C4, written in [LikeC4](https://likec4.dev) (#140, line 1 of #139). It is drawn from the code on
 `main` at 9e912bf, and brought to #143: Bosun never starts a model itself, the First Mate leaves it, and a person's
-long-running jobs come in; and to #158: the notifications go by Web Push to each browser, in place of ntfy. Where
+long-running jobs come in; and to #158: the notifications go by Web Push to each browser, in place of ntfy; and to #168:
+an owner by Cloudflare Access, and pairing a device. Where
 the code and an issue's words differ, the code says what is, and the difference is marked.
 Every later issue of #137 and #139 names the elements it changes.
 
@@ -45,6 +46,7 @@ The view `index`.
 | wb | The rules of the work, on the build server and on each backend. Bosun runs it as a process. |
 | GitHub: the forge and the tracker | Issues, pull requests, reviews, the project of defects. The only tracker and forge today, reached through `gh`. |
 | The browsers' push services | Apple's, Mozilla's or Google's: each carries a push to a browser that turned notifications on, on a phone or a desk. A push has no word in it. |
+| Cloudflare Access | Optional: the login in front of the page where it is reached through a Cloudflare Tunnel. It signs who each request is from, and Bosun checks that by the team's public keys (#168). |
 | Backends over ssh | Machines that run sessions and builds. Nothing of Bosun is installed on them. |
 | Model runners | Claude Code, and the runners of the organisation's file. wb starts them for its roles. Bosun never starts one itself: a session runs the command a person or their tracker gives, which may start one. |
 | tmux | The tmux session `watchbill`, here and on each backend: a window for each session and planner round. |
@@ -90,6 +92,7 @@ programs. The view `serverComponents` shows them.
 | Build log | `web/buildlog.py` | |
 | Notification | `web/notify.py` | pass |
 | Web Push | `web/push.py` | |
+| Who a request is from (Cloudflare Access, pairing) | `web/access.py` | |
 | Long-running jobs | `web/longjobs.py` | check, record, state, list, mine |
 | Load of the running jobs | `web/load.py` | |
 | The database of the load | `web/store.py` | |
@@ -143,7 +146,7 @@ place. A secret is marked so.
 | The resources settings | `~/.config/bosun/resources` | changed | the Settings page, IT by hand | Resources |
 | The backends file | `~/.config/bosun/backends` | changed | `bosun backend`, the page | Backends, the completion |
 | The trackers file | `~/.config/bosun/trackers`; briefs in `~/.config/bosun/briefs/<name>.md` | changed | Trackers (`bosun tracker`, the page), the installer once | Trackers, the command, the watcher, the server |
-| web.env (secret) | `~/.config/bosun/web.env` | by hand | IT | systemd, Resources (the token, at each act) |
+| web.env (secret) | `~/.config/bosun/web.env` | by hand | IT | systemd, Resources (the token, the team and the owners, at each act) |
 | push-key.pem (secret) | `~/.config/bosun/push-key.pem` | once | Web Push, where it is first asked for | Web Push: the server (its public half), the watcher's pass |
 | push-subscriptions.json (secret) | `~/.config/bosun/push-subscriptions.json` | changed | Web Push: the server adds a browser; the watcher's pass removes one that is gone, and keeps which rows each is still owed and when each was first sent | Web Push: each pass, and the server for the service worker |
 | The brief of a queued issue | `~/.config/bosun/enqueue.md` | changed by an install | the installer | `bosun enqueue` |
@@ -167,12 +170,15 @@ The view `interfaces`.
 
 Every route of `do_GET` and `do_POST` in `web/server.py`, each an element of "The page's API". A read is open to whoever reaches the port. An act needs
 `Authorization: Bearer <BOSUN_WEB_TOKEN>`, compared in constant time; with no token set, an act is refused (403) and
-the page shows no button for it. No route checks a login, a session, an origin or a role. The role below is the one
+the page shows no button for it. An owner by Cloudflare Access (#168) needs no token: their request carries a JWT that
+Access signed, and counts for an act only with `X-Bosun-Page: 1` and, where it has an `Origin`, the page's own. `allowed()`
+of `web/server.py` is the one place that decides. Every answer forbids a frame (`X-Frame-Options: DENY`,
+`frame-ancestors 'none'`), as a page framed by another site would itself send what its person is led to click. No route checks a session or a role. The role below is the one
 #137 line 4 gives it.
 
 | Element | Role | What it does | Guard today | Role by #137 |
 |---|---|---|---|---|
-| `GET the page files` | read | `/`, `/index.html`, `/app.css`, `/app.js`, `/sw.js`, the two icons, the manifest | none | team |
+| `GET the page files` | read | `/`, `/index.html`, `/app.css`, `/app.js`, `/qr.js`, `/sw.js`, the two icons, the manifest | none | team |
 | `GET /events` | read | The whole state as Server-Sent Events, pushed on each change; and the event `load`, the running jobs' CPU and memory over their whole run (#162). The stream's `id` is when this Bosun started, so that a page knows a restart | none | team |
 | `GET /api/state` | read | The same state once; the page does not call it | none | team |
 | `GET /api/samples` | read | The host's samples, `?hours=` up to 7 days | none | team |
@@ -181,23 +187,26 @@ the page shows no button for it. No route checks a login, a session, an origin o
 | `GET /api/log/<queue>/<id>` | read | A build's log, failure first, or a window's last lines | none | team |
 | `GET /api/log/<queue>/<id>/events` | read | The same as it grows | none | team |
 | `GET /api/log/<queue>/<id>/raw` | read | A build's whole log, as a download | none | team |
-| `GET /api/settings` | read | The settings, the pool among them, what fits, whether a token is set | none | team |
-| `POST /api/settings` | act | Changes `~/.config/bosun/resources` | the token | IT |
-| `POST /api/stop/<queue>/<id>` | act | Runs `bosun stop` | the token | IT |
-| `POST /api/move/<queue>/<id>/<before\|after>/<id>` | act | Runs `bosun move` | the token | IT |
-| `POST /api/backend/<add\|set\|drain\|check\|remove>` | act | Runs `bosun backend` | the token | IT |
-| `POST /api/stop/long/<user>/<label>` | act | Runs `bosun stop l:<user>:<label>` | the token | the person, IT |
-| `POST /api/long/pin` | act | Writes a pin record of a long-running job, `{user, label}` | the token | the person |
-| `POST /api/long/unpin` | act | Writes an unpin record | the token | the person |
+| `GET /api/settings` | read | The settings, the pool among them, what fits, whether whoever asks could act | none | team |
+| `GET /api/who` | read | `{owner, token}`: whether the request is of an owner by Access, and whether a token is set; no email (#168) | none | team |
+| `POST /api/pair/new` | act | Makes a code that gives another device the token: 5 minutes, one use, in memory alone (#168) | the token alone | IT |
+| `POST /api/pair` | act | Gives the token for a good code, `{code}`, and ends it; 410 for any other | the code | whoever has the link |
+| `POST /api/settings` | act | Changes `~/.config/bosun/resources` | the token, or an owner by Access | IT |
+| `POST /api/stop/<queue>/<id>` | act | Runs `bosun stop` | the token, or an owner by Access | IT |
+| `POST /api/move/<queue>/<id>/<before\|after>/<id>` | act | Runs `bosun move` | the token, or an owner by Access | IT |
+| `POST /api/backend/<add\|set\|drain\|check\|remove>` | act | Runs `bosun backend` | the token, or an owner by Access | IT |
+| `POST /api/stop/long/<user>/<label>` | act | Runs `bosun stop l:<user>:<label>` | the token, or an owner by Access | the person, IT |
+| `POST /api/long/pin` | act | Writes a pin record of a long-running job, `{user, label}` | the token, or an owner by Access | the person |
+| `POST /api/long/unpin` | act | Writes an unpin record | the token, or an owner by Access | the person |
 | `GET /api/push` | read | The public key a browser subscribes with, or why there is none | none | team |
 | `GET /api/push/waiting` | read | What the service worker shows on a push: the rows of Waits for you, each with when it was first sent | none | team |
-| `POST /api/push/subscribe` | act | Keeps a browser's address at its push service, `{endpoint}` | the token | the person |
+| `POST /api/push/subscribe` | act | Keeps a browser's address at its push service, `{endpoint}` | the token, or an owner by Access | the person |
 | `GET /api/trackers` | read | The trackers, each with its command and brief, and what is left out | none | team |
 | `GET /api/tracker/brief` | read | A tracker's brief, `?name=` | none | team |
-| `POST /api/tracker/<add\|set\|remove>` | act | Runs `bosun tracker` | the token | IT |
-| `POST /api/tracker/brief` | act | Writes a tracker's brief, the one before kept | the token | IT |
+| `POST /api/tracker/<add\|set\|remove>` | act | Runs `bosun tracker` | the token, or an owner by Access | IT |
+| `POST /api/tracker/brief` | act | Writes a tracker's brief, the one before kept | the token, or an owner by Access | IT |
 | `GET /api/github/accounts` | read | The accounts gh holds, their scopes; never a token | none | IT |
-| `GET\|POST /api/github/connect`, `POST /api/github/<cancel\|repos\|disconnect>` | act | Connect with GitHub: gh's device flow, an account's repositories, a logout | the token | IT |
+| `GET\|POST /api/github/connect`, `POST /api/github/<cancel\|repos\|disconnect>` | act | Connect with GitHub: gh's device flow, an account's repositories, a logout | the token, or an owner by Access | IT |
 
 ### The command's words
 
@@ -278,14 +287,15 @@ The view `trust` groups the elements by where they run and who reaches them.
 | The build server, as one Unix user | Every container but the page, gh and its store, tmux, systemd, wb. A session's command and a long-running job (the First Mate, say) run as this user too, with all its credentials. |
 | In /var/tmp, which every local user reaches | Briefs, reports, the watcher's log, build logs, long-running jobs' records and output. Made with the default umask: other local users may read them, and a report written there ends a session. |
 | Backends, over ssh | Reached with `BatchMode`: never a password. Each keeps its own credentials, set up by the owner. Bosun copies briefs there, never a secret. |
-| Services on the internet | GitHub, the browsers' push services, and the model services the sessions reach. |
+| Services on the internet | GitHub, the browsers' push services, Cloudflare Access, and the model services the sessions reach. |
 
-**Who may do what.** Today there is one shared token, and no person is known.
+**Who may do what.** Today there is one shared token, and no person is known but an owner by Cloudflare Access, where it is set up (#168).
 
 | Who | Today | By #137 lines 4 and 7 |
 |---|---|---|
 | Whoever reaches the page's port | Reads everything: issue titles, report heads, a window's lines, build logs, token figures | No one without a login |
 | Whoever holds the token | Every act of the page; the log says "the page at <address>" | IT: settings, the pool, backends, trackers, stop, hold, drain, requeue; a person: their own long-running jobs |
+| An owner logged in through Cloudflare Access | Every act of the page but pairing a device, from the page itself | As their role |
 | A Unix user on the build server | Every word of `bosun`; the log says "by the owner" | `bosun` acts as that user; an IT word without the role is refused |
 | A team's person | As above, the same as IT | Every view, and their own jobs |
 
@@ -293,7 +303,8 @@ The view `trust` groups the elements by where they run and who reaches them.
 
 | Secret | Lives in | Goes to | Never goes to |
 |---|---|---|---|
-| `BOSUN_WEB_TOKEN` | `web.env`; the server's environment (systemd); the browser's `localStorage` | the `Authorization` header of each act, in plain HTTP | the log, the state, the page's HTML, the forge |
+| `BOSUN_WEB_TOKEN` | `web.env`; the server's environment (systemd); the browser's `localStorage` | the `Authorization` header of each act, in plain HTTP; a device that opens a pairing link, once | the log, the state, the page's HTML, the forge |
+| A pairing code | the server's memory, as a hash, 5 minutes at most; the QR code on the page | the device that opens the link, in its fragment; the body of `POST /api/pair` | the log, an address a browser sends, the state, a file |
 | The key of the pushes | `push-key.pem` | nowhere: its public half goes to each browser and push service | the log, the command's output, the page |
 | Each browser's address at its push service | `push-subscriptions.json`; the browser | its push service, as the address of each POST | the log, the command's output, an answer of the server |
 | The forge's tokens, the owner's and the bot's | gh's store | GitHub; the bot's, into `GH_TOKEN` of one `gh` process | a file of Bosun, the log, a backend |
@@ -307,6 +318,7 @@ The view `trust` groups the elements by where they run and who reaches them.
 | A browser | The server | The whole state, logs and windows; the token on each act | HTTP, in the clear beyond the host |
 | The build server | GitHub | Reads; the bot's comments, which name the build server's short host name | HTTPS, through gh |
 | The build server | Each browser's push service | That something happened, and when, for that browser; Bosun's public key and the project's address. No label, no word | HTTPS, signed |
+| The server | Cloudflare | A request for the team's public keys, once an hour while they serve; before that where a JWT names a key (`kid`) not among them, its signature not yet checked, every 30 seconds at most, as after a fetch that failed | HTTPS |
 | The server | A browser's service worker, on a push | The rows of Waits for you: labels, and a decision or a question in one line | as the page itself: over HTTPS, through whatever proxy or tunnel stands before it, which can read it where it ends the HTTPS |
 | The build server | A backend | Briefs, commands, a window's lines, a report's first 5 lines, a check; its processes' CPU time, memory, names and scopes, every 10 seconds while a job runs there | ssh |
 | The build server | The checkout's origin | A fetch of `refs/watchbill/plans/*` | git |

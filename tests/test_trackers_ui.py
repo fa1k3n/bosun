@@ -64,9 +64,9 @@ class Text(unittest.TestCase):
     def test_each_change_posts_with_the_token(self):
         a = function(self.js, 'trackerAct')
         self.assertIn("'/api/tracker/' + act", a)
-        self.assertIn("Authorization: 'Bearer ' + t", a)
+        self.assertIn("await ask('POST', '/api/tracker/' + act, t, body)", a)
         self.assertIn('forgetToken()', a)
-        self.assertIn("Authorization: 'Bearer ' + t", function(self.js, 'ghAsk'))
+        self.assertIn('await ask(method, path, t', function(self.js, 'ghAsk'))
 
     def test_connect_with_github_and_nothing_of_later_kinds_but_a_line(self):
         r = function(self.js, 'renderTrackers')

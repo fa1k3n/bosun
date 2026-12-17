@@ -228,19 +228,37 @@ def host():
     return mem, os.cpu_count() or 1
 
 
-# ---- the settings' token ----
+# ---- web.env: the token, and who the owners are (access.py) ----
 
-def read_token(text):
-    """BOSUN_WEB_TOKEN of web.env's text (KEY=value lines, as systemd's EnvironmentFile), or None."""
-    tok = None
+def read_env(text, name):
+    """A setting of web.env's text (KEY=value lines, as systemd's EnvironmentFile), or None."""
+    out = None
     for line in text.splitlines():
         line = line.strip()
-        if line.startswith('BOSUN_WEB_TOKEN='):
+        if line.startswith(name + '='):
             v = line.split('=', 1)[1].strip()
             if len(v) >= 2 and v[0] == v[-1] and v[0] in '"\'':
                 v = v[1:-1]
-            tok = v or None
-    return tok
+            out = v or None
+    return out
+
+
+def read_token(text):
+    """BOSUN_WEB_TOKEN of web.env's text, or None."""
+    return read_env(text, 'BOSUN_WEB_TOKEN')
+
+
+def web_env(*names):
+    """Settings of ~/.config/bosun/web.env, read each time (a change needs no restart). The environment's count only where
+    there is no file: systemd gave the server the file as it was at its start, and what is taken out of it is to end."""
+    try:
+        with open(os.path.join(config_dir(), 'web.env'), encoding='utf-8') as f:
+            text = f.read()
+    except FileNotFoundError:
+        return tuple(os.environ.get(n) or None for n in names)
+    except (OSError, ValueError):
+        return (None,) * len(names)
+    return tuple(read_env(text, n) for n in names)
 
 
 def token():

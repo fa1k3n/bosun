@@ -73,15 +73,20 @@ const storedToken = () => kept;
 const forgetToken = () => { kept = ''; loadPush(); };   // it draws the section anew, which loads it again
 const $ = (id) => id === 'token' && typed !== null ? { value: typed } : null;
 const renderPush = () => {};
+const JSON_TYPE = { get: () => 'application/json' };
 let fetch = async (url, init) => {
-  if (url === '/api/push') { if (env.api === null) throw new TypeError('down'); return { ok: true, json: async () => env.api }; }
+  if (url === '/api/push') { if (env.api === null) throw new TypeError('down'); return { ok: true, status: 200, headers: JSON_TYPE, json: async () => env.api }; }
   did.push(['post', url, init.headers.Authorization, JSON.parse(init.body)]);
   if (env.save === null) throw new TypeError('down');
-  return { ok: env.save[0] === 200, status: env.save[0], json: async () => env.save[1] };
+  return { ok: env.save[0] === 200, status: env.save[0], headers: JSON_TYPE, json: async () => env.save[1] };
 };
+let owner = false, known = Promise.resolve();
+const trusted = () => owner || !!storedToken();
+const keepToken = (t) => { if (t) kept = t; };
+const loginOver = () => {};
 const settle = async () => { for (let i = 0; i < 50; i++) await null; };
 '''
-PARTS = ['pushHere', 'pushStatus', 'pushView', 'keyBytes', 'sameKey', 'savePush', 'loadPush', 'subscribePush', 'healPush', 'turnOnPush', 'finishPush', 'turnOffPush',
+PARTS = ['pushHere', 'pushStatus', 'pushView', 'keyBytes', 'sameKey', 'loginPage', 'ask', 'savePush', 'loadPush', 'subscribePush', 'healPush', 'turnOnPush', 'finishPush', 'turnOffPush',
          'paneOfWorker']
 
 
@@ -252,6 +257,16 @@ class Run(unittest.TestCase):
                          ['unsubscribe', ['subscribe', True, True], post])
         for lost in ('env.permission = "default";', 'kept = "";', 'env.api = null;', 'env.api = { key: null, error: "x" };'):
             self.assertEqual(self.run_js(on + f'inBrowser = null; {lost} await healPush(); return did;'), [], lost)
+
+    def test_an_owner_by_access_needs_no_token(self):
+        # #168: known by the login in front of the page, for the tap, for what the load mends and for the section
+        post = ['post', '/api/push/subscribe', None, {'endpoint': 'https://web.push.example/x'}]
+        got = self.run_js('kept = ""; owner = true; await loadPush(); did.length = 0; turnOnPush(); await settle(); const a = [...did], s = pushView().saved;'
+                          'did.length = 0; inBrowser = null; await healPush(); return [a, s, did, kept];')
+        self.assertEqual(got, [['ask', ['subscribe', True, True], post], True, [['subscribe', True, True], post], ''])
+        # the load waits until the page knows who it is
+        got = self.run_js('kept = ""; env.permission = "granted"; inBrowser = sub(); known = settle().then(() => { owner = true; }); await healPush(); return did;')
+        self.assertEqual(got, [post])
 
     def test_turn_off_keeps_it_off(self):
         got = self.run_js('await loadPush(); turnOnPush(); await settle(); await turnOffPush(); did.length = 0; await healPush();'

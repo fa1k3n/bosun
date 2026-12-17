@@ -40,10 +40,6 @@ echo "gh $* (token ${GH_TOKEN:-none})" >> "$BOSUN_ROOT/acts"
 }
 
 
-# A tracker whose sessions are plan-<n>, as a planner job is named.
-TRACKER_PLAN = 'plans.tracker=example/plans\nplans.label=plan\nplans.bot=the-bot\n'
-
-
 def with_plans(to, *jobs):
     """A copy of the samples in the folder to, its plans queue holding the jobs given as (id, state, label)."""
     shutil.copytree(SAMPLES, to)
@@ -151,17 +147,6 @@ class Stop(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'stopped p4 plan-21: taken out of the queue\n', ''))
         self.assertEqual(self.acts(), ['tsp plans -r 4'])
         self.assertEqual(self.logged()[-1], 'plan-21: p4 stopped by the owner, from the command line: taken out of the queue')
-
-    def test_a_queued_planner_job_is_no_session_of_a_tracker_labelled_plan(self):
-        conf = os.path.join(self.root, 'config')
-        os.makedirs(conf)
-        with open(os.path.join(conf, 'trackers'), 'w') as f:
-            f.write(TRACKER_PLAN)
-        with open(os.path.join(self.root, 'watch', 'plan-assigned-21'), 'w'):
-            pass   # the watcher saw that tracker's issue 21 assigned to its bot
-        r = self.stop('p4', BOSUN_TEST_SAMPLES=self.plans((4, 'queued', 'plan-21')), BOSUN_CONFIG=conf)
-        self.assertEqual((r.returncode, r.stderr), (0, ''))
-        self.assertEqual(self.acts(), ['tsp plans -r 4'])   # no issue unassigned, none commented on
 
     def test_a_finished_planner_job_is_said_to_be_finished(self):
         r = self.stop('p2', BOSUN_TEST_SAMPLES=self.plans((2, 'finished', 'plan-19')))

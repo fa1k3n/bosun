@@ -1,6 +1,7 @@
 """The page's service worker (#158), web/sw.js, run in node with stand-ins of what a browser gives it: the push and the
 tap, the caches, the fetch, the registration and the open windows. Whatever happens, a push shows exactly one
 notification: iOS takes the permission from a web app whose push shows none."""
+import hashlib
 import json
 import os
 import shutil
@@ -26,11 +27,12 @@ function world(o = {}) {
     addEventListener: (k, f) => { w.handlers[k] = f; },
     skipWaiting: async () => { w.skipped++; },
     location: { origin: 'https://bosun.example' },
-    registration: { showNotification: async (title, opts) => { if (o.show) o.show(title, opts); w.shown.push({ title, body: opts.body, tag: opts.tag, data: opts.data }); } },
+    registration: { pushManager: { getSubscription: async () => { if (o.subscription === 'broken') broken(); if (o.subscription === 'hangs') await new Promise(() => {}); return o.endpoint ? { endpoint: o.endpoint } : null; } },
+      showNotification: async (title, opts) => { if (o.show) o.show(title, opts); w.shown.push({ title, body: opts.body, tag: opts.tag, data: opts.data }); } },
     clients: { claim: async () => { w.claimed++; },
       matchAll: async (q) => { w.matched = q; return (o.windows || []).map((x) => ({ focus: async () => { if (x === 'stuck') broken(); w.focused++; }, postMessage: (m) => w.posted.push(m) })); },
       openWindow: async (u) => { w.opened.push(u); } } };
-  const context = { self, console, URL, Response, AbortController, Promise, JSON,
+  const context = { self, console, URL, crypto, TextEncoder, Response, AbortController, Promise, JSON,
     caches: { open: async () => { if (o.caches === 'broken') broken(); return cache; } },
     setTimeout: (f, ms) => setTimeout(f, ms / 100), clearTimeout,
     fetch: (url, init) => { w.asked.push({ url: String(url), ...init, signal: !!(init && init.signal) }); return o.fetch(init || {}); } };
@@ -209,6 +211,23 @@ class Worker(unittest.TestCase):
                           'await w.fire("push"); return [tried, w.shown];')
         self.assertEqual(got[0], ['Pull request 12 is ready', 'Bosun'])
         self.plain(got[1])
+
+    def test_a_notice_this_browser_was_not_sent_is_not_shown(self):
+        # each notice names the browsers that were sent it, by a hash of its id and their address that is of no use elsewhere
+        e = 'https://web.push.example/phone'
+        mine, other = (hashlib.sha256(f'notice/abc\n{x}'.encode()).hexdigest() for x in (e, e + '2'))
+        for to, o, want in ([other], '', 'Bosun'), ([], '', 'Bosun'), ([other, mine], '', 'Pull request 12 is ready'), (
+                # where it cannot be known, a notice is not lost
+                [other], ', endpoint: null', 'Pull request 12 is ready'), ([other], ', subscription: "broken"', 'Pull request 12 is ready'), (
+                [other], ', subscription: "hangs"', 'Pull request 12 is ready'), (5, '', 'Pull request 12 is ready'):
+            with self.subTest(to=to, o=o):
+                got = self.shown(f'{{ endpoint: {json.dumps(e)}, fetch: both([], [{{ ...N, to: {json.dumps(to)} }}]){o} }}')
+                self.assertEqual([n['title'] for n in got], [want])
+
+    def test_an_address_with_its_scheme_in_capitals_is_opened(self):
+        got = self.run_js('const w = world({ fetch: both([], [{ ...N, url: "HTTPS://forge.example/x" }]) }); await w.fire("push");'
+                          'await w.click(w.shown[0].data); return w.opened;')
+        self.assertEqual(got, ['HTTPS://forge.example/x'])
 
     def test_a_tap_on_a_notice_opens_its_address_with_a_window_open_or_not(self):
         for windows in ('[]', '[1]'):   # a window of Bosun brought forward would not show the address

@@ -3,6 +3,7 @@ message of one line, and the address a tap opens. Each browser subscribed is sen
 worker fetches the words from GET /api/push/waiting. The words are in memory alone, and never in the log. Asked over HTTP
 of the real Handler; the push service is a stand-in on 127.0.0.1, the config folder and the watcher's log the tests' own."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -17,6 +18,8 @@ from helpers import NOW, eta, server
 from pushstub import SECRET, subscribe
 from test_access import Base, jwt, rsa
 from test_push import Http, push
+import notify
+import test_sw
 
 TOKEN = 's3cret'
 NOTICE = {'title': 'Pull request 12 is ready', 'message': 'feed: two things are left for you', 'url': 'https://forge.example/x/pull/12'}
@@ -94,6 +97,13 @@ class Taken(Notify):
         n, = there[0]
         self.assertEqual({k: n[k] for k in ('title', 'message', 'url', 'sent')}, {**NOTICE, 'title': 'Käytävä 🚢', 'sent': NOW})
         self.assertEqual(self.notices(), there[0])
+
+    def test_it_names_the_browsers_sent_it_and_not_one_that_missed_it(self):
+        s = self.phone(names=('phone', 'ill', 'old'), paths={f'/{SECRET}/ill': 500, f'/{SECRET}/old': 410})
+        self.assertEqual(self.notify()[0], 200)
+        n, = self.notices()
+        self.assertEqual(n.get('to'), [hashlib.sha256(f"{n['id']}\n{s.endpoint('phone')}".encode()).hexdigest()])
+        self.assertNotIn(SECRET, json.dumps(self.waiting()))
 
     def test_each_has_an_id_of_its_own_unlike_a_rows_and_unlike_one_before_a_restart(self):
         self.phone()
@@ -240,6 +250,14 @@ class Refused(Notify):
         self.assertEqual(self.notify({k: v for k, v in NOTICE.items() if k != 'url'})[0], 400)
         self.nothing_came(s)
 
+    def test_a_host_no_browser_takes(self):
+        self.phone()
+        for host in ('256.1.1.1', '1.2.3', 'forge.1', 'forge.0x1', 'a%zz', 'a%41', 'a|b', 'a<b', 'a^b', 'a..b', '[::1%25a]', '[v1.a]', '[::g]', 'xn--a',
+                     'xn--zzzz.example', 'xn--abc-', 'forge.example:99999', '.'):
+            with self.subTest(host=host):
+                self.assertEqual(self.notify(url=f'https://{host}/x')[0], 400)
+        self.assertEqual(self.notify(url='HTTPS://Forge.Example/x')[0], 200)
+
 
 class Kept(Notify):
     def test_the_last_50_the_newest_first(self):
@@ -337,6 +355,112 @@ class Said(Notify):
             self.assertEqual(self.notify()[0], 200)
         self.assertIn('could not be logged', err.getvalue())
         self.assertNotIn(NOTICE['title'], err.getvalue())
+
+
+@unittest.skipUnless(test_sw.NODE, 'node is not installed')
+class EndToEnd(Notify):
+    """The watcher's pass, the server and the worker of each browser together: each push is shown as what it was for."""
+
+    def setUp(self):
+        super().setUp()
+        self.patch(server, 'NOTICES', push.Notices())   # by the clock the watcher's pass has
+        self.patch(server, 'LOG', server.Reread(self.log, eta.parse_log))
+        self.stopped, self.got = int(time.time()) - 60, []
+        self.s = self.phone(names=('phone', 'desk'), seen=self.pushed)
+        self.store = {}
+
+    def row(self, i, label):
+        return {**ROW, 'id': i, 'label': label, 'stopped': self.stopped}
+
+    def pushed(self, path):
+        """A push has come to a browser's service: where it takes it, what the page then has for the worker is kept."""
+        if path not in self.s.paths:
+            self.got.append((path, self.ask('/api/push/waiting')[2].decode()))
+
+    def out(self, name):
+        self.s.paths[f'/{SECRET}/{name}'] = 503
+
+    def back(self, name):
+        del self.s.paths[f'/{SECRET}/{name}']
+
+    def watch(self):
+        """A pass of the watcher, its lines in the log."""
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            notify.run(False)
+        with open(self.log, 'a', encoding='utf-8') as f:
+            for ln in said.getvalue().splitlines():
+                f.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 1))} {ln}\n')
+
+    def shows(self, name):
+        """What this browser's worker shows for the pushes its service took since it was last asked, one title each."""
+        path = f'/{SECRET}/{name}'
+        took = [json.loads(body) for p, body in self.got if p == path]
+        self.got = [x for x in self.got if x[0] != path]
+        shown, self.store[name] = test_sw.Worker().run_js(
+            'const store = new Map(%s), took = %s, w = world({ store, endpoint: %s, fetch: async () => new Response(JSON.stringify(took.shift())) });'
+            'for (let n = took.length; n > 0; n--) await w.fire("push"); return [w.shown.map((x) => x.title), [...store]];'
+            % (json.dumps(self.store.get(name, [])), json.dumps(took), json.dumps(self.s.endpoint(name))))
+        return shown
+
+    def test_a_notice_one_browser_missed_takes_the_place_of_no_row_there(self):
+        self.rows = lambda: [self.row(48, 'issue-10')]
+        self.out('phone')
+        self.watch()
+        self.assertEqual((self.shows('desk'), self.shows('phone')), (['issue-10'], []))
+        self.assertEqual(self.notify()[0], 200)
+        self.assertEqual((self.shows('desk'), self.shows('phone')), ([NOTICE['title']], []))
+        self.back('phone')
+        self.watch()
+        self.assertEqual((self.shows('desk'), self.shows('phone')), ([], ['issue-10']))
+        self.watch()
+        self.assertEqual(self.got, [])   # nothing is owed
+        self.assertEqual(self.notify(title='the next')[0], 200)
+        self.assertEqual((self.shows('desk'), self.shows('phone')), (['the next'], ['the next']))
+
+    def test_several_rows_and_notices_with_one_browser_out(self):
+        self.rows = lambda: [self.row(48, 'issue-10')]
+        self.out('phone')
+        self.watch()
+        self.notify(title='missed')
+        self.rows = lambda: [self.row(49, 'issue-11'), self.row(48, 'issue-10')]
+        self.watch()
+        self.assertEqual(self.shows('desk'), ['issue-10', 'missed', 'issue-11'])
+        self.assertEqual(self.shows('phone'), [])
+        self.back('phone')
+        self.notify(title='taken')
+        self.watch()
+        self.assertEqual(self.shows('phone'), ['taken', 'issue-11', 'issue-10'])
+        self.assertEqual(self.shows('desk'), ['taken'])
+
+    def test_every_row_comes_to_the_browser_that_was_out(self):
+        self.rows = lambda: [self.row(49, 'issue-11'), self.row(48, 'issue-10')]
+        self.out('phone')
+        self.watch()
+        self.notify()
+        self.back('phone')
+        self.watch()
+        self.assertEqual(sorted(self.shows('phone')), ['issue-10', 'issue-11'])
+
+    def test_a_browser_turned_on_after_a_notice_never_shows_it(self):
+        self.assertEqual(self.notify()[0], 200)
+        push.add('https://web.push.example/new')
+        said = json.dumps(self.waiting())   # its push is of a row that has left
+        got = test_sw.Worker().run_js('const w = world({ endpoint: "https://web.push.example/new", fetch: async () => new Response(%s) });'
+                                      'await w.fire("push"); return w.shown.map((x) => x.title);' % json.dumps(said))
+        self.assertEqual(got, ['Bosun'])
+
+    def test_each_address_the_server_takes_the_worker_opens(self):
+        good = []
+        for url in ('HTTPS://forge.example/x', 'https://FORGE.example', 'https://forge.example:8443/a?b=c#d', 'https://forge.example.:443/', 'https://a_b.example/',
+                    'https://-a.example/', 'https://192.168.1.4/', 'https://[fd00::1]:8443/', 'https://[::ffff:1.2.3.4]/', 'https://xn--bcher-kva.example/',
+                    'https://xn--fa-hia.de/', 'https://xn--ls8h.la/', 'https://localhost/%zz?x=|'):
+            self.assertIsNone(push.notice_refusal({**NOTICE, 'url': url}), url)
+            good.append(url)
+        more = [f'https://{h}/' for h in ('256.1.1.1', 'a%zz', 'a|b', 'a.1', 'a.0x', 'a.0xg', '0x7f.1', '01.2.3.4', '1.2.3.4.', 'a,b', 'xn--a', 'xn--abc-', '[::1%25a]', '[::1]x')]
+        good += [u for u in more if push.notice_refusal({**NOTICE, 'url': u}) is None]
+        opened = test_sw.Worker().run_js('const w = world({}); for (const url of %s) await w.click({ open: null, url }); return w.opened;' % json.dumps(good))
+        self.assertEqual(opened, good)
 
 
 @unittest.skipUnless(rsa, 'python3-cryptography is not installed')

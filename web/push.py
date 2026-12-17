@@ -17,21 +17,29 @@ Kept in ~/.config/bosun (BOSUN_CONFIG for the folder), each for this user alone 
                            push is sent. A file that cannot be read is said, and never replaced
 An endpoint is a secret of sorts: it is never printed, logged or put in an error's words.
 
+A notice (#169) is what another asks the page to push: a title, a message and an address. Notices holds the last of them, in
+the server's memory alone, for the service worker to fetch; tell() sends their pushes. Neither has a word in the files above,
+which are of the rows of Waits for you.
+
 Python's standard library, and python3-cryptography (Fedora's own package) for the key and the signature alone. It is
 imported only where one is needed: without it the server and the watcher run as before, and say that it is missing.
 """
 import base64
 import contextlib
 import fcntl
+import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import queue
 import re
+import secrets
 import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
@@ -50,9 +58,14 @@ TTL = 86400           # seconds a service keeps a push for a phone that is off
 TIMEOUT = 10          # seconds a send may take
 STEP = 30             # seconds the sends of one pass may take in all; none is begun in the last TIMEOUT of them
 ENDPOINT_MAX = 2048   # characters
+NOTICES_MOST = 50     # notices held
+NOTICE_AGE = 86400    # seconds one is held: as long as a service keeps its push
+TITLE_MAX = 120       # characters
+MESSAGE_MAX = 500
 GONE = 'gone'         # what send() says of a subscription that is no more
 UNREACHED = 'it could not be reached'
 LATE = 'the pass had no time left for it'
+NO_ANSWER = 'it did not answer in time'
 
 
 class Trouble(Exception):
@@ -199,19 +212,23 @@ def endpoints():
     return [x['endpoint'] for x in read()['subscriptions']]
 
 
+def is_https(address):
+    """Whether this is an https address of a host, with no user in it, of plain characters."""
+    try:
+        u = urlsplit(address)
+        u.port   # raises where it is no number
+        return bool(u.scheme == 'https' and u.hostname and '@' not in u.netloc and re.fullmatch(r'[!-~]+', address))
+    except ValueError:
+        return False
+
+
 def refusal(endpoint):
-    """Why this is no endpoint to keep, or None: an https address of a host, with no user in it, of plain characters."""
+    """Why this is no endpoint to keep, or None."""
     if not isinstance(endpoint, str) or not endpoint:
         return 'an endpoint is needed'
     if len(endpoint) > ENDPOINT_MAX:
         return f'the endpoint is longer than {ENDPOINT_MAX} characters'
-    try:
-        u = urlsplit(endpoint)
-        u.port   # raises where it is no number
-        good = u.scheme == 'https' and u.hostname and '@' not in u.netloc and re.fullmatch(r'[!-~]+', endpoint)
-    except ValueError:
-        good = False
-    return None if good else "the endpoint is not a push service's https address"
+    return None if is_https(endpoint) else "the endpoint is not a push service's https address"
 
 
 def add(endpoint, now=None):
@@ -354,3 +371,123 @@ def deliver(owed):
         yield i, said
     for i in left:
         yield i, LATE
+
+
+# ---- the notices others ask for (#169) ----
+
+def line_refusal(name, v, most):
+    """Why this is not the one line a notice's title or message is, or None."""
+    if not isinstance(v, str) or not v.strip():
+        return f'a {name} is needed'
+    if len(v) > most:
+        return f'the {name} is longer than {most} characters'
+    if any(unicodedata.category(c) in ('Cc', 'Cs', 'Zl', 'Zp') for c in v):   # controls, half a character, breaks of a line
+        return f'the {name} is not one line of plain text'
+    return None
+
+
+def host_ok(netloc):
+    """Whether a browser takes this host, by the rules of its URL: a name, an IPv4 address in its four parts, or an IPv6 one in
+    brackets. It is stricter than they are, but for a malformed xn-- name now and then, whose whole rules are not in
+    Python's library: a tap on an address that a browser refuses opens Bosun's page."""
+    m = re.fullmatch(r'(?:\[([0-9A-Fa-f:.]+)\]|([\w.-]+))(?::\d*)?', netloc, re.ASCII)
+    if not m:
+        return False
+    try:
+        if m.group(1):
+            return bool(ipaddress.IPv6Address(m.group(1)))
+        labels = m.group(2).lower().removesuffix('.').split('.')
+        if re.fullmatch(r'\d+|0x[0-9a-f]*', labels[-1]):   # a browser reads a host that ends in a number as an address
+            return bool(ipaddress.IPv4Address(m.group(2)))
+        for x in labels:
+            if x.startswith('xn--'):
+                name = x[4:].encode().decode('punycode')
+                if name.isascii() or not name.isprintable():
+                    return False
+        return all(labels)
+    except ValueError:
+        return False
+
+
+def notice_refusal(d):
+    """Why this is no notice, or None. Its address is one a tap opens, so https alone: never javascript: or data:; and one that
+    the worker opens too (addressOf in sw.js). A browser reads a backslash as a slash where urlsplit does not, so one with it
+    is refused."""
+    why = line_refusal('title', d.get('title'), TITLE_MAX) or line_refusal('message', d.get('message'), MESSAGE_MAX)
+    if why:
+        return why
+    url = d.get('url')
+    if not isinstance(url, str) or not url:
+        return 'a url is needed, the address a tap opens'
+    if len(url) > ENDPOINT_MAX:
+        return f'the url is longer than {ENDPOINT_MAX} characters'
+    return None if is_https(url) and '\\' not in url and host_ok(urlsplit(url).netloc) else 'the url is not an https address'
+
+
+def mark(i, endpoint):
+    """What says in a notice that this browser was sent it: a hash of the notice's id and the browser's address, so that the
+    browser alone, which knows its address, finds itself, and nobody can tell from two notices that they went to the same one."""
+    return hashlib.sha256(f'{i}\n{endpoint}'.encode()).hexdigest()
+
+
+class Notices:
+    """The notices held: the last NOTICES_MOST, none older than NOTICE_AGE. In memory alone, so a restart forgets them, and a
+    push still on its way then shows the plain notification."""
+
+    def __init__(self, clock=time.time):
+        self.lock, self.clock, self.kept = threading.Lock(), clock, []
+
+    def add(self, title, message, url, to):
+        """Hold a notice, from before its pushes are sent: the browser one wakes asks for it at once. Its id is random, as a
+        device remembers those it showed across a restart of the server; no row's id begins as it does. It names the browsers
+        it is sent to: to another, it is never what a push was for, and shown it would take the place of what was (a row that
+        the watcher asks again for)."""
+        i = 'notice/' + secrets.token_urlsafe(12)
+        n = {'id': i, 'to': [mark(i, e) for e in to], 'title': title.strip(), 'message': message.strip(), 'url': url,
+             'sent': round(self.clock(), 3)}
+        with self.lock:
+            self.kept = [*self.kept, n][-NOTICES_MOST:]
+        return i
+
+    def missed(self, i, endpoint):
+        """This browser's push service did not take the push of this notice."""
+        with self.lock:
+            self.kept = [{**n, 'to': [m for m in n['to'] if m != mark(i, endpoint)]} if n['id'] == i else n for n in self.kept]
+
+    def drop(self, i):
+        with self.lock:
+            self.kept = [n for n in self.kept if n['id'] != i]
+
+    def held(self):
+        """The newest first."""
+        with self.lock:
+            since = self.clock() - NOTICE_AGE
+            self.kept = [n for n in self.kept if n['sent'] >= since]
+            return [dict(n) for n in reversed(self.kept)]
+
+
+def tell(key, to, missed):
+    """One push to each of these endpoints, side by side: what send() said of each, in no order. One that is gone is removed.
+    It takes STEP seconds at most: one not answered by then is said NO_ANSWER. None is sent again: missed is
+    called with each that did not take it, as that is known."""
+    out, end = queue.SimpleQueue(), time.monotonic() + STEP
+
+    def one(endpoint):
+        said = send(key, endpoint)
+        if said is not None:
+            missed(endpoint)
+        try:
+            if said == GONE:
+                remove(endpoint)
+        except Trouble as t:
+            print(f'push.py: {t}', file=sys.stderr)
+        out.put(said)
+    for e in to:
+        threading.Thread(target=one, args=(e,), daemon=True).start()
+    said = []
+    while len(said) < len(to):
+        try:
+            said.append(out.get(timeout=max(0, end - time.monotonic())))
+        except queue.Empty:
+            break
+    return said + [NO_ANSWER] * (len(to) - len(said))

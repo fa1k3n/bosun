@@ -32,7 +32,7 @@ model {
     watchLog = record "The watcher's log" {
       #appended
       technology '/var/tmp/bosun/watch/watch.log'
-      description "One line an act, with its time: queued, started, finished, stopped, moved, stalled, a question, a notification, a backend, a tracker left out, a long-running job stopped. The history of sessions past BOSUN_KEEP, the ETA and the charts are worked out from it"
+      description "One line an act, with its time: queued, started, finished, stopped, moved, stalled, a question, a notification, a notice others asked for, a backend, a tracker left out, a long-running job stopped. The history of sessions past BOSUN_KEEP, the ETA and the charts are worked out from it"
     }
 
     issuesList = record "The issues' list" {
@@ -224,6 +224,7 @@ model {
   bosun.command -> bosun.buildLogs 'writes as a build runs; a stop appends; removes with the job'
   bosun.command -> bosun.watchLog 'appends: stop, move, a long-running job stopped, a job waiting for a backend'
   bosun.watcher -> bosun.watchLog 'appends each act'
+  bosun.server.acts -> bosun.watchLog 'appends: a notice taken, without its words (#169)'
   bosun.watcher -> bosun.issuesList 'replaces'
   bosun.watcher -> bosun.prsList 'replaces'
   bosun.watcher -> bosun.marks 'writes, changes and removes'

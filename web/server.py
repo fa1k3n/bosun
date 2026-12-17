@@ -33,7 +33,9 @@ config folder), and runs gh for Connect with GitHub (github.py), which never hol
 (#143) are read from their records and /proc (longjobs.py); their Stop runs `bosun stop l:<user>:<label>`, and Pin and
 Unpin write a record of their own, each with the token. Settings → Notifications (#158) keeps, with the token, the
 address of a browser's push service in ~/.config/bosun/push-subscriptions.json, and the key a push is signed with is
-made once there (push.py); the watcher's pass sends. Python's standard library only, but for that key and the check of an
+made once there (push.py); the watcher's pass sends. Others ask for a notification too, by POST /api/notify with the token
+(#169): the server sends that push itself, holds the words in memory for the service worker, and writes one line with none of
+them to the watcher's log. Python's standard library only, but for that key and the check of an
 owner's login, which need python3-cryptography: without it the page runs, and says so.
 """
 import hashlib
@@ -2347,7 +2349,9 @@ def stop_id(w):
 
 def push_waiting():
     """GET /api/push/waiting: what the service worker shows on a push, the rows of Waits for you, the newest first, each
-    with when the watcher first sent it, or null: the push a browser has just had is of the row sent last. They are
+    with when the watcher first sent it, or null: the push a browser has just had is of the one sent last. Beside them the
+    notices held (#169), in a list of their own, which a worker from before them does not read, each with the browsers that
+    were sent it (push.mark). The rows are
     worked out at the request: the page's own state may be from before the row came. An id is of one stop alone, so that
     a browser shows each once."""
     try:
@@ -2355,10 +2359,77 @@ def push_waiting():
     except push.Trouble:   # the watcher's log says it; the rows are still to be shown
         sent = {}
     rows = []
-    for w in for_you_now():
+    for w in rows_in_time() if NOTICES.held() else for_you_now():
         rows.append({'key': f"{w['queue']}/{w['id']}", 'id': stop_id(w), 'text': w['text'], 'sent': sent.get(stop_id(w)),
                      'title': f"Question: {w['label']}" if w['why'] == 'question' else w['label']})
-    return {'rows': rows}
+    return {'rows': rows, 'notices': NOTICES.held()}
+
+
+NOTICES = push.Notices()   # what POST /api/notify took (#169), for the service worker
+ROWS_WAIT = 6   # seconds the rows may take where a notice is held: the worker waits 8 for the answer (ASK_MS of sw.js)
+
+
+def rows_in_time():
+    """The rows of Waits for you, or none where they cannot be worked out, or not in time: no notice is lost with them."""
+    got = []
+
+    def work():
+        try:
+            got.append(for_you_now())
+        except Exception as e:   # noqa: BLE001  whatever it is, the notices are still to be shown
+            print(f'bosun web: the rows for a push: {type(e).__name__}', file=sys.stderr)
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(ROWS_WAIT)
+    return got[0] if got else []
+
+
+def log_notice(auth, addr, went):
+    """One line of the watcher's log for a notice taken: who asked, from where, and to how many browsers it went; never a word
+    of the notice. It begins with words and no name before a colon, so no reader of the log takes it for a job's."""
+    by = 'the token' if bearer(auth) else "an owner's login"
+    line = f"{datetime.now().astimezone().isoformat(timespec='seconds')} a notice by {by}, from {addr}, went to {went}\n"
+    try:
+        with open(W + '/watch.log', 'a', encoding='utf-8') as f:
+            f.write(line)
+    except OSError as e:
+        print(f'bosun web: a notice could not be logged: {type(e).__name__}', file=sys.stderr)
+
+
+def push_notice(auth, body, addr):
+    """POST /api/notify {"title": …, "message": …, "url": …}: a push to every browser subscribed, whose service worker then
+    shows these words, and a tap opens the address: (HTTP status, answer). It needs the token, or an owner. A success says
+    that a browser took it, and how many; where none did, it is an error, so that a script knows that nobody was told, and
+    the notice is not held. It is not sent again later."""
+    no = token_refusal(auth, 'asking for a notification')
+    if no:
+        return no
+    try:
+        d = json.loads(body)
+    except (ValueError, RecursionError):
+        return 400, {'error': 'not JSON'}
+    why = push.notice_refusal(d) if isinstance(d, dict) else 'a JSON object, {"title": …, "message": …, "url": …}'
+    if why:
+        return 400, {'error': why}
+    try:
+        to = push.endpoints()
+        key = push.private_key() if to else None
+    except push.Trouble as e:
+        log_notice(auth, addr, f'no browser ({e})')
+        return 500, {'error': str(e)}
+    held = NOTICES.add(d['title'], d['message'], d['url'], to)   # before the pushes: a browser asks for it as it wakes
+    said = push.tell(key, to, lambda e: NOTICES.missed(held, e))
+    took, gone = said.count(None), said.count(push.GONE)
+    why = sorted({x for x in said if x not in (None, push.GONE)})
+    out = {'browsers': len(to), 'took': took, 'failed': len(to) - took - gone, 'gone': gone, 'why': why}
+    notes = [f"{out['failed']} failed, {', '.join(why)}"] * bool(why) + [f'{gone} gone, removed'] * bool(gone)
+    log_notice(auth, addr, f"{took} of {len(to)} browser{'' if len(to) == 1 else 's'}" + (f" ({'; '.join(notes)})" if notes else ''))
+    if took:
+        return 200, out
+    NOTICES.drop(held)
+    if why:
+        return 503, {'error': f"no browser took it: {', '.join(why)}", **out}
+    return 409, {'error': 'no browser has notifications turned on', **out}
 
 
 def push_subscribe(auth, body):
@@ -2762,7 +2833,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(obj, code)
         p = urlparse(self.path).path
         act = {'/api/settings': change_settings, '/api/push/subscribe': push_subscribe, '/api/pair': pair_use,
-               '/api/pair/new': pair_new}.get(p)
+               '/api/pair/new': pair_new, '/api/notify': lambda auth, body: push_notice(auth, body, self.client_address[0])}.get(p)
         if act is None:
             return self.send(404, b'not found', 'text/plain')
         try:

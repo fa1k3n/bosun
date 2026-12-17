@@ -3,7 +3,7 @@
 Bosun's architecture in C4, written in [LikeC4](https://likec4.dev) (#140, line 1 of #139). It is drawn from the code on
 `main` at 9e912bf, and brought to #143: Bosun never starts a model itself, the First Mate leaves it, and a person's
 long-running jobs come in; and to #158: the notifications go by Web Push to each browser, in place of ntfy; and to #168:
-an owner by Cloudflare Access, and pairing a device. Where
+an owner by Cloudflare Access, and pairing a device; and to #169: others ask Bosun for a notification. Where
 the code and an issue's words differ, the code says what is, and the difference is marked.
 Every later issue of #137 and #139 names the elements it changes.
 
@@ -129,7 +129,7 @@ place. A secret is marked so.
 | The queue of jobs | the memory of each task-spooler server, `/var/tmp/bosun/{builds,sessions,plans}.sock` | changed | the queues, at the command's and the watcher's word | the command, the watcher, the server, the completion |
 | task-spooler's output files | `/var/tmp/bosun/ts-out.*` | appended | the queues | the server, `bosun out` |
 | Build logs | `/var/tmp/bosun/logs/b<id>.log` | appended; removed with the job | the command (`run-build`, `stop`) | the server, `bosun out` |
-| The watcher's log | `/var/tmp/bosun/watch/watch.log` | appended | the watcher, the command | the server, the ETA, the notification, the command |
+| The watcher's log | `/var/tmp/bosun/watch/watch.log` | appended | the watcher, the command, the server (a notice) | the server, the ETA, the notification, the command |
 | The issues' list | `/var/tmp/bosun/watch/issues` | changed each pass | the watcher | the command (ETA), the server |
 | The pull requests list | `/var/tmp/bosun/watch/prs.tsv` | changed each pass | the watcher | the watcher, the server |
 | The pull requests the reports name | `/var/tmp/bosun/watch/report-prs.tsv` | changed | Waits for the owner (`waits.py fetch`) | the server |
@@ -199,8 +199,9 @@ of `web/server.py` is the one place that decides. Every answer forbids a frame (
 | `POST /api/long/pin` | act | Writes a pin record of a long-running job, `{user, label}` | the token, or an owner by Access | the person |
 | `POST /api/long/unpin` | act | Writes an unpin record | the token, or an owner by Access | the person |
 | `GET /api/push` | read | The public key a browser subscribes with, or why there is none | none | team |
-| `GET /api/push/waiting` | read | What the service worker shows on a push: the rows of Waits for you, each with when it was first sent | none | team |
+| `GET /api/push/waiting` | read | What the service worker shows on a push: the rows of Waits for you, each with when it was first sent, and the notices held, `{rows, notices}` | none | team |
 | `POST /api/push/subscribe` | act | Keeps a browser's address at its push service, `{endpoint}` | the token, or an owner by Access | the person |
+| `POST /api/notify` | act | Pushes a notice, `{title, message, url}`, to each browser subscribed, once; its words are in memory alone, the last 50 for a day at most (#169) | the token, or an owner by Access | the person |
 | `GET /api/trackers` | read | The trackers, each with its command and brief, and what is left out | none | team |
 | `GET /api/tracker/brief` | read | A tracker's brief, `?name=` | none | team |
 | `POST /api/tracker/<add\|set\|remove>` | act | Runs `bosun tracker` | the token, or an owner by Access | IT |
@@ -271,7 +272,7 @@ reading its exit status, is meeting wb as a process. Each read beyond is a diffe
 - **systemd**: `systemd-run --user --scope` for a build's cap; `systemd-run --user --collect --unit` for a
   long-running job, and `systemctl --user stop` to stop it.
 - **The push services** ("The push"): a signed POST with no payload to each browser subscribed, for each row,
-  asked again on later passes until it is taken. The browser's service worker then asks the page what waits, and shows it.
+  asked again on later passes until it is taken; and one for each notice others ask for (#169), not asked again. The browser's service worker then asks the page what waits, and shows it.
 - **Claude Code** ("Claude Code's status line"): `bosun statusline` keeps `rate_limits` alone, where a person puts it
   in their own settings; Bosun writes none. Token estimates read four fields of each transcript line.
 - **A session's report** ("A session's report and marks"): how the watcher knows a session is finished, and that it
@@ -319,7 +320,7 @@ The view `trust` groups the elements by where they run and who reaches them.
 | The build server | GitHub | Reads; the bot's comments, which name the build server's short host name | HTTPS, through gh |
 | The build server | Each browser's push service | That something happened, and when, for that browser; Bosun's public key and the project's address. No label, no word | HTTPS, signed |
 | The server | Cloudflare | A request for the team's public keys, once an hour while they serve; before that where a JWT names a key (`kid`) not among them, its signature not yet checked, every 30 seconds at most, as after a fetch that failed | HTTPS |
-| The server | A browser's service worker, on a push | The rows of Waits for you: labels, and a decision or a question in one line | as the page itself: over HTTPS, through whatever proxy or tunnel stands before it, which can read it where it ends the HTTPS |
+| The server | A browser's service worker, on a push | The rows of Waits for you: labels, and a decision or a question in one line; the notices held: a title, a message and an address | as the page itself: over HTTPS, through whatever proxy or tunnel stands before it, which can read it where it ends the HTTPS |
 | The build server | A backend | Briefs, commands, a window's lines, a report's first 5 lines, a check; its processes' CPU time, memory, names and scopes, every 10 seconds while a job runs there | ssh |
 | The build server | The checkout's origin | A fetch of `refs/watchbill/plans/*` | git |
 | A session | Its model service | Whatever its command sends | the command a person or their tracker gives; Bosun does not confine it |

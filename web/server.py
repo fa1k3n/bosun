@@ -723,7 +723,7 @@ TOKENS = Tokens(TRANSCRIPTS) if TRANSCRIPTS else Tokens(PROJECTS, every=True)
 SH_RE = re.compile(r'^\S*/?bosun run-session .*? -- (?:\S*/)?(?:ba|da|z)?sh -l?c (.*)$', re.S)   # a session's line of shell
 CD_RE = re.compile(r'\s*cd\s+("[^"]*"|\'[^\']*\'|[^\s;&|"\']+)\s*(?:&&|;)')   # the cd it begins with
 # a later cd, or another way to another folder; one in a prompt's words only makes it less sure
-CD_LATER_RE = re.compile(r'(?<![\w./-])(?:cd|pushd)\s|\benv\s+(?:-C|--chdir)|\s--worktree\b')
+CD_LATER_RE = re.compile(r'(?<![\w./-])(?:cd|pushd)(?=[\s;&|)]|$)|\benv\s[^;&|]*(?:-C|--chdir)|\s(?:--worktree|-w)\b')
 
 
 def started_in(j):
@@ -785,15 +785,14 @@ def match_sessions(jobs, sessions):
     there is taken before any elsewhere, by a job that is sure of it first, which takes none elsewhere. Of jobs whose
     transcripts are in one folder, the one that started first has the one that began first. late is a job known from the
     watcher's log alone: its start is that of the watcher's pass, some time after its own, so its transcript may begin 2
-    minutes before it as well, it is put in order only with others of the log, and it is served last."""
-    pairs, start, late = [], {}, set()
+    minutes before it as well, it is put in order only with others of the log, and it is served last; one sure of its folder only with others that are."""
+    pairs, start, kind = [], {}, {}
     for key, at, *where in jobs:
         folder, sure, is_late = where or (None, False, False)
         if at is None:
             continue
         start[key] = at
-        if is_late:
-            late.add(key)
+        kind[key] = 'late' if is_late else 'sure' if sure else 'presumed'
         for sid, s in sessions.items():
             # a start is in whole seconds: a second or two before it may be rounding
             if s['first'] is not None and (-120 if is_late else -2) <= s['first'] - at <= 120:
@@ -812,7 +811,7 @@ def match_sessions(jobs, sessions):
     order = sorted(got, key=lambda k: start[k])
 
     def near(key, sid):
-        return (-120 if key in late else -2) <= first[sid] - start[key] <= 120
+        return (-120 if kind[key] == 'late' else -2) <= first[sid] - start[key] <= 120
 
     crossed = True
     while crossed:   # each swap puts two in order, so it ends
@@ -822,7 +821,7 @@ def match_sessions(jobs, sessions):
                 if start[b] - start[a] > 240:
                     break   # no transcript is near both
                 x, y = got[a], got[b]
-                same = sessions[x].get('folder') == sessions[y].get('folder') and (a in late) == (b in late)
+                same = kind[a] == kind[b] and sessions[x].get('folder') == sessions[y].get('folder')
                 if same and start[a] < start[b] and first[x] > first[y] and near(a, y) and near(b, x):
                     got[a], got[b] = y, x
                     crossed = True

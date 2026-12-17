@@ -120,10 +120,17 @@ class Found(Anywhere):
         self.assertEqual(got, {('sessions', 1): 'first', ('sessions', 2): 'second'})
 
     def test_one_that_is_sure_of_its_folder_is_served_before_one_presumed_there(self):
-        self.write(CHECKOUT, 'wb', START + 16, 1)
+        self.write(CHECKOUT, 'wb', START + 14, 1)
+        got = self.matched([job(1, 'x', session_cmd('x', './start.sh'), start=START + 12),
+                            job(2, 'issue-9', session_cmd('issue-9', f'sh -c cd {CHECKOUT} && claude'))])
+        self.assertEqual(got, {('sessions', 2): 'wb'})
+
+    def test_one_that_is_sure_of_its_folder_is_not_put_in_order_with_one_presumed_there(self):
+        self.write(CHECKOUT, 'wb', START + 7, 1)
+        self.write(CHECKOUT, 'owner', START + 40, 10)
         got = self.matched([job(1, 'x', session_cmd('x', './start.sh')),
                             job(2, 'issue-9', session_cmd('issue-9', f'sh -c cd {CHECKOUT} && claude'), start=START + 5)])
-        self.assertEqual(got, {('sessions', 2): 'wb'})
+        self.assertEqual(got[('sessions', 2)], 'wb')
 
     def test_a_transcript_that_began_before_the_job_is_not_its_own(self):
         self.write(MATE, 'owner', START - 100, 10)
@@ -132,7 +139,7 @@ class Found(Anywhere):
 
     def test_a_command_that_goes_on_to_another_folder_is_not_sure_of_the_first(self):
         for rest in ('{ cd /b; claude; }', 'if true; then cd /b; fi; claude', 'pushd /b && claude', 'env -C /b claude',
-                     'env --chdir=/b claude', 'claude --worktree x'):
+                     'env --chdir=/b claude', 'claude --worktree x', 'claude -w x', 'cd; claude', 'env FOO=1 -C /b claude'):
             with self.subTest(rest=rest):
                 self.assertEqual(server.started_in(job(1, 'x', session_cmd('x', f'sh -c cd /a && {rest}'))), (None, False))
         self.assertEqual(server.started_in(job(1, 'x', session_cmd('x', 'sh -c cd /a && git fetch; claude "Read /cd it."'))),

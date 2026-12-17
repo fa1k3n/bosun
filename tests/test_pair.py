@@ -80,6 +80,27 @@ class Pair(Base):
             t.join(20)
         self.assertEqual(sorted(got), [200] + [410] * 11)
 
+    def test_a_code_used_while_another_is_made_is_not_alive_again(self):
+        # new() takes the codes alive into a new table; one used meanwhile would come back with it, but for the lock
+        pairs, entered, used = access.PAIRS, threading.Event(), threading.Event()
+        code, got = pairs.new('sekret'), []
+
+        class Slow(dict):
+            def items(self):
+                out = list(super().items())
+                entered.set()
+                used.wait(1)   # with the lock, use() waits for new(), and this runs out
+                return out
+        pairs.codes = Slow(pairs.codes)
+        making = threading.Thread(target=pairs.new, args=('sekret',))
+        making.start()
+        self.assertTrue(entered.wait(10))
+        got.append(pairs.use(code, 'sekret'))
+        used.set()
+        making.join(10)
+        got.append(pairs.use(code, 'sekret'))
+        self.assertEqual(got, [True, False])
+
     def test_few_are_alive_at_once_and_the_oldest_goes(self):
         codes = [self.new()[1]['code'] for _ in range(access.PAIR_MOST + 1)]
         self.assertLessEqual(access.PAIR_MOST, 8)

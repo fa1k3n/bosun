@@ -12,7 +12,10 @@ import http.server
 import io
 import json
 import os
+import re
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -20,7 +23,7 @@ import time
 import unittest
 from unittest import mock
 
-from helpers import WEB, on_samples, server
+from helpers import REPO, WEB, on_samples, server
 
 try:
     import access
@@ -219,6 +222,72 @@ class Jwt(Base):
             self.assertEqual(self.act(jwt()), 401, team)
         self.assertEqual(self.fetched, [])
 
+    def test_a_hostile_jwt_is_an_answer_and_never_a_fault(self):
+        big = 10 ** 400   # an integer no float can hold
+        for name, t in {'exp': jwt(exp=big), 'nbf': jwt(nbf=-big), 'iat': jwt(iat=-big), 'nbf, later': jwt(nbf=big)}.items():
+            with self.subTest(name):
+                self.assertEqual(self.act(t), 401)
+
+    def test_nor_is_any_other_one(self):
+        head, body, sig = jwt().split('.')
+
+        def claims(text):
+            return f'{head}.{b64(text)}.{sig}'
+        now = int(time.time())
+        good = f'"aud":"{AUD}","iss":"{ISS}","email":"{OWNER}"'.encode()
+        for t in (claims(b'{%s,"exp":%s}' % (good, b'9' * 5000)),   # more digits than Python reads
+                  claims(b'{%s,"exp":1e999}' % good), claims(b'{%s,"exp":-Infinity}' % good), claims(b'{%s,"exp":%d,"nbf":1e400}' % (good, now + 99)),
+                  claims(b'{%s,"exp":%d,"x":%s}' % (good, now + 99, b'[' * 5000)), claims(b'\xff\xfe'), claims(b'{"email":"\\ud800"}'),
+                  jwt(email='\ud800' + OWNER), jwt(iss='\ud800'), jwt(aud=['\ud800']), jwt(aud=[[AUD]]), jwt(head={'kid': '\ud800'}),
+                  jwt(head={'kid': ['k1']}), jwt(head={'alg': {}}), 'a' * 5 + '.' + body + '.' + sig, f'{head}.{body}.a'):
+            self.assertEqual(self.act(t), 401, t[:60])
+        for raw in (b'\xff\xfe.\xe9.\x80', '\u00e9.\u00e9.\u00e9'.encode(), b'a.b\r\n .c', b'"', b''):
+            self.assertEqual(self.raw(b'Cf-Access-Jwt-Assertion: ' + raw), 401, raw)
+        for line in (b'Authorization: Bearer \xff\xe9', b'Authorization: \xe9', b'Authorization: Bearer', b'Origin: http://[', b'Origin: \xff',
+                     b'Host: \xff', b'X-Bosun-Page: \xff'):
+            self.assertEqual(self.raw(line, b'Cf-Access-Jwt-Assertion: x'), 401, line)
+
+    def raw(self, *lines):
+        """The status of an act sent byte for byte; None where the connection just ends."""
+        with socket.create_connection(('127.0.0.1', self.port), timeout=20) as c:
+            c.sendall(b'\r\n'.join((b'POST /api/backend/nope HTTP/1.1', b'X-Bosun-Page: 1', b'Content-Length: 2', *lines)) + b'\r\n\r\n{}')
+            first = c.makefile('rb').readline().split()
+        return int(first[1]) if len(first) > 1 else None
+
+    def test_two_jwts_in_one_request_are_none(self):
+        good, guest = jwt().encode(), jwt(email='guest@example.com').encode()
+        h = b'Cf-Access-Jwt-Assertion: '
+        self.assertEqual(self.raw(h + good), 404)
+        for two in ((good, good), (good, guest), (guest, good), (good, b'')):
+            self.assertEqual(self.raw(*(h + t for t in two)), 401)
+
+    def test_a_setting_not_well_formed_is_said_once_by_its_name(self):
+        for conf, said in (({'team': 'example   # the name'}, 'BOSUN_ACCESS_TEAM is not well formed'), ({'aud': None}, 'BOSUN_ACCESS_AUD is not set'),
+                           ({'aud': '<the AUD tag>'}, 'BOSUN_ACCESS_AUD is not well formed'),
+                           ({'owners': 'me'}, 'BOSUN_WEB_OWNERS is not well formed'), ({'owners': f'"{OWNER}'}, 'BOSUN_WEB_OWNERS is not well formed'),
+                           ({'owners': f'{OWNER}   # no more guest@example.com'}, 'BOSUN_WEB_OWNERS is not well formed')):
+            with self.subTest(conf):
+                self.env()
+                self.act(jwt())   # from where all is right
+                self.env(**conf)
+                self.err.truncate(0), self.err.seek(0)
+                self.assertEqual([self.act(jwt()) for _ in range(3)], [401] * 3)
+                lines = self.err.getvalue().splitlines()
+                self.assertEqual(len(lines), 1, lines)
+                self.assertIn(said, lines[0])
+                for value in ('#', AUD, OWNER, 'guest', '<'):
+                    self.assertNotIn(value, lines[0])
+                self.env()   # put right, and wrong again: said again
+                self.assertEqual(self.act(jwt()), 404)
+                self.env(**conf)
+                self.act(jwt())
+                self.assertEqual(len(self.err.getvalue().splitlines()), 2)
+
+    def test_nothing_is_said_where_none_is_set(self):
+        self.env(team=None, aud=None, owners=None)
+        self.act(jwt())
+        self.assertEqual(self.err.getvalue(), '')
+
     def test_neither_the_jwt_nor_the_email_is_logged(self):
         t = jwt(by='other')
         self.act(t), self.act(jwt()), self.act(jwt(email='guest@example.com'))
@@ -360,6 +429,66 @@ class Certs(Base):
         self.assertEqual(self.act(jwt(iss='https://other.cloudflareaccess.com')), 401)   # signed by the first team's key
         self.assertEqual(self.act(jwt(by='other', iss='https://other.cloudflareaccess.com')), 404)
         self.assertEqual(self.fetched, [TEAM, 'other'])
+
+
+class Settings(Base):
+    def test_the_example_of_the_readme_is_right_as_it_stands(self):
+        with open(os.path.join(REPO, 'README.md'), encoding='utf-8') as f:
+            blocks = [b for b in re.findall(r'^```\n(.*?)^```', f.read(), re.S | re.M) if re.search('^BOSUN_', b, re.M)]
+        mine = [b for b in blocks if 'BOSUN_ACCESS_TEAM' in b]
+        self.assertEqual(len(mine), 1)
+        with open(os.path.join(self.conf, 'web.env'), 'w') as f:
+            f.write(mine[0])
+        got = access.settings()
+        self.assertIsNotNone(got, self.err.getvalue())
+        self.assertEqual((got[0], got[2]), ('example', {'owner@example.com', 'second@example.com'}))
+        for b in blocks:   # what is behind a value is part of it, for Bosun and for systemd
+            for line in b.splitlines():
+                self.assertNotRegex(line, r'^BOSUN_.*\s#')
+
+    def test_it_is_said_at_the_start_too(self):
+        self.env(team='example   # the name')
+        with tempfile.TemporaryDirectory() as d:
+            env = {**os.environ, 'BOSUN_WEB_PORT': '0', 'BOSUN_WEB_BIND': '127.0.0.1', 'BOSUN_ROOT': d, 'BOSUN_WEB_STATE': d, 'BOSUN_DB': d + '/b.db',
+                   'BOSUN_REPORTS': d, 'BOSUN_TRANSCRIPTS': d}
+            p = subprocess.Popen([sys.executable, os.path.join(WEB, 'server.py')], env=env, stderr=subprocess.PIPE, text=True)
+            err = ''
+            try:
+                while (line := p.stderr.readline()) and 'Ctrl-c' not in line:   # it listens
+                    err += line
+            finally:
+                p.terminate()
+                err += p.communicate(timeout=20)[1]
+        self.assertEqual(err.count('BOSUN_ACCESS_TEAM is not well formed'), 1, err)
+
+
+class Framing(Base):
+    """No other site may show the page in a frame: its own script would act there, with the login of whoever clicks."""
+
+    def head(self, request):
+        with socket.create_connection(('127.0.0.1', self.port), timeout=20) as c:
+            c.sendall(request)
+            f, out = c.makefile('rb'), []
+            while (line := f.readline().strip()):
+                out.append(line.decode('latin-1'))
+        return out
+
+    def test_every_answer_forbids_it(self):
+        self.addCleanup(on_samples())
+        for line, status in (('GET / HTTP/1.1', 200), ('GET /index.html HTTP/1.1', 200), ('GET /app.js HTTP/1.1', 200), ('GET /sw.js HTTP/1.1', 200),
+                             ('GET /api/settings HTTP/1.1', 200), ('GET /api/who HTTP/1.1', 200), ('GET /events HTTP/1.1', 200),
+                             ('GET /api/log/builds/7/events HTTP/1.1', 200), ('GET /nope HTTP/1.1', 404), ('POST /api/settings HTTP/1.1', 401),
+                             ('POST /api/pair HTTP/1.1', 400), ('OPTIONS / HTTP/1.1', 501), ('HEAD / HTTP/1.1', 501), ('GET / HTTP/x', 400)):
+            with self.subTest(line):
+                first, *rest = self.head(line.encode() + b'\r\nHost: x\r\n\r\n')
+                self.assertEqual(int(first.split()[1]), status)
+                self.assertEqual([h for h in rest if h.startswith('X-Frame-Options:')], ['X-Frame-Options: DENY'])
+                self.assertEqual([h for h in rest if h.startswith('Content-Security-Policy:')], ["Content-Security-Policy: frame-ancestors 'none'"])
+
+    def test_the_page_frames_nothing_itself(self):
+        for name in ('index.html', 'app.js', 'sw.js'):
+            with open(os.path.join(WEB, name), encoding='utf-8') as f:
+                self.assertNotRegex(f.read(), r'(?i)<(i?frame|embed|object)\b')
 
 
 class Fetch(unittest.TestCase):

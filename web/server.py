@@ -90,9 +90,9 @@ CHECKOUT = os.environ.get('BOSUN_CHECKOUT', os.path.expanduser('~/Documents/gith
 SIZES = os.environ.get('BOSUN_SIZES', 'feature enhancement defect').split()
 KEEP = int(os.environ.get('BOSUN_KEEP', '50') or 50)   # finished jobs a queue keeps, as bosun's
 HISTORY_ROWS = 300   # the newest finished activities the page is sent
-# Claude Code keeps a project's transcripts in a folder named after the project's path.
-TRANSCRIPTS = os.environ.get('BOSUN_TRANSCRIPTS') or os.path.expanduser(
-    '~/.claude/projects/' + re.sub(r'[^A-Za-z0-9]', '-', CHECKOUT))
+# Claude Code keeps a session's transcript in a folder named after the path it was started in, all under PROJECTS (#170).
+PROJECTS = os.path.expanduser('~/.claude/projects')
+TRANSCRIPTS = os.environ.get('BOSUN_TRANSCRIPTS')   # one folder of transcripts, read in place of them all
 ORG = '/etc/watchbill/organisation.yml'
 LIMITS = ROOT + '/claude-limits.json'   # the plan's usage, as `bosun statusline` keeps it
 PROC = os.environ.get('BOSUN_PROC') or '/proc'   # the process table the sessions outside the queues are found in
@@ -598,40 +598,51 @@ def take_fields(raw):
 
 
 class Tokens:
-    def __init__(self, root):
-        self.root = root
-        self.files = {}      # path -> {offset, sid, sub, first, last, days{(day, model): [4]}, hours{(hour, model): n},
+    def __init__(self, root, every=False):
+        """The transcripts of one folder, or with every=True those of each folder in it, as ~/.claude/projects has them."""
+        self.root, self.every = root, every
+        self.files = {}      # path -> {offset, sid, sub, folder, first, last, days{(day, model): [4]}, hours{(hour, model): n},
         #                              models{model: [4]}}
         self.lock = threading.Lock()
         self.ready = False
         self.scanned = 0
 
     def paths(self):
+        """(path, session, whether a subagent's, folder) of each transcript; the folder is None where one alone is read."""
+        if not self.every:
+            return self.paths_in(self.root, None)
+        try:
+            folders = [(e.path, e.name) for e in os.scandir(self.root) if e.is_dir()]
+        except OSError:
+            return []
+        return [x for path, name in folders for x in self.paths_in(path, name)]
+
+    def paths_in(self, root, folder):
         out = []
         try:
-            for e in os.scandir(self.root):
+            for e in os.scandir(root):
                 if e.is_file() and e.name.endswith('.jsonl'):
-                    out.append((e.path, e.name[:-6], False))
+                    out.append((e.path, e.name[:-6], False, folder))
                 elif e.is_dir():
                     sub = os.path.join(e.path, 'subagents')
                     if os.path.isdir(sub):
                         for s in os.scandir(sub):
                             if s.is_file() and s.name.endswith('.jsonl'):
-                                out.append((s.path, e.name, True))   # a subagent's tokens are its session's
+                                out.append((s.path, e.name, True, folder))   # a subagent's tokens are its session's
         except OSError:
             pass
         return out
 
     def scan(self):
-        for path, sid, sub in self.paths():
+        for path, sid, sub, folder in self.paths():
             try:
                 size = os.path.getsize(path)
             except OSError:
                 continue
             f = self.files.get(path)
             if f is None or size < f['offset']:
-                f = {'offset': 0, 'sid': sid, 'sub': sub, 'first': None, 'last': None, 'days': {}, 'hours': {},
-                     'models': {}}
+                f = {'offset': 0, 'sid': sid, 'sub': sub, 'folder': folder, 'first': None, 'last': None, 'days': {},
+                     'hours': {}, 'models': {}}
             if size == f['offset']:
                 with self.lock:
                     self.files[path] = f
@@ -689,7 +700,7 @@ class Tokens:
         return out
 
     def summary(self):
-        """Tokens per day and model, and per session: its first timestamp and its tokens by model."""
+        """Tokens per day and model, and per session: its first timestamp, its folder and its tokens by model."""
         days, sessions = {}, {}
         with self.lock:
             for f in self.files.values():
@@ -697,7 +708,7 @@ class Tokens:
                     acc = days.setdefault(d, {}).setdefault(m, [0, 0, 0, 0])
                     for i in range(4):
                         acc[i] += v[i]
-                s = sessions.setdefault(f['sid'], {'first': None, 'models': {}})
+                s = sessions.setdefault(f['sid'], {'first': None, 'folder': f['folder'], 'models': {}})
                 if not f['sub']:
                     s['first'] = f['first']
                 for m, v in f['models'].items():
@@ -707,26 +718,113 @@ class Tokens:
         return days, sessions
 
 
-TOKENS = Tokens(TRANSCRIPTS)
+TOKENS = Tokens(TRANSCRIPTS) if TRANSCRIPTS else Tokens(PROJECTS, every=True)
+
+SH_RE = re.compile(r'^\S*/?bosun run-session .*? -- (?:\S*/)?(?:ba|da|z)?sh -l?c (.*)$', re.S)   # a session's line of shell
+CD_RE = re.compile(r'\s*cd\s+("[^"]*"|\'[^\']*\'|[^\s;&|"\']+)\s*(?:&&|;)')   # the cd it begins with
+# a later cd, or another way to another folder; one in a prompt's words only makes it less sure
+CD_LATER_RE = re.compile(r'(?<![\w./-])(?:cd|pushd)(?=[\s;&|)]|$)|\benv\s[^;&|]*(?:-C|--chdir)|\s(?:--worktree|-w)\b')
+
+
+def started_in(j):
+    """Where a job's Claude Code starts: (path, whether it is sure), or (None, False) where it is not known. A window opens
+    in the checkout, and the pane says no more than that; a session of another repository goes to its own with the cd its
+    command begins with (a tracker's command, `cd <repository> && ...`), which is what is read here. A session with no cd
+    is in the checkout unless what it runs goes elsewhere, so that is not sure."""
+    cmd = j.get('cmd') or ''
+    if j.get('queue') == 'plans':
+        return CHECKOUT, True
+    if not re.match(r'\S*/?bosun run-session ', cmd):
+        return None, False   # known from the log alone, or run in its caller's terminal (#128)
+    m = SH_RE.match(cmd)
+    line = m.group(1) if m else ''
+    cd = CD_RE.match(line)
+    if CD_LATER_RE.search(line[cd.end():] if cd else line):
+        return None, False   # it goes on to another folder, or to one this does not read
+    if not cd:
+        return CHECKOUT, False
+    path = cd.group(1)
+    if path[0] != "'":
+        path = re.sub(r'^"?(?:\$HOME|\$\{HOME\})(?=/|"|$)', lambda _: os.path.expanduser('~'), path).strip('"')
+        if '$' in path or '`' in path:
+            return None, False
+        if cd.group(1)[0] != '"':
+            path = os.path.expanduser(path)
+    return os.path.join(CHECKOUT, path.strip("'")), True
+
+
+def folder_of(path):
+    """The name of the folder Claude Code keeps the transcripts of a path in."""
+    return re.sub(r'[^A-Za-z0-9]', '-', os.path.realpath(path))
+
+
+def elsewhere():
+    """The sessions placed on a backend over ssh (#126), as (queue, id): their transcripts are there, not here. One
+    placed on a backend the file no longer names is taken to have run there too."""
+    here = {name for name, raw in backends.load()[0] if backends.is_local(raw)} | {backends.this_host()}
+    return {('sessions', int(job[1:])) for job, name in backends.placed(BACKENDS_ROOT).items()
+            if job[0] == 's' and name not in here}
+
+
+def transcripts_of(sessions_, plans, logged, sessions):
+    """The transcript of each job that ran here: {(queue, id): session}. All the jobs are matched at once, so that one's
+    transcript is never shown as another's."""
+    away, jobs = elsewhere(), []
+    for j, late in [(j, False) for j in [*sessions_, *plans]] + [(j, True) for j in logged]:
+        if j['state'] in ('running', 'finished') and (j['queue'], j['id']) not in away:
+            path, sure = started_in(j)
+            jobs.append(((j['queue'], j['id']), j.get('start'), folder_of(path) if path else None, sure, late))
+    return match_sessions(jobs, sessions)
 
 
 def match_sessions(jobs, sessions):
-    """A transcript is a job's when its first timestamp is within 2 minutes of the job's start. A session's
-    transcript begins some seconds after its job (its command starts, then is given its first words), so where two
-    could match, the pair nearest 15 seconds after is taken; a transcript is one job's at most."""
-    pairs = []
-    for key, start in jobs:
-        if start is None:
+    """A transcript is a job's when its first timestamp is within 2 minutes after the job's start. A session's
+    transcript begins some seconds after its job (its command starts, then is given its first words; 1 to 3 seconds for
+    nearly all), so where two could match, the pair nearest 2 seconds after is taken; a transcript is one job's at most.
+    A job is (key, start), or (key, start, folder, sure, late) (#170). Where the folder of its transcript is known, one
+    there is taken before any elsewhere, by a job that is sure of it first, which takes none elsewhere. Of jobs whose
+    transcripts are in one folder, the one that started first has the one that began first. late is a job known from the
+    watcher's log alone: its start is that of the watcher's pass, some time after its own, so its transcript may begin 2
+    minutes before it as well, it is put in order only with others of the log, and it is served last; one sure of its folder only with others that are."""
+    pairs, start, kind = [], {}, {}
+    for key, at, *where in jobs:
+        folder, sure, is_late = where or (None, False, False)
+        if at is None:
             continue
+        start[key] = at
+        kind[key] = 'late' if is_late else 'sure' if sure else 'presumed'
         for sid, s in sessions.items():
-            if s['first'] is not None and abs(s['first'] - start) <= 120:
-                pairs.append((abs(s['first'] - start - 15), key, sid))
+            # a start is in whole seconds: a second or two before it may be rounding
+            if s['first'] is not None and (-120 if is_late else -2) <= s['first'] - at <= 120:
+                own = folder is not None and s.get('folder') in (folder, None)   # None: one folder alone is read
+                if own or not sure:
+                    rank = 3 if is_late else 2 if not own else 0 if sure else 1
+                    pairs.append((rank, abs(s['first'] - at - 2), key, sid))
     pairs.sort()
     got, used = {}, set()
-    for _, key, sid in pairs:
+    for _, _, key, sid in pairs:
         if key not in got and sid not in used:
             got[key] = sid
             used.add(sid)
+    # Two started within seconds of each other may have each other's by the nearness alone: they are put in order.
+    first = {sid: s['first'] for sid, s in sessions.items()}
+    order = sorted(got, key=lambda k: start[k])
+
+    def near(key, sid):
+        return (-120 if kind[key] == 'late' else -2) <= first[sid] - start[key] <= 120
+
+    crossed = True
+    while crossed:   # each swap puts two in order, so it ends
+        crossed = False
+        for i, a in enumerate(order):
+            for b in order[i + 1:]:
+                if start[b] - start[a] > 240:
+                    break   # no transcript is near both
+                x, y = got[a], got[b]
+                same = kind[a] == kind[b] and sessions[x].get('folder') == sessions[y].get('folder')
+                if same and start[a] < start[b] and first[x] > first[y] and near(a, y) and near(b, x):
+                    got[a], got[b] = y, x
+                    crossed = True
     return got
 
 
@@ -1443,9 +1541,7 @@ def collect():
     days, sessions = TOKENS.summary()
     # Sessions the watcher saw end whose job the queue no longer keeps (past BOSUN_KEEP): history from its log alone.
     logged = logged_only(queues['sessions'], log)
-    keyed = [((j['queue'], j['id']), j.get('start')) for q in ('sessions', 'plans') for j in queues[q]
-             if j['state'] in ('running', 'finished')] + [(('sessions', x['id']), x['start']) for x in logged]
-    matched = match_sessions(keyed, sessions)
+    matched = transcripts_of(queues['sessions'], queues['plans'], logged, sessions)
     wins = windows()
 
     def base(j):
@@ -1667,9 +1763,9 @@ def detail(queue, ident):
                                           'fault': fault({**b, 'start': bi.get('start'), 'exit_status': bi.get('exit_status')},
                                                          log) if b['state'] == 'finished' else None})
             _, sessions = TOKENS.summary()
-            m = match_sessions([((queue, ident), info.get('start'))], sessions) if info.get('start') else {}
-            if m:
-                sid = m[(queue, ident)]
+            held = read_queue('sessions')
+            sid = transcripts_of(held, read_queue('plans'), logged_only(held, log), sessions).get((queue, ident))
+            if sid:
                 job['tokens'] = {mo: {'input': v[0], 'cache_write': v[1], 'cache_read': v[2], 'output': v[3]}
                                  for mo, v in sessions[sid]['models'].items()}
                 job['transcript_start'] = sessions[sid]['first']

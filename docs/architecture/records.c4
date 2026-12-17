@@ -199,8 +199,8 @@ model {
   // ---- the records Bosun only reads of others ----
 
   transcripts = record "Claude Code's transcripts" {
-    technology '~/.claude/projects/<the checkout path>/'
-    description 'The sessions of the checkout, their subagents included; Bosun reads timestamp, sessionId, message.model and message.usage alone'
+    technology '~/.claude/projects/*/'
+    description 'The sessions of every folder, their subagents included; Bosun reads timestamp, sessionId, message.model and message.usage alone'
   }
 
   orgFile = record "wb's organisation file" {

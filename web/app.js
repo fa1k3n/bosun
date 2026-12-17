@@ -37,7 +37,7 @@ function tok(n) {
   return String(n);
 }
 // Token figures are estimates, and say so: "≈", and a tooltip with why.
-const ESTIMATE = 'An estimate: a transcript is matched to a job by its start, and a repeated usage line is counted once.';
+const ESTIMATE = 'An estimate: a transcript is matched to a job by its folder and its start, and a repeated usage line is counted once.';
 const est = (n, more) => n == null ? '' : `<span title="${esc(ESTIMATE + (more ? ' ' + more : ''))}">≈${tok(n)}</span>`;
 
 // ---- motion (#56): short (150–300 ms), never in the way of a click, and none where the browser asks for less ----
@@ -2337,7 +2337,7 @@ function renderDetail(d) {
       ['input', 'cache_write', 'cache_read', 'output'].map((k) => `<td class="${TD} text-right tabular-nums">${est(v[k])}</td>`).join('')}</tr>`);
     html += h3('Tokens by model') + table(['Model', 'Input', 'Cache write', 'Cache read', 'Output'], rows, '');
   } else if (d.queue === 'sessions' || d.queue === 'plans') {
-    html += h3('Tokens by model') + '<p class="text-slate-500">No transcript started within 2 minutes of this job.</p>';
+    html += h3('Tokens by model') + '<p class="text-slate-500">No transcript in its folder started within 2 minutes of this job.</p>';
   }
   if (d.builds) {
     html += h3('Builds') + table(['Build', 'State', 'Time', 'Exit'], d.builds.map((b) => tr(`builds/${b.id}`, [

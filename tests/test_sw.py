@@ -49,6 +49,9 @@ function world(o = {}) {
 const says = (rows) => async () => new Response(JSON.stringify({ rows }));
 const A = { key: 'sessions/60', id: 'sessions/60/1000', title: 'Question: issue-790', text: 'This or that?' };
 const B = { key: 'sessions/48', id: 'sessions/48/900', title: 'issue-10', text: 'PR #110 changes requested' };
+// a notice asked of POST /api/notify (#169), beside the rows
+const N = { id: 'notice/abc', title: 'Pull request 12 is ready', message: 'two things are left', url: 'https://forge.example/x/pull/12', sent: 150 };
+const both = (rows, notices) => async () => new Response(JSON.stringify({ rows, notices }));
 '''
 PLAIN = {'title': 'Bosun', 'body': 'something waits for you', 'tag': 'bosun'}
 
@@ -179,6 +182,49 @@ class Worker(unittest.TestCase):
     def test_a_window_that_cannot_be_focused_gives_a_new_one(self):
         got = self.run_js('const w = world({ windows: ["stuck"] }); await w.click({ open: "job/sessions/60" }); return w.opened;')
         self.assertEqual(got, ['/#job/sessions/60'])
+
+    # ---- a notice (#169) ----
+    def test_a_notice_shows_its_title_and_its_message(self):
+        self.assertEqual(self.shown('{ fetch: both([], [N]) }'), [
+            {'title': 'Pull request 12 is ready', 'body': 'two things are left', 'tag': 'notice/abc',
+             'data': {'open': None, 'url': 'https://forge.example/x/pull/12'}}])
+
+    def test_of_rows_and_notices_the_one_sent_last_is_shown_and_each_once(self):
+        got = self.shown('{ fetch: both([{ ...A, sent: 100 }, { ...B, sent: 200 }], [{ ...N, id: "notice/2", title: "second", sent: 300 }, N]) }', pushes=5)
+        self.assertEqual([n['title'] for n in got], ['second', 'issue-10', 'Pull request 12 is ready', 'Question: issue-790', 'Bosun'])
+
+    def test_a_notice_that_is_gone_gives_the_plain_one(self):
+        got = self.run_js('let held = [N]; const w = world({ fetch: async () => both([], held)() }); await w.fire("push"); held = [];'
+                          'await w.fire("push"); return w.shown;')
+        self.assertEqual(got[0]['title'], 'Pull request 12 is ready')
+        self.plain(got[1:])
+
+    def test_what_is_wrong_in_one_list_hides_nothing_of_the_other(self):
+        for d in ('{ notices: [N] }', '{ rows: null, notices: [N] }', '{ rows: [null, 5], notices: [null, 5, {}, { ...N, id: 5 }, { ...N, title: null }, N] }'):
+            got = self.shown(f'{{ fetch: async () => new Response(JSON.stringify({d})) }}', pushes=2)
+            self.assertEqual([n['title'] for n in got], ['Pull request 12 is ready', 'Bosun'], d)
+
+    def test_a_notice_the_browser_will_not_show_gives_the_plain_one(self):
+        got = self.run_js('const tried = [], w = world({ fetch: both([], [N]), show: (t) => { tried.push(t); if (t !== "Bosun") throw new TypeError("no"); } });'
+                          'await w.fire("push"); return [tried, w.shown];')
+        self.assertEqual(got[0], ['Pull request 12 is ready', 'Bosun'])
+        self.plain(got[1])
+
+    def test_a_tap_on_a_notice_opens_its_address_with_a_window_open_or_not(self):
+        for windows in ('[]', '[1]'):   # a window of Bosun brought forward would not show the address
+            got = self.run_js(f'const w = world({{ fetch: both([], [N]), windows: {windows} }}); await w.fire("push"); await w.click(w.shown[0].data);'
+                              'return [w.opened, w.focused, w.posted, w.closed, w.waits];')
+            self.assertEqual(got, [['https://forge.example/x/pull/12'], 0, [], 1, 1])
+
+    def test_an_address_that_is_not_https_is_never_opened(self):
+        for bad in ('javascript:alert(1)', 'data:text/html,x', 'http://forge.example/', '//forge.example/', 'JavaScript://forge.example/%0aalert(1)',
+                    'https://me:pw@forge.example/', 'https://forge.example\\@other.example/', ' https://forge.example/', 'https://forge.example/a b',
+                    'java\nscript:alert(1)', 'https:forge.example', 'https://', 'https://forge.example/' + 'x' * 2048, '', None, 5, ['https://forge.example/']):
+            with self.subTest(bad=bad):
+                got = self.run_js('const bad = %s, w = world({ fetch: both([], [{ ...N, url: bad }]) }); await w.fire("push");'
+                                  'await w.click(w.shown[0].data); await w.click({ open: null, url: bad }); return [w.shown[0], w.opened];' % json.dumps(bad))
+                self.assertEqual((got[0]['title'], got[0]['data']), ('Pull request 12 is ready', {'open': None, 'url': None}))
+                self.assertEqual(got[1], ['/', '/'])
 
     # ---- its life ----
     def test_a_new_worker_takes_over_at_once_and_the_page_is_never_served_from_a_cache(self):

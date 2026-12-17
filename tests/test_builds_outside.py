@@ -120,6 +120,36 @@ class Found(unittest.TestCase):
             {'pid': 613, 'cmd': 'cargo test', 'doing': 'running tests', 'start': NOW - 299},
             {'pid': 900, 'cmd': 'cargo', 'doing': 'building', 'start': NOW - 50}])
 
+    def of(self, *tree):
+        proc = fake_proc([(1, 0, ['systemd'], 'S', T, 1, None, 0)] + [(pid, up, argv, 'S', T + pid, 1, None, 0) for pid, up, argv in tree])
+        self.addCleanup(shutil.rmtree, proc)
+        return [(b['pid'], b['cmd']) for b in outside.builds(outside.read(proc), {700})]
+
+    def test_what_a_daemon_or_a_runtime_runs_counts_by_its_client_alone(self):
+        for up in (['/usr/bin/dockerd'], ['/usr/bin/containerd'], ['buildkitd'], ['runc', 'run', 'x'], ['/usr/bin/crun', 'run', 'x'],
+                   ['conmon', '-c', 'x'], ['containerd-shim-runc-v2']):
+            self.assertEqual(self.of((10, 1, ['docker', 'build', '.']), (20, 1, up), (21, 20, ['/bin/sh', '-c', 'cargo build']),
+                                     (22, 21, ['cargo', 'build']), (23, 22, ['rustc', 'x.rs'])), [(10, 'docker build')], up)
+        # podman has no daemon: the step of its build runs under the client
+        self.assertEqual(self.of((10, 1, ['podman', 'build', '.']), (11, 10, ['crun', 'run', 'x']), (12, 11, ['cargo', 'build'])),
+                         [(10, 'podman build')])
+
+    def test_the_rustcs_of_an_sccache_server_are_the_cargos(self):
+        server_ = [(30, 1, ['/usr/bin/sccache']), *((31 + i, 30, ['rustc', f'{i}.rs']) for i in range(4))]
+        self.assertEqual(self.of((10, 1, ['cargo', 'build']), (11, 10, ['sccache', 'rustc', '0.rs']), *server_), [(10, 'cargo build')])
+        # the queue's own build, whose rustcs the server runs, is none outside
+        self.assertEqual(self.of((700, 1, ['sh', 'bosun', 'run-build']), (701, 700, ['cargo', 'build']), *server_), [])
+
+    def test_a_name_cut_within_a_letter_does_not_end_the_reading(self):
+        proc = fake_proc(CARGO)
+        self.addCleanup(shutil.rmtree, proc)
+        p = os.path.join(proc, '613', 'stat')
+        with open(p, 'rb') as f:
+            raw = f.read()
+        with open(p, 'wb') as f:
+            f.write(raw.replace(b'(cargo x)', b'(a-name-of-ten\xc3)'))   # 15 bytes, the last half of an ö
+        self.assertEqual([b['pid'] for b in outside.builds(outside.read(proc))], [613])
+
     def test_the_queues_is_known_by_its_jobs_pid_and_never_by_init(self):
         self.assertIn(702, [b['pid'] for b in outside.builds(self.procs, set())])
         self.assertIn(613, [b['pid'] for b in outside.builds(self.procs, {1, 701})])
@@ -143,8 +173,9 @@ FILE = 'nuc.host=local\nnuc.sessions=2\nnuc.builds=2\nlaptop.host=me@laptop\nlap
 
 class Page(unittest.TestCase):
     """One cargo test a session started itself, beside no build of the queue: builds 1/2."""
-    def collect(self, file=None, queue=True):
+    def collect(self, file=None, queue=True, root=None, ask=None):
         proc, back = fake_proc(CARGO), on_samples()
+        server.BACKENDS_ROOT = root or server.BACKENDS_ROOT
         p = os.path.join(CONFIG, 'backends')
         if file:
             with open(p, 'w') as f:
@@ -155,7 +186,7 @@ class Page(unittest.TestCase):
             server.tsp = lambda q, *a: ('2\n' if a == ('-S',) and q == 'builds' else
                                         'ID   State\n' if a == ('-l',) and q == 'builds' and not queue else tsp(q, *a))
             with mock.patch('time.time', return_value=NOW):
-                return server.collect()
+                return ask() if ask else server.collect()
         finally:
             back()
             shutil.rmtree(proc)
@@ -175,6 +206,35 @@ class Page(unittest.TestCase):
 
     def test_beside_a_build_of_the_queue(self):
         self.assertEqual(self.collect()['slots']['builds'], {'used': 2, 'total': 2})
+
+    def held(self):
+        """A root where b7 waits for room, with a record of where an earlier b7 was placed."""
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        for p, text in (('logs/.b7.waiting', '-\n'), ('backends/placed/b7.1700000000', 'laptop\n')):
+            os.makedirs(os.path.join(root, os.path.dirname(p)), exist_ok=True)
+            with open(os.path.join(root, p), 'w') as f:
+                f.write(text)
+        return root
+
+    def test_a_build_held_for_room_waits_in_queued_and_takes_no_slot(self):
+        for file in (None, FILE):
+            s = self.collect(file, root=self.held())
+            self.assertEqual(s['slots']['builds'], {'used': 1, 'total': 2})   # the one outside
+            self.assertNotIn(('builds', 7), [(j['queue'], j['id']) for j in s['running']])
+            j = next(j for j in s['queued'] if (j['queue'], j['id']) == ('builds', 7))
+            self.assertIs(j['waiting'], True)
+            self.assertIsNotNone(j['enqueued'])
+            self.assertEqual([b['builds']['used'] for b in s['backends']], [1, 0][:len(s['backends'])])
+            self.assertNotIn('builds/7', json.dumps([b['jobs'] for b in s['backends']]))
+            r = next(r for r in s['resources'] if r['name'] == 'builds')
+            self.assertEqual(([h['key'] for h in r['holders']], [w['key'] for w in r['waiters']]), ([], ['builds/7']))
+            self.assertNotIn('builds/7', [h['key'] for r in s['resources'] for h in r.get('holders', [])])
+
+    def test_its_pane_says_it_waits(self):
+        d = self.collect(root=self.held(), ask=lambda: server.detail('builds', 7))
+        self.assertEqual((d['state'], d['start']), ('queued', None))
+        self.assertEqual(self.collect(ask=lambda: server.detail('builds', 7))['state'], 'running')
 
     def test_with_more_backends_it_is_this_machines(self):
         s = self.collect(FILE, queue=False)
@@ -242,11 +302,34 @@ class Place(unittest.TestCase):
         self.assertEqual(self.run_it('place', 'b8', '-', '-', running='b8', proc=NO_PROC)[0], 0)
 
     def test_two_that_wait_do_not_hold_each_other(self):
-        # b8 and b9 both hold a slot of task-spooler's and wait for room; one outside build left: b8 goes, b9 waits on
-        self.assertEqual(self.run_it('place', 'b8', '-', '-', running='b8 b9')[0], 0)
-        self.assertEqual(self.run_it('place', 'b9', '-', '-', running='b8 b9')[0], 1)
-        self.write('root/logs/.b9.start', '')   # but b9 started already, where it was moved before b8
-        self.assertEqual(self.run_it('place', 'b8', '-', '-', running='b8 b9')[0], 1)
+        # b8 and b9 both have a slot of task-spooler's and wait for room; one outside build left: b8 goes, b9 waits on
+        for file in (None, 'nuc.host=local\nnuc.builds=2\n'):
+            if file:
+                self.write('backends', file)
+            for i in '89':
+                self.write(f'root/logs/.b{i}.waiting', '-\n')
+                self.write(f'root/logs/.b{i}.start', '')   # an earlier build of the id, stopped, left these
+                self.write(f'root/backends/placed/b{i}.1700000000', 'nuc\n')
+            self.assertEqual(self.run_it('place', 'b9', '-', '-', running='b8 b9')[0], 1, file)
+            self.assertEqual(self.run_it('place', 'b8', '-', '-', running='b8 b9')[0], 0, file)
+            os.remove(os.path.join(self.dir, 'root/logs/.b9.waiting'))   # but b9 started, moved before b8
+            self.assertEqual(self.run_it('place', 'b8', '-', '-', running='b8 b9')[0], 1, file)
+
+    def test_one_that_waits_for_another_machine_holds_none_here(self):
+        self.write('backends', 'nuc.host=local\nnuc.builds=2\nlaptop.host=me@laptop\nlaptop.builds=1\n')
+        self.write('root/logs/.b8.waiting', 'laptop\n')
+        self.write('root/backends/placed/b8.1700000000', 'nuc\n')
+        self.assertEqual(self.run_it('place', 'b9', '-', '-', running='b8 b9')[0], 0)
+
+    def test_one_that_waits_is_placed_nowhere(self):
+        self.write('backends', 'nuc.host=local\nnuc.builds=2\nlaptop.host=me@laptop\nlaptop.builds=1\n')
+        self.write('root/backends/placed/b9.1700000000', 'laptop\n')
+        self.assertEqual(self.run_it('where', 'b9'), (0, 'laptop me@laptop'))
+        self.write('root/logs/.b9.waiting', '-\n')
+        self.assertEqual(self.run_it('where', 'b9'), (0, ''))
+        rows = self.run_it('list', running='b8 b9')[1].splitlines()
+        self.assertIn(' 2/2 ', rows[1] + ' ')   # b8 and the one outside
+        self.assertIn(' 0/1 ', rows[2] + ' ')
 
     def test_the_listing_counts_them(self):
         self.assertIn(' 1/2 ', self.run_it('list')[1].splitlines()[1] + ' ')

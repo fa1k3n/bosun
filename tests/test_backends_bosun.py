@@ -6,12 +6,15 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 
 from helpers import NO_PROC, NOW, REPO, SAMPLES, WEB
+from test_outside import fake_proc
 
 BOSUN = os.path.join(REPO, 'bosun')
 FAKES = {
@@ -313,6 +316,75 @@ class RunBuild(Base):
         self.assertEqual([a for a in self.acts() if a.startswith('ssh')], [want])
         with open(os.path.join(self.root, 'logs', 'b7.log')) as f:
             self.assertTrue(f.read().startswith('on me@laptop: cd /var/tmp/watchbill'))
+
+
+class HeldBuild(Base):
+    """A build that has task-spooler's slot and waits for room says so by a mark, logs/.b<id>.waiting, for as long (#153)."""
+    def setUp(self):
+        super().setUp()
+        self.proc = os.path.join(self.root, 'proc')
+        shutil.copytree(fake_proc([(1, 0, ['systemd'], 'S', NOW, 1, None, 0), (613, 1, ['cargo', 'test'], 'S', NOW, 1, None, 0)]), self.proc)
+        self.env.update(BOSUN_PROC=self.proc, BOSUN_POLL='0.1')
+
+    def mark(self, name):
+        return os.path.join(self.root, 'logs', name)
+
+    def build(self, *opts):
+        p = subprocess.Popen(['sh', '-c', 'BOSUN_TEST_PID=$$; export BOSUN_TEST_PID; exec "$0" run-build "$@"', BOSUN, *opts,
+                              'sh', '-c', 'echo ran'], env={**self.env, 'BOSUN_TEST_ME': 'builds 7'}, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, start_new_session=True)
+        self.addCleanup(p.communicate)
+        self.addCleanup(lambda: p.poll() is None and os.killpg(p.pid, signal.SIGKILL))
+        return p
+
+    def until(self, what, p):
+        end = time.monotonic() + 20
+        while not what():
+            self.assertLess(time.monotonic(), end, 'it did not come')
+            self.assertIsNone(p.poll(), 'the build ended')
+            time.sleep(0.05)
+
+    def test_held_it_has_the_mark_and_none_of_an_earlier_build_of_its_id(self):
+        for old in ('.b7.start', '.b7.exit'):
+            self.write(self.mark(old), '0\n')
+        p = self.build()
+        self.until(lambda: os.path.exists(self.mark('.b7.waiting')) and self.logged()[-1].startswith('issue-11/suite: b7 waits'), p)
+        self.assertIn('1 taken by a build outside the queue', self.logged()[-1])
+        self.assertEqual([f for f in os.listdir(self.mark('')) if f.startswith('.b7')], ['.b7.waiting'])
+        with open(self.mark('.b7.waiting')) as f:
+            self.assertEqual(f.read(), '-\n')   # pinned to no backend
+        shutil.rmtree(os.path.join(self.proc, '613'))   # the one outside ends: it goes, and its mark with it
+        out, err = p.communicate(timeout=20)
+        self.assertEqual((p.returncode, out), (0, 'ran\n'), err)
+        self.assertEqual(os.listdir(self.mark('')), ['b7.log'])
+
+    def test_one_placed_at_once_drops_an_old_mark(self):
+        shutil.rmtree(os.path.join(self.proc, '613'))
+        self.write(self.mark('.b7.waiting'), '-\n')
+        p = self.build()
+        out, err = p.communicate(timeout=20)
+        self.assertEqual((p.returncode, out), (0, 'ran\n'), err)
+        self.assertEqual(os.listdir(self.mark('')), ['b7.log'])
+
+    def test_the_mark_names_the_backend_it_waits_for(self):
+        self.backends('nuc.host=local\nlaptop.host=me@laptop\nlaptop.builds=1\n')
+        p = self.build('--on', 'laptop')
+        self.until(lambda: os.path.exists(self.mark('.b7.waiting')) and os.path.getsize(self.mark('.b7.waiting')), p)
+        with open(self.mark('.b7.waiting')) as f:
+            self.assertEqual(f.read(), 'laptop\n')
+
+    def test_a_stop_takes_its_marks_away(self):
+        for m in ('.b7.waiting', '.b7.start', '.b8.waiting'):
+            self.write(self.mark(m), '')
+        r = self.bosun('stop', 'b7')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(os.listdir(self.mark('')), ['.b8.waiting'])
+
+    def test_a_clear_takes_away_those_of_builds_the_queue_has_not(self):
+        for m in ('.b7.waiting', '.b70.waiting', '.b70.start', '.b70.exit', 'b70.log', 'b6.log', 'bosun-long-me:x.log'):
+            self.write(self.mark(m), '')
+        self.assertEqual(self.bosun('clear').returncode, 0)
+        self.assertEqual(sorted(os.listdir(self.mark(''))), ['.b7.waiting', 'b6.log', 'bosun-long-me:x.log'])
 
 
 class StopAndAttach(Base):

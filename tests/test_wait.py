@@ -95,6 +95,16 @@ class Text(unittest.TestCase):
         self.assertEqual(procs[8]['argv'], ['bash', '-c', 'x'])
         self.assertNotIn('secret', repr(procs))
 
+    def test_what_comes_from_there_is_not_given_out(self):
+        loop = "until curl -H 'Authorization: Bearer ghp_x' https://x/y; do sleep 20; done"
+        tree = TREE[:4] + [(620, 611, self.HIDDEN, 'S', T39, 1, None, 0), (621, 620, ['sleep', '20'], 'S', NOW - 2, 1, None, 0)]
+        proc = fake_proc(tree)
+        self.addCleanup(shutil.rmtree, proc)
+        with open(os.path.join(proc, '620', 'environ'), 'wb') as f:
+            f.write(b'__CLAUDE_CC_COMMAND_TEXT=' + tool_call(loop).encode() + b'\0')
+        got = outside.doing(outside.read(proc), outside.parse_panes(PANES), [], [], NOW)
+        self.assertEqual(got, {'watchbill:issue-11': {'doing': {'text': 'waiting', 'since': T39}}})   # no wait: its cmd
+
     def test_one_that_cannot_be_read_is_a_call_of_unknown_text(self):
         proc = fake_proc([(7, 1, self.HIDDEN, 'S', T39, 1, None, 0)])
         self.addCleanup(shutil.rmtree, proc)
@@ -126,9 +136,8 @@ class Doing(unittest.TestCase):
         self.assertEqual(self.of(call, self.p(621, 620, ['cargo', 'test'], 300), self.p(622, 621, ['rustc', 'x.rs'], 20),
                                  self.p(623, 620, ['sleep', '10'], 400)), ('running tests', 300))
         self.assertNotIn('wait', self.got)
-        # and while the loop still held, it waited, since the loop began: the cd before it takes no time
-        self.assertEqual(self.of(call, self.p(621, 620, ['sleep', '10'], 4)), ('waiting', 900))
-        self.assertEqual(self.got['wait'], {'cmd': cmd, 'since': NOW - 900})
+        # while the loop still held, only that its sleep began 4 s ago is known, as more follows the loop
+        self.assertIsNone(self.of(call, self.p(621, 620, ['sleep', '10'], 4)))
 
     def test_a_build_of_its_own_is_said_at_once(self):
         for argv, text in ((['cargo', 'nextest', 'run'], 'running tests'), (['cargo', 'build'], 'building'),
@@ -156,6 +165,8 @@ class Doing(unittest.TestCase):
         running = {**queued, 'state': 'running', 'start': NOW - 40}
         self.assertEqual(self.client([running]), ('waiting for its build', 40))
         self.assertEqual(self.client([queued, running]), ('waiting for its build', 40))
+        # one task-spooler runs that waits for room is given as queued (server.tsp_jobs)
+        self.assertEqual(self.client([{**running, 'state': 'queued', 'waiting': True}]), ('waiting for a build slot', 90))
         # a build queued with no BOSUN_SESSION has its label alone; one of another session is not its
         self.assertEqual(self.client([{**queued, 'label': 'suite'}]), ('waiting for a build slot', 90))
         self.assertIsNone(self.client([{**queued, 'label': 'issue-12/suite'}]))
@@ -195,8 +206,22 @@ class Doing(unittest.TestCase):
         self.assertIsNone(self.call('npm test & sleep 900', 400, (['sleep', '900'], 400), (['node', 'test.js'], 400)))
 
     def test_the_reader_at_a_pipes_end_is_no_work(self):
-        self.assertEqual(self.call('while ! [ -e x ]; do sleep 5; done | tail -3', 400, (['sleep', '5'], 2), (['tail', '-3'], 400)),
-                         ('waiting', 400))
+        self.assertEqual(self.call('sleep 900 | tail -3', 400, (['sleep', '900'], 399), (['tail', '-3'], 400)), ('waiting', 399))
+
+    def test_a_loop_that_only_waits_has_waited_since_its_shell_began(self):
+        for cmd in ('until ! pgrep -x cargo; do sleep 5; done', 'cd /var/tmp/x && while ! [ -e "a b" ]; do sleep 5; done',
+                    'cd /x; cd y; until curl -sf https://x/y\ndo\n  sleep 5\ndone\n', 'while true; do gh pr checks 5 --watch; sleep 5; done',
+                    'until ' + 'test -e a/long/name && ' * 9 + 'true; do sleep 5; done'):   # longer than what is kept of it
+            self.assertEqual(self.call(cmd, 2400, (['sleep', '5'], 2)), ('waiting', 2400), cmd)
+
+    def test_a_loop_that_works_or_goes_on_has_waited_since_its_sleep(self):
+        for cmd in ('for p in a b c; do ./deploy.sh $p; sleep 10; done', 'for i in 1 2 3; do sleep 10; done',
+                    'until test -e x; do sleep 1; done; make all; sleep 30', 'while true; do ./work.sh; sleep 10; done',
+                    'until a; do make; done; until b; do sleep 5; done', 'make; until b; do sleep 5; done',
+                    'until a; do sleep 5; done && make', 'until a; do sleep 5; done\nmake', 'until a; do sleep 5 && make; done',
+                    'while true; do gh pr checks 5 --watch && make; done', 'while true; do gh pr checks 5; sleep 5; done'):
+            self.assertIsNone(self.call(cmd, 2400, (['sleep', '10'], 3)), cmd)
+            self.assertEqual(self.call(cmd, 2400, (['sleep', '900'], 301)), ('waiting', 301), cmd)
 
     def test_a_shell_alone_is_nothing(self):
         self.assertIsNone(self.call('until false; do :; done', 4000))

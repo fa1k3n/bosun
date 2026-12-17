@@ -269,6 +269,10 @@ class Text(unittest.TestCase):
     def setUpClass(cls):
         cls.js = read('app.js')
 
+    def test_a_build_that_waits_for_room_is_not_moved(self):
+        # task-spooler has started it, so it is in no order any more: a place for a grip, as a build under a session has
+        self.assertIn('x.j.waiting', function(self.js, 'rowGrip'))
+
     def test_a_waiting_row_has_a_grip_only_where_the_server_has_a_token(self):
         g = function(self.js, 'rowGrip')
         self.assertIn('data-row-grip', g)

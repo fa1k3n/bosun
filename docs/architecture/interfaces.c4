@@ -34,6 +34,12 @@ model {
       description 'The samples of the host in at most 300 buckets, for the resource page. Guard: none'
     }
 
+    loadsRoute = route 'GET /api/loads' {
+      #read
+      technology 'JSON; ?jobs=<queue>/<id>@<start>,… at most 300'
+      description 'The load lines of jobs that ended (#166), null for one of which nothing is kept; one not known to have ended yet is left out. Guard: none'
+    }
+
     job = route 'GET /api/job/<queue>/<id>' {
       #read
       technology 'JSON; queue builds, sessions, plans or held'

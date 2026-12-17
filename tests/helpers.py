@@ -27,6 +27,10 @@ os.environ['BOSUN_PROC'] = NO_PROC
 os.environ['BOSUN_BIN'] = os.path.join(NO_PROC, 'no-bosun')
 os.environ['BOSUN_RPM'] = os.path.join(NO_PROC, 'no-rpm')
 os.environ['BOSUN_RPMDB'] = NO_PROC
+# The database of the load (#166) is in a folder of the tests' own, for this process and each it starts: never the
+# person's, ~/.local/state/bosun/bosun.db, which the server of the machine writes.
+STATE = tempfile.mkdtemp(prefix='bosun-test-state-')
+os.environ['BOSUN_DB'] = os.path.join(STATE, 'bosun.db')
 
 import eta  # noqa: E402
 import server  # noqa: E402

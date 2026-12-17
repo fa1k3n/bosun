@@ -101,10 +101,16 @@ model {
       description "The plan's 5-hour and 7-day windows, their per cent used and when they reset, as bosun statusline keeps them"
     }
 
-    samplesFile = record 'Samples of the host' {
-      #appended
+    samplesFile = record 'Samples of the host, before #166' {
+      #once
       technology '/var/tmp/bosun/web/samples.jsonl'
-      description 'Load, memory, swap in and out, slots and Claude usage every 30 seconds; rewritten each hour to keep 7 days'
+      description 'Load, memory, swap in and out, slots and Claude usage every 30 seconds, as they were kept before the database (#166): read in once into each new database, and left'
+    }
+
+    loadDb = record 'The database of the load' {
+      #changed
+      technology '~/.local/state/bosun/bosun.db, SQLite in WAL mode; bosun.db.lock is held by the server that writes it'
+      description "The load (#166): each run of a job (queue and id, start, label) with its samples for 30 days and its line for good, and the host's samples every 30 seconds, after 7 days one an hour"
     }
 
     resourcesFile = record 'The resources settings' {
@@ -235,7 +241,8 @@ model {
   bosun.server.acts -> bosun.trackersFile "writes a tracker's brief (the page)"
   bosun.command -> bosun.runRecords 'writes the grant and the exit once'
   bosun.server.resources -> bosun.claudeLimits 'replaces (bosun statusline)'
-  bosun.server.samples -> bosun.samplesFile 'appends; rewrites hourly'
+  bosun.server.store -> bosun.samplesFile 'reads in, once into each new database'
+  bosun.server.store -> bosun.loadDb 'writes a batch every 30 seconds; thins hourly'
   bosun.server.acts -> bosun.resourcesFile 'changes (the Settings page)'
   itAdmin -> bosun.resourcesFile 'changes by hand'
   itAdmin -> bosun.webEnv 'writes by hand'

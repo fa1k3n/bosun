@@ -19,13 +19,13 @@ lines, states, start times, memory, CPU time and terminals, and tmux list-panes 
 same table it reads what a running session or planner round waits on (#89): the command of its claude's newest tool
 call, and since when, where that is longer than a few minutes. It does nothing to the session.
 Every few seconds it reads the CPU time and memory of each running job's processes (#159, load.py), here and, for the jobs
-on a backend, over one ssh to it; a job's whole run is kept in memory, in at most 100 points (#162), until it ends, and
-never written.
+on a backend, over one ssh to it; a job's whole run is in memory, in at most 100 points (#162), while it runs, and kept in
+a database beside it (#166, store.py): its samples, and its line for good once it ended, for History.
 It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py and load.py) and -S, and a
 queue whose socket is not there is not asked at all (tsp would start a server for it). It shows its own version, which
 `bosun --version` gives, read once at its start (an install restarts it), and the watchbill package installed, which
-`rpm -q` gives, read again only when the rpm database has changed (#122). A Stop runs `bosun stop`, which does the stopping, and a drop `bosun move`. It writes its samples, to /var/tmp/bosun/web/samples.jsonl,
-keeping 7 days, and, from its settings page with the token, ~/.config/bosun/resources; the watcher applies the slots
+`rpm -q` gives, read again only when the rpm database has changed (#122). A Stop runs `bosun stop`, which does the stopping, and a drop `bosun move`. It writes the samples of the host and of the jobs
+to that database, ~/.local/state/bosun/bosun.db (BOSUN_DB), and, from its settings page with the token, ~/.config/bosun/resources; the watcher applies the slots
 with tsp -S on its next pass. Settings → Trackers (#132) runs `bosun tracker`, writes a tracker's brief (only inside the
 config folder), and runs gh for Connect with GitHub (github.py), which never holds a token. A person's long-running jobs
 (#143) are read from their records and /proc (longjobs.py); their Stop runs `bosun stop l:<user>:<label>`, and Pin and
@@ -40,6 +40,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -63,6 +64,7 @@ import runs  # noqa: E402  the jobs of bosun run, which run in their caller's te
 import trackers  # noqa: E402  the trackers, where work is queued from (#132)
 import longjobs  # noqa: E402  a person's long-running jobs, outside the slots, their records and their pins (#143)
 import load  # noqa: E402  the CPU and memory of each running job over its run (#159)
+import store  # noqa: E402  the database the load is kept in (#166)
 import push  # noqa: E402  Web Push: its key and the browsers subscribed (#158)
 import github  # noqa: E402  Connect with GitHub: gh's device flow, its accounts, the repositories one sees (#132)
 
@@ -74,6 +76,10 @@ REPORTS = os.environ.get('BOSUN_REPORTS', '/var/tmp')   # where the sessions wri
 BACKENDS_ROOT = ROOT   # where the backends' checks and the jobs' placements are recorded, under backends/ (#126)
 LOGS = ROOT + '/logs'   # each build's own log, b<id>.log, as `bosun run-build` writes it (#59)
 STATE_DIR = os.environ.get('BOSUN_WEB_STATE', ROOT + '/web')  # a trial may point it elsewhere
+# The database of the load (#166), outside /var/tmp, which is cleaned. A trial, which has a root or a state of its own, has a
+# database there too: only BOSUN_DB names another. Importing this file opens nothing: main() does.
+DB = os.path.abspath(os.path.expanduser(os.environ.get('BOSUN_DB') or (
+    STATE_DIR + '/bosun.db' if os.environ.get('BOSUN_ROOT') or os.environ.get('BOSUN_WEB_STATE') else '~/.local/state/bosun/bosun.db')))
 SOCKS = {q: f'{ROOT}/{q}.sock' for q in ('builds', 'sessions', 'plans')}
 CHECKOUT = os.environ.get('BOSUN_CHECKOUT', os.path.expanduser('~/Documents/github/watchbill'))
 SIZES = os.environ.get('BOSUN_SIZES', 'feature enhancement defect').split()
@@ -87,7 +93,8 @@ LIMITS = ROOT + '/claude-limits.json'   # the plan's usage, as `bosun statusline
 PROC = os.environ.get('BOSUN_PROC') or '/proc'   # the process table the sessions outside the queues are found in
 host = res.host   # this host's memory and cores; the tests set their own
 SAMPLE_EVERY = 30
-KEEP_DAYS = 7
+KEEP_DAYS = 7   # the longest range of the resource page
+LOADS_MOST = 300   # the ended jobs whose lines one request of the page may ask for
 TICK = 3
 LOG_TICK = 1   # seconds between two reads of a log that is followed
 KEEPALIVE = 15
@@ -276,7 +283,10 @@ def tsp_info(j):
     with _info_lock:
         if key in _info_cache:
             return _info_cache[key]
-    res = parse_tsp_info(tsp(j['queue'], '-i', str(j['id'])) or '')
+    out = tsp(j['queue'], '-i', str(j['id']))
+    res = parse_tsp_info(out or '')
+    if out is None:   # no answer: nothing is known, and it is asked again
+        return {**res, 'lost': True}
     with _info_lock:
         if len(_info_cache) > 2000:
             _info_cache.clear()
@@ -946,23 +956,28 @@ def claude_use(conf, now):
 # ---- samples ----
 
 class Samples:
-    def __init__(self):
-        self.path = os.path.join(STATE_DIR, 'samples.jsonl')
+    """The host's samples of the last 7 days, in memory, and kept in the database (#166). Where that cannot be opened, they
+    begin with those of samples.jsonl, where they were before."""
+    def __init__(self, kept):
+        self.store, self.lock = kept, threading.Lock()
         self.data = deque()
-        self.lock = threading.Lock()
-        self.compacted = time.time()
-        cut = time.time() - KEEP_DAYS * 86400
-        try:
-            with open(self.path, encoding='utf-8') as f:
-                for line in f:
-                    try:
-                        s = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(s, dict) and s.get('t', 0) >= cut:
-                        self.data.append(s)
-        except OSError:
-            pass
+        self.adopt()
+        if not self.data:
+            try:
+                self.data.extend(kept.file(time.time() - KEEP_DAYS * 86400))
+            except OSError as e:
+                print(f'bosun web: {e}', file=sys.stderr)
+
+    def adopt(self):
+        """Take what the database has, and give it what it has not: it may have been opened late, or be a new one."""
+        now = time.time()
+        kept = {s['t']: s for s in self.store.hosts(now - KEEP_DAYS * 86400)}
+        with self.lock:
+            mine = {s['t']: s for s in self.data}
+            self.data = deque(s for _, s in sorted({**kept, **mine}.items()))
+        for t in sorted(set(mine) - set(kept)):
+            if t >= now - self.store.host_days * 86400:
+                self.store.host(mine[t])
 
     def take(self, counts, more=None):
         s = {'t': int(time.time()), **(more or {})}
@@ -991,21 +1006,12 @@ class Samples:
         except (OSError, ValueError):
             pass
         s['slots'] = counts
-        os.makedirs(STATE_DIR, exist_ok=True)
-        with open(self.path, 'a', encoding='utf-8') as f:
-            f.write(json.dumps(s, separators=(',', ':')) + '\n')
+        self.store.host(s)
         with self.lock:
             self.data.append(s)
             cut = time.time() - KEEP_DAYS * 86400
             while self.data and self.data[0]['t'] < cut:
                 self.data.popleft()
-            if time.time() - self.compacted > 3600:   # the file keeps 7 days too
-                tmp = self.path + '.new'
-                with open(tmp, 'w', encoding='utf-8') as f:
-                    for x in self.data:
-                        f.write(json.dumps(x, separators=(',', ':')) + '\n')
-                os.replace(tmp, self.path)
-                self.compacted = time.time()
 
     def series(self, hours):
         """The samples of the last hours, in at most 300 buckets, each holding the highest value in it; but memory
@@ -2379,9 +2385,20 @@ class Hub:
 HUB = Hub()
 
 
-# ---- the load of each running job (#159): sampled every few seconds, in memory only ----
+# ---- the load of each running job (#159): sampled every few seconds, in memory, and kept in the database (#166) ----
 
-LOADS = load.Loads(read=lambda host, text: load.read(host, text, PROC), changed=HUB.wake)
+_listed = {}   # queue -> the ids its last list had, in any state
+
+
+def load_over(job):
+    """Whether a job that does not run is known to have ended: its queue lists its id, as finished or as another job's. One
+    that is not listed may be of a queue that answered with nothing, or began anew."""
+    q, _, ident = job.partition('/')
+    return int(ident) in _listed.get(q, ())
+
+
+LOADS = load.Loads(read=lambda host, text: load.read(host, text, PROC), changed=HUB.wake, over=load_over)
+STORE = None   # the database, which main() opens
 
 
 def load_wants():
@@ -2394,14 +2411,21 @@ def load_wants():
         jobs = tsp_jobs(q)
         if jobs is None and os.path.exists(SOCKS[q]):
             return None
+        _listed[q] = {j['id'] for j in jobs or []}
         for j in jobs or []:
             if j['state'] != 'running':
                 continue
             ident = f"{ID_OF[q]}{j['id']}"
             b = raw.get(where.get(ident)) if q != 'plans' else None
             host = None if b is None or backends.is_local(b) else b['host']
-            start = tsp_info(j)['start']
-            w, name = {'host': host, 'run': (start, j['label']), 'start': start}, f'BOSUN_JOB={ident}'
+            info = tsp_info(j)
+            if info.get('lost'):
+                return None
+            run = (info['start'], j['label'])   # both are the queue's own words, the same after a restart of Bosun
+            if run[0] is None:   # the queue did not say it this time: a job that is known has the start it had
+                known = LOADS.run_of(f"{q}/{j['id']}")
+                run = known if known and known[1] == j['label'] else run
+            w, name = {'host': host, 'run': run, 'start': run[0]}, f'BOSUN_JOB={ident}'
             if q == 'builds':
                 w.update({'pid': job_pid(j), 'env': name} if host is None else {'unit': f'bosun-{ident}.scope'})
             elif runs.of_label(j['label']):   # a job of bosun run: in its caller's terminal, or over ssh from there
@@ -2439,6 +2463,71 @@ def load_sampler():
         except Exception as e:
             print(f'bosun web: load: {type(e).__name__}: {e}', file=sys.stderr)
         time.sleep(load.EVERY)
+
+
+def store_pass():
+    """One batch to the database. Where it was not open (a file that was away, corrupt or removed is begun anew at once) what it
+    has is taken first, and what it has not is given to it."""
+    for _ in range(2):
+        STORE.open()
+        if STORE.fresh:
+            kept = STORE.unfinished()
+            if kept is not None:   # else it is asked again at the next pass
+                LOADS.adopt(kept)
+                SAMPLES.adopt()
+                STORE.fresh = False
+        LOADS.save()
+        kept = STORE.fuller()
+        if kept:   # of a run sampled anew while the database could not be read, it has the part before
+            LOADS.adopt(kept)
+            LOADS.save()
+        if STORE.flush() or STORE.db is not None:
+            return
+
+
+def store_try():
+    """A pass that stops the server for nothing."""
+    try:
+        store_pass()
+    except Exception as e:
+        print(f'bosun web: database: {type(e).__name__}: {e}', file=sys.stderr)
+
+
+def store_writer():
+    while True:
+        time.sleep(store.WRITE_EVERY)
+        store_try()
+
+
+def ended_loads(asked):
+    """GET /api/loads?jobs=<queue>/<id>@<start>,…: the lines of jobs that ended (#166), as the event load has those that run,
+    by the words asked with: null where nothing is kept of a job, for good; a job left out is not known to have ended yet, or
+    the database is not open, and may be asked again. The start tells the runs of an id apart. Of a session that only the
+    watcher's log has, the start is when the log says it was started, as it was queued: its run is the one of its label
+    within the log's times."""
+    out, logged = {}, None
+    for word in asked[:LOADS_MOST]:
+        m = re.fullmatch(r'(builds|sessions|plans)/(\d{1,9})@(\d{1,12}(?:\.\d{1,9})?)', word)
+        if not m:
+            continue
+        job, start, x = f'{m.group(1)}/{int(m.group(2))}', float(m.group(3)), None
+        runs_ = [(*run, None, None) for run in [LOADS.run_of(job)] if run and run[0] is not None]
+        kept, sure = STORE.runs(job) if STORE else ((), False)
+        for r in kept:
+            if r[:2] not in [y[:2] for y in runs_]:   # one that is sampled has no line, whatever was written before
+                runs_.append(r)
+        got = [r for r in runs_ if abs(r[0] - start) < 1]
+        if not got and m.group(1) == 'sessions':
+            logged = logged_sessions(LOG.get()) if logged is None else logged
+            x = next((x for x in logged if x['id'] == int(m.group(2)) and abs(x['start'] - start) < 1), None)
+            got = [r for r in runs_ if x and r[1] == x['label'] and r[0] <= x['end'] and (r[2] is None or r[2] >= x['start'])]
+        if got:
+            line = max(got, key=lambda r: r[0])[3]
+            if line is not None:
+                out[word] = line or None
+        elif sure:
+            out[word] = None
+    return {'jobs': out, 'open': STORE is not None and STORE.db is not None}
 
 
 def sampler():
@@ -2520,6 +2609,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 h = 24
             return self.json(SAMPLES.series(h))
+        if p == '/api/loads':
+            return self.json(ended_loads(parse_qs(u.query).get('jobs', [''])[0].split(',')))
         m = re.fullmatch(r'/api/log/(builds|sessions|plans)/(\d{1,9})(/raw|/events)?', p)
         if m:
             q, ident = m.group(1), int(m.group(2))
@@ -2631,7 +2722,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
         try:
-            # the stream's id says which Bosun this is: after a restart the page drops the load it kept of finished jobs (#162)
+            # the stream's id says which Bosun this is: after a restart the page drops the load it kept of finished jobs (#162),
+            # and asks for the lines the database has (#166)
             self.wfile.write(f'retry: 3000\nid: {LOADS.began}\n\n'.encode())
             seen, loads, last = -1, -1, time.time()
             while True:
@@ -2698,16 +2790,29 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
-    global SAMPLES
-    SAMPLES = Samples()
-    for f in (HUB.loop, sampler, token_scanner, load_sampler):
-        threading.Thread(target=f, daemon=True).start()
-    srv = Server((BIND, PORT), Handler)
-    print(f'bosun web: http://{BIND}:{PORT}/ (Ctrl-c to stop)', file=sys.stderr)
+    global SAMPLES, STORE
+    srv = Server((BIND, PORT), Handler)   # first: where the port is taken, nothing is begun
+    STORE = store.Store(DB, os.path.join(STATE_DIR, 'samples.jsonl'), store.days('BOSUN_LOAD_DAYS', 30), store.days('BOSUN_HOST_DAYS', 7))
+    LOADS.store = STORE
+    before = signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))   # systemd's stop: the last batch is written below
     try:
+        STORE.open()
+        SAMPLES = Samples(STORE)
+        store_try()   # the jobs the database has are taken before the first sample
+        for f in (HUB.loop, sampler, token_scanner, load_sampler, store_writer):
+            threading.Thread(target=f, daemon=True).start()
+        print(f'bosun web: http://{BIND}:{PORT}/ (Ctrl-c to stop)', file=sys.stderr)
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            if SAMPLES is not None:
+                store_try()
+        finally:
+            STORE.close()
+            signal.signal(signal.SIGTERM, before)
 
 
 if __name__ == '__main__':

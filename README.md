@@ -697,7 +697,9 @@ since then:
   seconds or minutes, which it names) on hover. Where a time is not known the line
   breaks; a job that began before Bosun did is shown from when Bosun started, which the hover says. CPU is in cores, its
   line against the highest, one core at least; the memory's is against somewhat over its own highest. A job with fewer
-  than two samples, or whose processes are not found, has an empty cell.
+  than two samples, or whose processes are not found, has an empty cell. A finished job has its whole line too (#166), in
+  History and under a running session, as it was at its end, from the database (below); one of which nothing is kept, as
+  it ended before Bosun kept the load, has a dash, which says so on hover.
 
 **The load of a job** (`web/load.py`, #159) is that of its own processes: what runs under its window's shell, under the
 pid task-spooler gives for a build, or under the caller of a `bosun run`, with every process of a systemd scope it
@@ -712,8 +714,8 @@ the session's; so does a container a build left running, once the build has ende
 running job: one `ssh` (`BatchMode`, given up after 10 seconds) for all its jobs, whether or not a page is open. A
 backend that does not answer is said once in the server's output and asked again each minute; its jobs' lines fade, and
 stop where it last answered. A tmux that hangs is ended after 5 seconds, and costs the sessions' lines alone. Memory
-is resident memory, summed, so what processes share counts more than once. The samples are in the server's memory alone,
-at most 100 points of each job however long it runs, and go when the job ends or the server restarts: they are no record.
+is resident memory, summed, so what processes share counts more than once. A running job's line is in the server's memory,
+at most 100 points however long it runs, and written beside it to the database, from which a restart goes on.
 The last 5 minutes keep every sample; older ones are joined two by two into buckets as the room is needed, each a small
 share of the run and the oldest the widest, with the CPU as the mean over the bucket's time, from the CPU time used, and
 the memory as its highest. Where a machine did not answer or started again, a job's processes were not found, or more
@@ -721,7 +723,34 @@ than 45 seconds went between two samples, there is a gap. On a backend that come
 to see in the line are joined across as the room is needed; one that shows goes, the shortest first, only where such gaps
 and the last 5 minutes take more than the 100 points. The page gets the points as an event of their own on `/events`
 (`load`), where a gap and the start of the line after it are entries too, at most 300 for a job; the state
-(`/api/state`) does not hold them.
+(`/api/state`) does not hold them. The lines of finished jobs it asks for, each once, of
+`/api/loads?jobs=<queue>/<id>@<start>,…`.
+
+**The load is kept in a database** (`web/store.py`, #166): one SQLite file, `~/.local/state/bosun/bosun.db`, through
+Python's own `sqlite3`. It is outside `/var/tmp`, so neither a reboot nor the cleaning of old files takes it. It holds each
+job's samples (time, cores, memory), here and from a backend; each finished job's line, the points its row drew, written
+as the job ends and kept for good; and the host's samples. The server is its one writer, a batch every 30 seconds and one
+as it ends, so a crash costs half a minute at most. After a restart of Bosun a running job's line goes on from the
+database, with a gap for the time Bosun was down alone, and a job that ended meanwhile gets its line from what was kept.
+task-spooler's ids begin again after a reboot, so a job is known by its queue, id, start and label together. One that is
+gone from its queue's list, with nothing that says it ended (the queue answered with an empty list), is kept a minute
+more before it is taken to have ended.
+
+How long, each in `~/.config/bosun/web.env`, read as the server starts; a value that is no number above 0 is the default:
+
+| Setting | Default | What |
+|---|---|---|
+| `BOSUN_LOAD_DAYS` | 30 | days a job's samples are kept at full rate; its line stays for good |
+| `BOSUN_HOST_DAYS` | 7 | days the host's samples are kept at full rate, as the resource page's longest range; then one an hour, with the highest of each figure in it (of the memory available, the lowest), for good |
+| `BOSUN_DB` | `~/.local/state/bosun/bosun.db` | the file. A trial with a `BOSUN_ROOT` or `BOSUN_WEB_STATE` of its own has it there (`BOSUN_WEB_STATE`, else `$BOSUN_ROOT/web`), never the real one |
+
+A database that cannot be opened or written (locked, the disk full, a folder that is read-only) never stops Bosun: the
+server's output says it once, and the server goes on from memory and writes what waits when it can. A file that is corrupt,
+at the start or later, is moved aside as `bosun.db.corrupt-<time>`, with its `-wal` and `-shm`, and a new one begun, with
+one line in the output. A second server on the same file writes nothing there: `bosun.db.lock` is the first one's while it
+runs. A row with a value that cannot be read is left out, with one line in the output, and costs itself alone. The host's
+samples were in `/var/tmp/bosun/web/samples.jsonl` before. It is read in once into each new database, so again into one begun
+after a corrupt or removed one, and it is read at a start where the database gives no samples. Nothing writes it any more.
 
 **A build's exit status is shown plainly** (#78). A build's tests that fail are its session's: it runs them, reads them
 and acts on them, and a session built tests first fails its builds on purpose. So a finished build shows its exit
@@ -871,8 +900,9 @@ A click on a row opens its detail on the right:
 the issue and pull request, the window, its builds, the watcher's lines on it, its tokens by model, its outcome and the
 head of its report; for a planner round, the rounds on the plan's ref. A running job's load (#162) is there too, from the
 samples of its row's line and live as that is: CPU (its scale, in cores, at the left) and memory (at the right) from the
-job's start to now, and under it, in words, the values now and the highest. A job that ended keeps the last it had while
-the page is open, with the time of its last sample where that is from before the end; after a restart of Bosun, or on a page opened later, the pane says that its load is not kept. The page updates in place as the server pushes a
+job's start to now, and under it, in words, the values now and the highest. A job that ended has it to its end, from the
+database (#166), after any restart too, with the time of its last sample where that is from before the end; where nothing
+of it is kept, the pane says so. The page updates in place as the server pushes a
 new state (Server-Sent Events), within a few seconds of a change.
 
 **A build's log, as a CI job's** (#59). A build's detail has its command, exit, times and the session it is of, then
@@ -928,7 +958,7 @@ It reads what `bosun` reads, and changes no job: task-spooler is asked only with
 a window's lines (`capture-pane`, over ssh for a session on a backend over SSH) and its windows and panes. It reads the
 process table here, and that of a backend with a running job over ssh (the load of a job, above). The ETA follows the
 same rule, from `web/eta.py`; the resources', from `web/resources.py`. It writes its samples of load, memory, swap (with `pswpin` and `pswpout`), slots and
-Claude's usage, every 30 seconds, to `/var/tmp/bosun/web/samples.jsonl`, keeping 7 days, and the settings' file.
+Claude's usage, every 30 seconds, and the load of the jobs, to its database (above), and the settings' file.
 
 **Tokens.** The figures come from Claude Code's transcripts of the checkout (`~/.claude/projects/<the checkout's path>/`,
 each session's subagents included). Of each line, the dashboard reads only `timestamp`, `sessionId`, `message.model` and
@@ -982,7 +1012,7 @@ charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start 
 the lead time, per milestone, the 15-minute cache of the project), the notifications (sent to a
 stand-in push service on `127.0.0.1`, never the network; the signature checked against its public key, which needs
 `python3-cryptography`), the sessions outside the queues (on a process table
-of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
+of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), its database (`BOSUN_DB`, always in a folder of the tests' own: the lines and samples written and read back, a restart, an id used again, the thinning, a file that is lost, corrupt, locked or full), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list, what Settings → Notifications says and does) and its
 service worker, with stand-ins of a browser, run in node where it is installed; `bosun` itself

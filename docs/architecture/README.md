@@ -92,6 +92,7 @@ programs. The view `serverComponents` shows them.
 | Web Push | `web/push.py` | |
 | Long-running jobs | `web/longjobs.py` | check, record, state, list, mine |
 | Load of the running jobs | `web/load.py` | |
+| The database of the load | `web/store.py` | |
 | Trackers | `web/trackers.py` | list, add, set, remove, watch, why, find, job, main, migrate |
 | Connect with GitHub | `web/github.py` | |
 
@@ -100,9 +101,9 @@ Waits for you.
 
 **The load of the running jobs** (#159). Every 5 seconds here, and every 10 on a backend with a running job, one script of
 sh reads the process table, over one ssh there, and `load.py` works out each job's CPU and memory from its own processes.
-The whole run of each running job (#162), in at most 100 points, older ones joined, is in the server's memory alone: no
-record. The points go to the page as an event of their own, apart from the state, and the page draws both the line in the
-job's row and the larger one in its pane from them. Of a job that ended the page alone keeps the last, until Bosun restarts.
+The whole run of each running job (#162), in at most 100 points, older ones joined, is in the server's memory, and written
+beside it to the database (#166, `store.py`), from which a restart goes on. The points go to the page as an event of their own, apart from the state, and the page draws both the line in the
+job's row and the larger one in its pane from them. Of a job that ended the database keeps the line for good, and the page asks for it once (`GET /api/loads`).
 
 **A person's long-running jobs** (#143). `bosun run --detach --label <label> [--pin] -- <command…>` starts one with
 `systemd-run --user --collect --unit=bosun-long-<user>:<label>`, `MemoryMax` the pool's cap and no swap, its output
@@ -137,7 +138,8 @@ place. A secret is marked so.
 | Long-running jobs' records | `/var/tmp/bosun/long/<ns>-start-<pid>.json`, `-pin-`, `-unpin-` | once | Long-running jobs, run by the command (`run --detach`) and the server (Pin, Unpin) | Long-running jobs, the command, the server |
 | Long-running jobs' output | `/var/tmp/bosun/logs/bosun-long-<user>:<label>.log` | appended | systemd, as the job runs | a person; the page names its path |
 | Claude's usage | `/var/tmp/bosun/claude-limits.json` | changed | `bosun statusline` | the server |
-| Samples of the host | `/var/tmp/bosun/web/samples.jsonl` | appended; rewritten hourly to 7 days | the server | the server |
+| The database of the load | `~/.local/state/bosun/bosun.db` (SQLite, with its `-wal`, `-shm` and `.lock`) | a job's line once, as it ends; samples appended, thinned after 30 days (a job's) and 7 (the host's) | the server, alone | the server |
+| Samples of the host, before #166 | `/var/tmp/bosun/web/samples.jsonl` | left as it was | no one | the server, once into each new database, and at a start where the database gives no samples |
 | The resources settings | `~/.config/bosun/resources` | changed | the Settings page, IT by hand | Resources |
 | The backends file | `~/.config/bosun/backends` | changed | `bosun backend`, the page | Backends, the completion |
 | The trackers file | `~/.config/bosun/trackers`; briefs in `~/.config/bosun/briefs/<name>.md` | changed | Trackers (`bosun tracker`, the page), the installer once | Trackers, the command, the watcher, the server |
@@ -154,7 +156,7 @@ place. A secret is marked so.
 | wb's records in the checkout | `refs/watchbill/plans/*` | not Bosun's; the plans' refs fetched in | wb; the watcher fetches | the watcher, the server |
 | gh's store (secret) | gh's own configuration and keyring | not Bosun's | gh | gh |
 
-What holds now is worked out from these each time: the page keeps nothing on the server but its samples of the host (those of a job's load are in memory alone). But many
+What holds now is worked out from these each time: the page keeps nothing on the server but its samples of the host and of the jobs' load. But many
 records are changed in place, and the queue itself is the memory of a server (see the differences).
 
 ## The interfaces
@@ -174,6 +176,7 @@ the page shows no button for it. No route checks a login, a session, an origin o
 | `GET /events` | read | The whole state as Server-Sent Events, pushed on each change; and the event `load`, the running jobs' CPU and memory over their whole run (#162). The stream's `id` is when this Bosun started, so that a page knows a restart | none | team |
 | `GET /api/state` | read | The same state once; the page does not call it | none | team |
 | `GET /api/samples` | read | The host's samples, `?hours=` up to 7 days | none | team |
+| `GET /api/loads` | read | The load lines of jobs that ended, `?jobs=<queue>/<id>@<start>,…`, at most 300 (#166) | none | team |
 | `GET /api/job/<queue>/<id>` | read | A job's detail: issue, pull request, builds, the watcher's lines, tokens, outcome, report head | none | team |
 | `GET /api/log/<queue>/<id>` | read | A build's log, failure first, or a window's last lines | none | team |
 | `GET /api/log/<queue>/<id>/events` | read | The same as it grows | none | team |

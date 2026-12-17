@@ -74,7 +74,7 @@ class Matching(unittest.TestCase):
 
     def test_a_transcript_is_one_jobs_at_most(self):
         got = server.match_sessions([(('sessions', 1), NOW - 3600 + 5), (('sessions', 2), NOW - 3600)], self.sessions)
-        self.assertEqual(got, {('sessions', 1): A, ('sessions', 2): B})
+        self.assertEqual(got, {('sessions', 2): A, ('sessions', 1): B})   # in the order they started (#170)
 
     def test_none_beyond_two_minutes(self):
         self.assertEqual(server.match_sessions([(('sessions', 1), NOW - 3600 - 121 + 20)],

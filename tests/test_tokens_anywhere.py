@@ -94,6 +94,16 @@ class Found(Anywhere):
                            logged=[job(2, 'old', '', start=START + 45)])
         self.assertEqual(got, {('sessions', 1): 'mate'})
 
+    def test_two_started_together_in_one_folder_are_told_apart_by_their_order(self):
+        # as fm-8 and bosun-153 on 2026-12-17: 9 s apart, each transcript some 2 s after its job; the second one's is
+        # nearer 15 s after the first
+        self.write(MATE, 'first', START + 2, 10)
+        self.write(MATE, 'second', START + 11, 100)
+        cmd = f'sh -c cd {MATE} && claude'
+        got = self.matched([job(2, 'fm-8', session_cmd('fm-8', cmd), start=START + 9),
+                            job(1, 'bosun-153', session_cmd('bosun-153', cmd))])
+        self.assertEqual(got, {('sessions', 1): 'first', ('sessions', 2): 'second'})
+
     def test_a_command_with_no_cd_has_the_checkouts_first(self):
         self.write(CHECKOUT, 'wb', START + 60, 1)
         self.write(MATE, 'mate', START + 15, 10)

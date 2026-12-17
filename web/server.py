@@ -18,8 +18,8 @@ the token counts of Claude Code's transcripts (see Tokens below for what it read
 
 It reads the process table, /proc, for the sessions running on the host outside the queues (outside.py): their command
 lines, states, start times, memory, CPU time and terminals, and tmux list-panes for the windows they run in. From the
-same table it reads what a running session or planner round waits on (#89): the command of its claude's newest tool
-call, and since when, where that is longer than a few minutes. It does nothing to the session.
+same table it reads the heavy builds that run outside the builds queue, which count in the builds, and what a running
+session or planner round does, in a few words, and since when (#89, #153). It does nothing to the session.
 Every few seconds it reads the CPU time and memory of each running job's processes (#159, load.py), here and, for the jobs
 on a backend, over one ssh to it; a job's whole run is in memory, in at most 100 points (#162), while it runs, and kept in
 a database beside it (#166, store.py): its samples, and its line for good once it ended, for History.
@@ -227,8 +227,16 @@ def tsp(queue, *args):
 
 
 def tsp_jobs(queue):
+    """The jobs of a queue as task-spooler lists them, None where it does not answer. A build it runs that still waits for
+    room (backends.held_build, #153) is queued, with waiting: it has not started, and takes no slot."""
     out = tsp(queue, '-l')
-    return None if out is None else parse_tsp_list(out, queue)
+    if out is None:
+        return None
+    jobs = parse_tsp_list(out, queue)
+    for j in jobs:
+        if queue == 'builds' and j['state'] == 'running' and backends.held_build(BACKENDS_ROOT, f"b{j['id']}") is not None:
+            j.update(state='queued', waiting=True)
+    return jobs
 
 
 def parse_tsp_list(out, queue):
@@ -401,10 +409,18 @@ def outside_now(now):
         return OUTSIDE.add(e)
 
 
-def waits_now(now):
-    """What each running session and planner round waits on, by its window (watchbill:<label>), from the process table
-    and tmux's panes as they are now (outside.waits). Nothing is kept between passes."""
-    return outside.waits(outside.read(PROC), outside.parse_panes(tmux_panes()), now)
+def doing_now(jobs, now):
+    """(what each running session and planner round does, by its window (watchbill:<label>); the heavy builds outside the
+    builds queue), from the process table and tmux's panes as they are now (outside.py, #153). jobs: the builds queue's.
+    Nothing is kept between passes."""
+    procs = outside.read(PROC)
+    heavy = outside.builds_now(tsp=lambda *a: tsp(*a), procs=procs)
+    return outside.doing(procs, outside.parse_panes(tmux_panes()), heavy, jobs, now), heavy
+
+
+def build_ref(b):
+    return {'key': f"outside/{b['pid']}", 'queue': 'outside', 'id': b['pid'], 'label': b['cmd'], 'state': 'running',
+            'icons': []}
 
 
 def outside_ref(o):
@@ -876,7 +892,7 @@ def box(job, median, now):
             'eta': job['start'] + median if f is not None else None}
 
 
-def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=(), outs=(), room=None):
+def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=(), outs=(), room=None, heavy=()):
     """Each resource: its capacity, what holds it now, what waits for it, and its warning where it is over a
     threshold of the settings (resources.py's warn_*; the host's from the last sample, its 5-minute load, and the
     swap-in rates of the last three samples). The host's
@@ -884,7 +900,7 @@ def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=(), 
     running jobs; Ollama, a GPU and a HIL rig, where a job or a runner names them, by the jobs that use them
     (capacity 1). The sessions outside the queues (outs) hold memory, cores (but a suspended one), Claude, and a slot
     of the sessions queue each; an Ollama runner outside, its memory and Ollama. room: the sessions' slots that fit beside
-    them."""
+    them. heavy: the heavy builds outside the queue (#153), each in a slot of the builds queue."""
     mem_total, cpus = host()
     ref = lambda j: {'key': f"{j['queue']}/{j['id']}", 'queue': j['queue'], 'id': j['id'], 'label': j['label'],
                      'icons': j.get('icons', [])}
@@ -928,6 +944,8 @@ def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=(), 
             ws = [{'level': 'warn', 'text': t} for o in outs for t in o.get('warnings', [])]
             out[-1].update(outside=[outside_ref(o) for o in outs if o['slot']], room=room,
                            warning=res.worst(out[-1]['warning'], *ws))
+        if q == 'builds':
+            out[-1].update(outside=[build_ref(b) for b in heavy], room=max(0, (sl.get(q) or 0) - len(heavy)))
     runners, _ = org()
     named = {u.lower() for r in runners.values() for u in r.get('uses', [])}
     if any(r.get('local') for r in runners.values()) or any(o['kind'] == 'ollama' for o in outs):
@@ -1187,7 +1205,7 @@ def read_queue(q):
     for j in jobs:
         if j['state'] in ('running', 'finished', 'queued'):
             info = tsp_info(j)
-            j.update(start=info['start'], end=info['end'], enqueued=info['enqueued'], exit_status=info['exit_status'])
+            j.update(start=None if j.get('waiting') else info['start'], end=info['end'], enqueued=info['enqueued'], exit_status=info['exit_status'])
     return jobs
 
 
@@ -1445,7 +1463,7 @@ def collect():
     # Every kind of activity (session, planner round, build) in each group: running, queued, finished.
     running, queued, done = [], [], []
     build_kinds, plan_median = job_medians(queues)
-    on = waits_now(now) if any(j['state'] == 'running' for q in ('sessions', 'plans') for j in queues[q]) else {}
+    does, heavy = doing_now(queues['builds'], now)
     asks = questions(queues['sessions'])
     for q in ('sessions', 'plans', 'builds'):
         for j in queues[q]:
@@ -1455,8 +1473,8 @@ def collect():
                      'window': j['label'] in wins if q != 'builds' else None}
                 if q == 'sessions' and (j['label'], j['id']) in asks:
                     r['question'] = asks[(j['label'], j['id'])][0]   # it waits for the owner (#124)
-                if q != 'builds' and f"watchbill:{j['label']}" in on and 'caller' not in r:
-                    r['wait'] = on[f"watchbill:{j['label']}"]   # the command it waits on, for long (#89)
+                if q != 'builds' and 'caller' not in r:
+                    r.update(does.get(f"watchbill:{j['label']}", {}))   # doing: in a few words (#153); wait: #89
                 if 'caller' in r:
                     r['window'] = None   # a run (#128) is in its caller's terminal: no window is looked for
                 if q == 'sessions' and j['label'] in etas:
@@ -1467,7 +1485,7 @@ def collect():
                     r['box'] = box(r, med, now)
                 running.append(r)
             elif j['state'] == 'queued':
-                r = {**base(j), 'enqueued': j.get('enqueued')}
+                r = {**base(j), 'enqueued': j.get('enqueued'), **({'waiting': True} if j.get('waiting') else {})}
                 if q == 'sessions' and j['label'] in etas:
                     r.update(eta_start=etas[j['label']]['start'], eta=etas[j['label']]['end'])
                 queued.append(r)
@@ -1527,10 +1545,11 @@ def collect():
     samples = SAMPLES.series(24)
     fits_now = res.fits(conf, mem_total, cpus, holds)
     resources_ = resource_list(running, queued, sl, fit, conf, samples['last'] or {}, claude_use(conf, now), now,
-                               samples.get('recent') or (), outs, fits_now['sessions'])
+                               samples.get('recent') or (), outs, fits_now['sessions'], heavy)
     # The backends (#126), and the backend each running job is on: this machine's slots, where the file does not set
     # them, are what fits now.
-    backends_, on = backends.page(running, conf, fits_now, BACKENDS_ROOT, this=ssh_host())
+    backends_, on = backends.page(running, conf, fits_now, BACKENDS_ROOT, this=ssh_host(),
+                                  outs=[build_ref(b) for b in heavy])
     remote = {b['name'] for b in backends_ if not b['local']}
     long_ = long_now()   # IT's machines view finds each on its backend by name
     for r in running:
@@ -1546,7 +1565,8 @@ def collect():
             whours[d] += (w['to'] - w['from']) / 3600
     return {
         'host': ssh_host(), 'repo': main_repo(), 'cpus': os.cpu_count(),
-        'slots': {q: {'used': counts[q], 'total': sl.get(q),
+        # a heavy build outside the queue counts in the builds (#153)
+        'slots': {q: {'used': counts[q] + (len(heavy) if q == 'builds' else 0), 'total': sl.get(q),
                       **({'outside': sum(1 for o in outs if o['slot'])} if q == 'sessions' else {})} for q in SOCKS},
         'outside': outs,
         'about': about(),   # which Bosun runs, and the wb it watches (#122)
@@ -1593,6 +1613,8 @@ def detail(queue, ident):
             info = {'start': j['logged']['start'], 'end': j['logged']['end']}
         else:
             info = tsp_info(j) if j['state'] in ('running', 'finished', 'queued') else {}
+            if j.get('waiting'):   # task-spooler's start is not the build's
+                info = {**info, 'start': None}
         job = {'queue': queue, 'id': ident, 'label': j['label'], 'state': j['state'], 'cmd': j['cmd'],
                'exit': j.get('exit'), 'run': j.get('run'), 'enqueued': info.get('enqueued'), 'start': info.get('start'),
                'end': info.get('end'), 'issue': issue_of(j['label']), **resources(j)}
@@ -1626,9 +1648,8 @@ def detail(queue, ident):
             else:
                 job['window_open'] = j['label'] in windows()
             if j['state'] == 'running':
-                w = waits_now(time.time()).get(f"watchbill:{j['label']}")
-                if w:
-                    job['wait'] = w
+                bs = [{**b, **tsp_info(b)} for b in tsp_jobs('builds') or [] if b['state'] in ('running', 'queued')]
+                job.update(doing_now(bs, time.time())[0].get(f"watchbill:{j['label']}", {}))
             job['outcome'] = outcome({**j, 'start': info.get('start')}, log) if j['state'] == 'finished' else None
             w = waits_for_you({**j, 'start': info.get('start')}, log) if j['state'] == 'finished' else None
             if w is not None:
@@ -2007,7 +2028,7 @@ def move_job(auth, queue, ident, where, other, addr):
         return no
     i = ID_OF[queue]
     with MOVE_LOCK:
-        waiting = {q: [j for j in (tsp_jobs(q) or []) if j['state'] == 'queued'] for q in SOCKS}
+        waiting = {q: [j for j in (tsp_jobs(q) or []) if j['state'] == 'queued' and not j.get('waiting')] for q in SOCKS}
         mine = {j['id']: j for j in waiting[queue]}
         if ident == other:
             return 409, {'error': f'{i}{ident} cannot go {where} itself'}

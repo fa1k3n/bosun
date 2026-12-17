@@ -47,19 +47,19 @@ class Page(unittest.TestCase):
         server.tsp = with_runs
         self.saved_root = server.ROOT
         server.ROOT = self.root
-        server.capture = server.capture_on = server.waits_now = self.no_window
+        server.capture = server.capture_on = server.doing_now = self.no_window
 
     def tearDown(self):
         server.ROOT = self.saved_root
         self.back()
-        for k in ('capture', 'capture_on', 'waits_now'):
+        for k in ('capture', 'capture_on', 'doing_now'):
             setattr(server, k, getattr(type(self), 'orig_' + k))
 
     def no_window(self, *a):
         raise AssertionError('a run job has no window to read')
 
     def test_a_running_run_is_a_session_row_with_its_user(self):
-        server.waits_now = lambda now: {}   # the sessions' windows are asked; the run's is never looked for
+        server.doing_now = lambda jobs, now: ({}, [])   # the sessions' windows are asked; the run's is never looked for
         with mock.patch('time.time', return_value=NOW):
             s = server.collect()
         r = next(x for x in s['running'] if x['queue'] == 'sessions' and x['id'] == 52)
@@ -82,7 +82,7 @@ class Page(unittest.TestCase):
         self.assertEqual((lg['source'], lg['lines']), (None, []))
 
 
-Page.orig_capture, Page.orig_capture_on, Page.orig_waits_now = server.capture, server.capture_on, server.waits_now
+Page.orig_capture, Page.orig_capture_on, Page.orig_doing_now = server.capture, server.capture_on, server.doing_now
 
 
 WATCH_TSP = '''#!/bin/sh

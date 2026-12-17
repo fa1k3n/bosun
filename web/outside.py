@@ -11,9 +11,19 @@ round (watchbill:<label>, as tmux list-panes -a says), or where it runs under a 
 unit its cgroup names (/proc/<pid>/cgroup). Of the processes found, only the top one of a tree is a session: a
 `claude` under a `wb start` is that wb's, and its memory and CPU time count in it.
 
-The same table tells what a session in a window of Bosun's waits on (#89): the shell its claude runs for its newest tool
-call, its command after Claude Code's preamble, and since when it runs, where that is longer than a few minutes. It is
-worked out on each pass and nothing of it is kept.
+The same table tells the heavy builds that run on the host, whoever started them (#153): cargo where it compiles, rustc,
+a container run or built by podman, docker or buildah, rpm.sh and rpmbuild, each judged by its program and its words,
+never by a shell's text. One counts once, by the top of its tree; what runs under a job of the builds queue is counted
+by the queue, and what runs under a container's monitor, daemon or runtime (conmon, dockerd, buildkitd, runc and the like)
+by the container's client. So a detached container, whose client has ended, is not counted. A rustc that an sccache
+server runs is the cargo's that asked for it.
+
+And it tells what a session in a window of Bosun's does, in a few words (#89, #153): a heavy build of its own, its wait
+for a build it queued, or its wait for checks or for time, where that is longer than a few minutes. Where none of these
+holds, nothing is said. It is worked out on each pass and nothing of it is kept. Claude Code gives its shell the command
+of a tool call in the shell's words, or, where the command names pgrep, in its environment: of that shell that one name,
+__CLAUDE_CC_COMMAND_TEXT, is read, and no other name of an environment. What is read there is looked at here and given to
+no one: a wait whose command came from it has no 'wait'.
 
 A session outside the queue takes a slot of the sessions queue, and its declared need (sessions_memory_gb and
 sessions_cores) is held on the host before the slots are fitted (resources.py's fits). A suspended one (state T, as
@@ -44,9 +54,10 @@ QUEUES = ('builds', 'sessions', 'plans')
 SUSPENDED_WARN = 600   # seconds suspended before a warning
 IDLE_WARN = 3600       # seconds with no CPU time added before a warning
 KNOWN = 90             # a suspension's start is known where the process was last seen running at most this long before
-WAIT_SHOWN = 300       # seconds a session waits on one command before its row says so (#89)
-WAIT_WIDTH = 120       # the most characters of the command waited on that are shown
+WAIT_SHOWN = 300       # seconds a session waits for checks or for time before its row says so (#89)
+WAIT_WIDTH = 120       # the most characters kept of the command waited on
 SHELLS = ('bash', 'zsh', 'sh')
+CALL_TEXT = '__CLAUDE_CC_COMMAND_TEXT'   # the environment's name of a tool call's command, where its shell's words lack it
 JOB_RE = re.compile(r'^(\d+)\s+(running)\s+\S+\s+(?:\[([^\]]*)\])?')
 
 
@@ -92,7 +103,7 @@ def read(proc=None):
         if not name.isdigit():
             continue
         try:
-            with open(os.path.join(proc, name, 'stat')) as f:
+            with open(os.path.join(proc, name, 'stat'), encoding='utf-8', errors='replace') as f:   # a name cut within a letter
                 stat = f.read()
             with open(os.path.join(proc, name, 'cmdline'), 'rb') as f:
                 raw = f.read()
@@ -106,7 +117,24 @@ def read(proc=None):
                 'argv': [a.decode('utf-8', 'replace') for a in raw.split(b'\0') if a]}
         except (ValueError, IndexError):
             continue
+        argv = out[int(name)]['argv']
+        if len(argv) > 2 and os.path.basename(argv[0]) in SHELLS and argv[1] == '-c' and CALL_TEXT in argv[2]:
+            text = call_text(os.path.join(proc, name))
+            if text:
+                argv[2], out[int(name)]['from_env'] = text, True
     return out
+
+
+def call_text(d):
+    """The command Claude Code gave a shell in its environment (d: its folder of the table); None where it has none."""
+    try:
+        with open(os.path.join(d, 'environ'), 'rb') as f:
+            for x in f.read().split(b'\0'):
+                if x.startswith(CALL_TEXT.encode() + b'='):
+                    return x.split(b'=', 1)[1].decode('utf-8', 'replace')
+    except OSError:
+        pass
+    return None
 
 
 def kind_of(argv):
@@ -192,12 +220,102 @@ def find(procs, queue_pids=(), queue_ttys=(), panes=None):
     return sorted(found, key=lambda e: (e['start'], e['pid']))
 
 
-# ---- what a session in a window of Bosun waits on (#89) ----
+# ---- the heavy builds on the host, whoever started them (#153) ----
 
-def waited_on(argv, width=None):
-    """The command of a shell Claude Code runs for a tool call, in one line cut to a width: the words it evals after its
-    preamble. None for a process that is no such shell (a server claude started, say)."""
-    width = width or WAIT_WIDTH
+TESTS = {'test', 't', 'nextest', 'bench', 'llvm-cov', 'tarpaulin'}
+COMPILES = {'build', 'b', 'check', 'c', 'clippy', 'run', 'r', 'doc', 'd', 'install', 'rustc', 'rustdoc', 'fix', 'package',
+            'publish', 'miri'}
+CONTAINER = {'run': 'running a container', 'build': 'building a container', 'bud': 'building a container'}
+# the options before a subcommand that take the next word as their value
+VALUED = {'--color', '--config', '-Z', '-C',   # cargo's, then podman's, docker's and buildah's
+          '--context', '--connection', '-c', '--host', '-H', '--url', '--log-level', '-l', '--identity', '--root', '--runroot',
+          '--storage-driver', '--storage-opt', '--tmpdir', '--runtime', '--runtime-flag', '--cgroup-manager', '--module'}
+ASKED = ('-vV', '-V', '--version', '-h', '--help', '--print', '--explain', '--eval', '-E', '--showrc')   # it does no work
+
+
+# what runs a container beside its client: a daemon of it, its monitor, its runtime
+RUNS_CONTAINERS = re.compile(r'conmon|containerd|dockerd$|buildkitd$|(?:buildkit-)?runc$|crun$')
+
+
+def program(argv):
+    """What runs, as (name, its words): a script a shell runs by name is the program; a shell given a text (-c) is itself,
+    its text unread."""
+    if not argv:
+        return '', []
+    base = os.path.basename(argv[0])
+    i = 1
+    while base in SHELLS and i < len(argv):
+        w = argv[i]
+        if w[:1] not in '-+':
+            return os.path.basename(w), argv[i + 1:]
+        if w[:1] == '-' and w[:2] != '--' and 'c' in w:
+            break
+        i += 2 if w in ('-o', '+o', '-O', '+O') else 1
+    return base, argv[1:]
+
+
+def subcommands(words):
+    """A command's words without its options before them and a +toolchain: its subcommand first."""
+    i = 0
+    while i < len(words) and words[i][:1] in '-+':
+        i += 2 if words[i] in VALUED else 1
+    return words[i:]
+
+
+def build_of(argv):
+    """A heavy build, as (its command in short, what it does in a few words); None for any other command line. In short,
+    as the words of a podman run may hold a secret."""
+    name, words = program(argv)
+    if name == 'cargo' or name.startswith('cargo-'):   # cargo becomes cargo-<sub> for a subcommand not its own
+        sub = name[6:] or next(iter(subcommands(words)), '')
+        return (f'cargo {sub}', 'running tests' if sub in TESTS else 'building') if sub in TESTS | COMPILES else None
+    if name in ('podman', 'docker', 'buildah'):
+        sub = subcommands(words)
+        if sub[:1] and sub[0] in ('container', 'image', 'buildx', 'builder'):
+            sub = subcommands(sub[1:])
+        return (f'{name} {sub[0]}', CONTAINER[sub[0]]) if sub and sub[0] in CONTAINER else None
+    if name == 'rpm.sh':
+        return name, 'packaging'
+    if name in ('rustc', 'rpmbuild') and not any(w.split('=')[0] in ASKED for w in words):
+        return name, 'building' if name == 'rustc' else 'packaging'
+    return None
+
+
+def builds(procs, queue_pids=()):
+    """The heavy builds on the host that no job of the builds queue runs (queue_pids: those jobs' pids), the oldest
+    first, one a tree: each its pid, its command in short, what it does and its start."""
+    queue_pids = {p for p in queue_pids if p and p > 1}   # never init: everything descends from it
+    base = {pid: program(p['argv'])[0] for pid, p in procs.items()}
+    out = {}
+    for pid, p in procs.items():
+        if not build_of(p['argv']):
+            continue
+        up = ancestors(procs, pid)
+        if queue_pids.intersection([pid, *up]) or any(RUNS_CONTAINERS.match(base[a]) for a in up):
+            continue
+        if base[pid] == 'rustc' and any(base[a] == 'sccache' for a in up):
+            continue   # its server runs the rustcs of every cargo, and each cargo counts
+        # a cargo that is none by its words (an alias, as cargo xtask) is one by the rustc under it
+        tops = [a for a in up if build_of(procs[a]['argv'])] or [a for a in up if base[a] == 'cargo'] or [pid]
+        cmd, does = build_of(procs[tops[-1]]['argv']) or ('cargo', 'building')
+        out[tops[-1]] = {'pid': tops[-1], 'cmd': cmd, 'doing': does, 'start': round(procs[tops[-1]]['start'])}
+    return sorted(out.values(), key=lambda b: (b['start'], b['pid']))
+
+
+# ---- what a session in a window of Bosun does (#89, #153) ----
+
+# A command that only waits: after any cd, one until or while loop whose body only sleeps or watches checks, to its end.
+_WATCH = r'gh\s+(?:run\s+watch\b|pr\s+(?:-\S+\s+\S+\s+)?checks\b(?=[^;&|\n]*\s--watch\b))(?:[^;&|\n]|>&\d)*'
+_WAITS = rf'(?:sleep\s+[\w.]+|{_WATCH})'
+ONLY_WAITS = re.compile(rf"""\s*(?:cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;|\n)\s*)*(?:until|while)\s
+                             (?:(?!\b(?:do|done)\b).)*[;\n]\s*do\s+
+                             {_WAITS}\s*(?:(?:;|&&|\n)\s*{_WAITS}\s*)*[;\n]\s*done\s*;?\s*""", re.S | re.X)
+READERS = {'cat', 'grep', 'head', 'sed', 'tail', 'tee'}   # at a pipe's end: they read, and wait as what they read does
+
+
+def call_command(argv):
+    """The command of a shell Claude Code runs for a tool call, as it is: the words it evals after its preamble. None for a
+    process that is no such shell (a server claude started, say)."""
     if len(argv) < 3 or os.path.basename(argv[0]) not in SHELLS or argv[1] != '-c':
         return None
     try:
@@ -205,31 +323,123 @@ def waited_on(argv, width=None):
     except ValueError:
         return None
     at = [i for i, w in enumerate(words[:-1]) if w == 'eval']
-    if not at:
+    return words[at[-1] + 1] if at else None
+
+
+def waited_on(argv, width=None):
+    """The command of a tool call's shell in one line, cut to a width; None for a process that is no such shell."""
+    width = width or WAIT_WIDTH
+    s = call_command(argv)
+    if s is None:
         return None
-    s = ' '.join(words[at[-1] + 1].split())
+    s = ' '.join(s.split())
     return s if len(s) <= width else s[:width - 1] + '…'
 
 
-def waits(procs, panes, now):
-    """What the sessions in tmux's windows wait on, by window (session:window): for the claude on a window's terminal,
-    its newest tool call's command and since when it runs, where it has run WAIT_SHOWN or longer. The shell's own words
-    are shown, so a sleep or a gh under its loop is shown as the loop. Nothing is kept: each pass looks again."""
-    kids = {}
-    for p in procs.values():
-        kids.setdefault(p['ppid'], []).append(p)
+def waited_build(argv):
+    """The label of the build a live `bosun buildwait` waits for; None for any other command line."""
+    name, words = program(argv)
+    if name != 'bosun' or words[:1] != ['buildwait']:
+        return None
+    i = 1
+    while words[i:i + 1] and words[i] in ('--on', '--needs'):
+        i += 2
+    return words[i] if i < len(words) else None
+
+
+def watches_checks(argv):
+    """gh pr checks --watch, or gh run watch."""
+    if not argv or os.path.basename(argv[0]) != 'gh':
+        return False
+    words, skip = [], False
+    for w in argv[1:]:
+        if not skip and not w.startswith('-'):
+            words.append(w)
+        skip = w in ('-R', '--repo')
+    return words[:2] == ['run', 'watch'] or (words[:2] == ['pr', 'checks'] and '--watch' in argv)
+
+
+def sleeps(argv):
+    """sleep, or tail --pid: it waits for time, or for a process."""
+    base = os.path.basename(argv[0]) if argv else ''
+    return base == 'sleep' or (base == 'tail' and any(w.split('=')[0] == '--pid' for w in argv))
+
+
+def call_wait(call, under):
+    """The wait that holds in a tool call, as (its words, since when); None where none does. call: its shell; under: the
+    live processes under it. Beside a sleep nothing else may run but shells and what reads at a pipe's end: where work
+    goes on too, it cannot be told which the session waits for."""
+    live = [p for p in under if p['argv']]   # a process that ended and is not yet reaped has no words
+    checks = [p for p in live if watches_checks(p['argv'])]
+    asleep = [p for p in live if sleeps(p['argv'])]
+    parents = {p['ppid'] for p in live}
+    work = [p for p in live if p['pid'] not in parents and not sleeps(p['argv']) and
+            os.path.basename(p['argv'][0]) not in READERS.union(SHELLS)]
+    if not checks and (not asleep or work):
+        return None
+    # a loop starts its sleep or its gh again and again: where the command is that and no more, the wait began with its shell
+    start = call['start'] if ONLY_WAITS.fullmatch(call_command(call['argv'])) else min(p['start'] for p in checks or asleep)
+    return 'waiting for checks' if checks else 'waiting', round(start)
+
+
+def build_wait(label, client, window, jobs):
+    """What a live `bosun buildwait <label>` waits for, by the job's state in the builds queue, as (its words, since
+    when); None where it neither waits nor runs there. A build queued from a session is labelled <session>/<label>."""
+    for name in (f'{window.partition(":")[2]}/{label}', label):
+        mine = {j['state']: j for j in jobs if j['label'] == name}
+        if 'running' in mine:
+            return 'waiting for its build', round(mine['running'].get('start') or client['start'])
+        if 'queued' in mine:
+            return 'waiting for a build slot', round(mine['queued'].get('enqueued') or client['start'])
+    return None
+
+
+def doing(procs, panes, heavy, jobs, now):
+    """What the sessions in tmux's windows do, by window (session:window), where it can be told: {'doing': {text, since}},
+    and while a wait has held WAIT_SHOWN or longer 'wait', {cmd, since}, with the command of its tool call (#89). In this
+    order, as what runs beats a wait: the newest heavy build under the window (heavy: builds()'s), a build of the queue
+    it waits for (jobs: the queue's), the wait of its claude's newest tool call. Nothing is kept: each pass looks again."""
+    window, chain = {}, {}
+    for pid in procs:
+        chain[pid] = [pid, *ancestors(procs, pid)]
+        w = next((panes[procs[a]['tty']] for a in chain[pid] if procs[a]['tty'] in panes), None)
+        if w:
+            window[pid] = w
+    under = {}   # the processes under a tool call's shell, by its pid
+    calls = {}   # window: the shells of its claude's tool calls
+    for pid, w in window.items():
+        up = chain[pid]
+        for i, a in enumerate(up[1:]):
+            # a tool call is a child of the window's claude, not of a claude under it
+            if kind_of(procs[a]['argv']) == 'claude' and not any(kind_of(procs[b]['argv']) == 'claude' for b in up[i + 2:]):
+                if waited_on(procs[up[i]]['argv']):
+                    calls.setdefault(w, set()).add(up[i])
+                    if i:
+                        under.setdefault(up[i], []).append(procs[pid])
+    said = {}
+    for b in heavy:   # the oldest first: the newest is said
+        if b['pid'] in window:
+            said[window[b['pid']]] = (b['doing'], b['start'], None)
+    waited = {}
+    for pid, w in window.items():
+        label = waited_build(procs[pid]['argv'])
+        got = label and build_wait(label, procs[pid], w, jobs)
+        if got:
+            call = next((a for a in chain[pid] if a in calls.get(w, ())), None)
+            waited.setdefault(w, []).append((got[0] == 'waiting for its build', got[1], got[0], call or 0))
+    for w, found in waited.items():
+        _, since, text, call = max(found)
+        said.setdefault(w, (text, since, call or None))
+    for w, shells in calls.items():
+        newest = max(shells, key=lambda x: (procs[x]['start'], x))
+        got = call_wait(procs[newest], under.get(newest, []))
+        if got and now - got[1] >= WAIT_SHOWN:
+            said.setdefault(w, (*got, newest))
     out = {}
-    for p in procs.values():
-        w = panes.get(p['tty'])
-        if not w or kind_of(p['argv']) != 'claude' or any(kind_of(procs[a]['argv']) == 'claude'
-                                                          for a in ancestors(procs, p['pid'])):
-            continue
-        calls = [(k['start'], k['pid'], c) for k in kids.get(p['pid'], []) for c in [waited_on(k['argv'])] if c]
-        if not calls:
-            continue
-        start, _, cmd = max(calls)
-        if now - start >= WAIT_SHOWN and (w not in out or out[w]['since'] < round(start)):
-            out[w] = {'cmd': cmd, 'since': round(start)}
+    for w, (text, since, call) in said.items():
+        out[w] = {'doing': {'text': text, 'since': since}}
+        if call and now - since >= WAIT_SHOWN and not procs[call].get('from_env'):   # what is read there is not given out
+            out[w]['wait'] = {'cmd': waited_on(procs[call]['argv']), 'since': since}
     return out
 
 
@@ -269,28 +479,45 @@ def parse_panes(text):
 _pids = {}
 
 
+def running_jobs(tsp, q):
+    """A queue's running jobs, as (pid, label): the pid as tsp -p gives it, kept while the job runs, None where it does
+    not."""
+    out, live = [], set()
+    for line in (tsp(q, '-l') or '').splitlines()[1:]:
+        m = JOB_RE.match(line)
+        if not m:
+            continue
+        key = (q, int(m.group(1)), line)
+        live.add(key)
+        if key not in _pids:
+            try:
+                _pids[key] = int((tsp(q, '-p', m.group(1)) or '').strip())
+            except ValueError:
+                pass
+        out.append((_pids.get(key), m.group(3)))
+    for k in [k for k in list(_pids) if k[0] == q and k not in live]:
+        _pids.pop(k, None)
+    return out
+
+
 def queue_side(tsp, panes):
-    """The pids of the queues' running jobs (tsp -p, kept while the job runs) and the terminals of the windows Bosun made
-    for its running sessions and planner rounds."""
-    pids, labels, live = set(), set(), set()
+    """The pids of the queues' running jobs and the terminals of the windows Bosun made for its running sessions and
+    planner rounds."""
+    pids, labels = set(), set()
     for q in QUEUES:
-        for line in (tsp(q, '-l') or '').splitlines()[1:]:
-            m = JOB_RE.match(line)
-            if not m:
+        for pid, label in running_jobs(tsp, q):
+            if pid is None:
                 continue
-            key = (q, int(m.group(1)), line)
-            live.add(key)
-            if key not in _pids:
-                try:
-                    _pids[key] = int((tsp(q, '-p', m.group(1)) or '').strip())
-                except ValueError:
-                    continue
-            pids.add(_pids[key])
-            if q != 'builds' and m.group(3):
-                labels.add(f'watchbill:{m.group(3)}')
-    for k in [k for k in _pids if k not in live]:
-        del _pids[k]
+            pids.add(pid)
+            if q != 'builds' and label:
+                labels.add(f'watchbill:{label}')
     return pids, {tty for tty, w in panes.items() if w in labels}
+
+
+def builds_now(proc=None, tsp=None, procs=None):
+    """The heavy builds on this host now that the builds queue did not start (#153). procs: the table, where it is read."""
+    procs = read(proc) if procs is None else procs
+    return builds(procs, {pid for pid, _ in running_jobs(tsp or tsp_default, 'builds')})
 
 
 # A person's long-running job (#143) runs as a systemd user service of Bosun's, bosun-long-<user>:<label>: a process in

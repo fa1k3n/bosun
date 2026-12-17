@@ -653,6 +653,8 @@ const resOpen = (n) => `resource/${n}` === paneKey();
 function resLine(r) {
   if (r.kind === 'host') return `${fmtNum(r.declared)}/${fmtNum(r.capacity)} ${r.unit}` + (r.use != null ? ` <span class="text-slate-500">· ${r.name === 'cores' ? 'load ' + r.use.toFixed(2) : fmtNum(r.use) + ' used'}</span>` : '');   // load: the 5-minute average
   if (r.kind === 'claude') return ['five_hour', 'seven_day'].map((w) => `${w === 'five_hour' ? '5h' : '7d'} ${pctOf(r[w])}`).join(' · ');
+  // a build outside the queue is in the count (#153); a session outside is said beside it
+  if (r.name === 'builds') return `${r.holders.length + (r.outside || []).length}/${r.capacity ?? '?'}`;
   return `${r.holders.length}/${r.capacity ?? '?'}` + (r.outside && r.outside.length ? ` <span class="text-slate-500">+${r.outside.length} outside</span>` : '');
 }
 const unitOf = (r, n) => r.unit === 'cores' && n === 1 ? 'core' : r.unit;
@@ -706,8 +708,9 @@ function slotBoxes(r) {
 }
 // ---- the sessions running on the host outside the queues (#66): shown and counted, never stopped from here ----
 const OUTSIDE = '#94a3b8';
-// The free boxes of the sessions queue beside the sessions outside: its slots (tsp -S), but no more than the room the
-// fit rule leaves beside them (resources.py's fits), less the queue's running sessions.
+// The free boxes of a queue beside what runs outside it: its slots (tsp -S), but no more than the room beside that (for
+// the sessions what the fit rule leaves, resources.py's fits; for the builds the slots less the heavy builds outside,
+// #153), less the queue's running jobs.
 function freeSlots(capacity, room, running) {
   const cap = room == null ? (capacity ?? 0) : Math.min(capacity ?? 0, room);
   return Math.max(0, cap - running);
@@ -725,7 +728,7 @@ function outsideTitle(o) {
   return `${o.label || o.cmd}, outside the queue: ${outsideState(o)}` + (o.rss != null ? `, ${memText(o.rss)}` : '') +
     (o.terminal ? `, in ${o.terminal}` : '') + '. Not Bosun\'s to stop.';
 }
-// A box of a session outside: taken, dashed, its command; a suspended one dimmed.
+// A box of a session outside, or of a heavy build outside (#153): taken, dashed, its command; a suspended one dimmed.
 function outsideBox(o) {
   const full = (state.outside || []).find((x) => x.pid === o.id) || { ...o, cmd: o.label };
   return `<div data-key="outside/${o.id}" title="${esc(outsideTitle(full))}" class="anim-in flex h-9 min-w-0 items-center gap-1.5 overflow-hidden rounded border border-dashed px-2 text-xs text-slate-300${o.state === 'suspended' ? ' opacity-60' : ''}" style="border-color:${OUTSIDE};background:${OUTSIDE}1a"><span class="inline-flex">${icons(o)}</span><span class="min-w-0 truncate">outside${o.state === 'suspended' ? ', suspended' : ''} · ${esc(o.label)}</span></div>`;
@@ -1141,24 +1144,20 @@ const since = (t) => `<span data-since="${t}" class="tabular-nums"></span>`;
 // than the group's: it says its own (a finished build in Running, a running one in History).
 function runningCells(x) {
   const j = x.j, on = onBackend(j, state && state.backends);   // a job on a backend over ssh names it (#126)
-  const head = [kindTag(j.queue), activity(x) + (on ? ` <span title="It runs on the backend ${esc(on)}" class="ml-1 whitespace-nowrap rounded border border-slate-700 px-1 text-[10px] text-slate-400">on ${esc(on)}</span>` : ''), icons(j), modelCell(j)];
+  const head = [kindTag(j.queue), activity(x) + (on ? ` <span title="It runs on the backend ${esc(on)}" class="ml-1 whitespace-nowrap rounded border border-slate-700 px-1 text-[10px] text-slate-400">on ${esc(on)}</span>` : '') + doingNote(j.doing), icons(j), modelCell(j)];
   if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', tokensCell(j), loadCell(j, true), outcomePill(j)]);
   if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
   return head.concat([since(j.start), barCell(j), etaCell(j), tokensCell(j), loadCell(j),
     (j.question ? pill('waits for you', 'bg-amber-950 text-amber-300') : j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
 }
-// What a running session or planner round waits on, where it has waited on one command longer than a few minutes
-// (#89): the command's own words and for how long, from the server's look at its process tree. The page only says it.
-// In a row (#102) a line of its own, cut with … and whole on hover: it asks its cell for 12rem (7rem on a phone), not
-// its whole length, and fills what the row gives beyond that. In the session's pane (whole) all of it, wrapped.
-function waitNote(w, whole) {
-  if (!w) return '';
-  const cls = whole ? 'block break-words' : 'block w-48 max-md:w-28 min-w-full truncate';
-  return `<span class="${cls} text-xs text-orange-300"${whole ? '' : ` title="${esc(w.cmd)}"`}>waiting <span data-since="${w.since}" class="tabular-nums"></span> on ${esc(w.cmd)}</span>`;
-}
-// A running row's wait goes under its last cell, below its state and its Stop.
-function withWait(cells, w) {
-  return w ? cells.slice(0, -1).concat(cells[cells.length - 1] + waitNote(w)) : cells;
+// What a running session or planner round does, in a few words, and for how long, from the server's look at its process
+// tree (#153); nothing where it cannot be told. In a row a line of its own in the Activity cell, beginning where the name
+// does (past the chevron's room, which a phone has not): it asks its column for no width, and is cut with … at the
+// cell's, whole on hover. In the session's pane (whole) all of it. Orange only while it waits.
+function doingNote(d, whole) {
+  if (!d) return '';
+  const cls = (whole ? 'block' : 'block w-0 min-w-full truncate pl-4 phone:pl-0') + (d.text.startsWith('waiting') ? ' text-orange-300' : ' text-slate-400');
+  return `<span class="${cls} text-xs"${whole ? '' : ` title="${esc(d.text)}, ${dur(now() - d.since)}"`}>${esc(d.text)}, <span data-since="${d.since}" class="tabular-nums"></span></span>`;
 }
 function queuedCells(x) {
   const j = x.j, head = [`<span class="inline-flex items-center whitespace-nowrap">${rowGrip(x)}${kindTag(j.queue)}</span>`, activity(x), icons(j)];
@@ -1211,7 +1210,7 @@ function drawTables() {
   drawWaits(s.waits_for_you || []);
   const run = arrange('running', byKey), rh = ['Kind', 'Activity', 'Needs', 'Model', 'Time', 'Of its median', 'ETA', 'Tokens', 'Load', ''], rn = columnsOf(rh);
   morph($('running'), table(rh,
-    run.rows.map((x) => x.fold ? foldRow(x, rh.length) : tr(x.key, withWait(withStop(runningCells(x), x), x.j.wait), x.parent, rn)), empty('Nothing runs in the queues.', run.all), rn) +
+    run.rows.map((x) => x.fold ? foldRow(x, rh.length) : tr(x.key, withStop(runningCells(x), x), x.parent, rn)), empty('Nothing runs in the queues.', run.all), rn) +
     longTable(s.long || []) + outsideTable(s.outside || []));
   renderPins();
 
@@ -1254,11 +1253,12 @@ function pendingRows(rows) {
 
 // ---- moving a waiting job (#72): only where the server has a token set; the server runs bosun move ----
 // A grip on each waiting job of Queued that is not under a session; the drag or the keys (above) move it among the
-// waiting jobs of its queue. A row without a grip keeps its place for one, so that the kinds line up. The drag is for
+// waiting jobs of its queue. A build that waits for room (waiting, #153) has none: task-spooler has started it, so it is
+// in no order any more. A row without a grip keeps its place for one, so that the kinds line up. The drag is for
 // the wide page: on a phone (#92) a waiting job is moved from its pane (paneMoves).
 function rowGrip(x) {
   if (!(state && state.stop) || x.where !== 'queued') return '';
-  if (x.parent || x.kids || !x.j.label) return '<span class="-ml-1 mr-1 hidden md:inline-block w-4.5 align-middle"></span>';
+  if (x.parent || x.kids || !x.j.label || x.j.waiting) return '<span class="-ml-1 mr-1 hidden md:inline-block w-4.5 align-middle"></span>';
   return `<button type="button" data-row-grip="${esc(x.key)}" title="Drag to move it in its queue; or Alt+↑, Alt+↓" aria-label="Move ${esc(x.j.label)} in its queue: drag it, or Alt+Up and Alt+Down"
     class="-ml-1 mr-1 hidden md:inline-flex shrink-0 cursor-grab touch-none rounded p-0.5 align-middle text-slate-600 hover:bg-slate-700 hover:text-slate-300 focus:outline-none focus-visible:text-slate-300 focus-visible:ring-1 focus-visible:ring-sky-500 active:cursor-grabbing">${GRIP}</button>`;
 }
@@ -1505,7 +1505,9 @@ function resourceBody(r) {
   } else if (r.kind === 'slots') {
     facts = [['Slots', `${r.capacity ?? '?'} <span class="text-slate-500">${r.by_hand ? 'set by hand' : 'what fits'}${r.fits != null && r.fits !== r.capacity ? `; ${r.fits} on the watcher's next pass` : ''}</span>`],
       ['A job needs', `${r.need.memory_gb} GiB, ${r.need.cores} core${r.need.cores === 1 ? '' : 's'}`]];
-    if (r.outside && r.outside.length) facts.push(['Outside the queue', `${r.outside.length} session${r.outside.length === 1 ? '' : 's'} run on the host that no queue started; each takes a slot, and holds a session's need of memory and, but a suspended one, of cores. ${r.room != null ? `Room beside them: ${r.room} slot${r.room === 1 ? '' : 's'}.` : ''}`]);
+    const outs = (r.outside || []).length;
+    if (outs && r.name === 'builds') facts.push(['Outside the queue', `${outs} heavy build${outs === 1 ? '' : 's'} run${outs === 1 ? 's' : ''} on the host that the builds queue did not start; each takes a slot, and a build of the queue waits for room beside ${outs === 1 ? 'it' : 'them'}.`]);
+    else if (outs) facts.push(['Outside the queue', `${r.outside.length} session${r.outside.length === 1 ? '' : 's'} run on the host that no queue started; each takes a slot, and holds a session's need of memory and, but a suspended one, of cores. ${r.room != null ? `Room beside them: ${r.room} slot${r.room === 1 ? '' : 's'}.` : ''}`]);
   } else facts = [['Capacity', '1 job at a time']];
   if (r.warning) facts.unshift(['Warning', `${badge(r.warning)} <span class="whitespace-pre-line ${r.warning.level === 'over' ? 'text-red-300' : 'text-yellow-200'}">${esc(r.warning.text)}</span>`]);
   const needCol = (h) => (h.need != null ? `<span class="whitespace-nowrap tabular-nums text-slate-400">${h.need} ${unitOf(r, h.need)}</span>` : '') +
@@ -1803,10 +1805,10 @@ function onBackend(j, bs) {
   const b = (bs || []).find((x) => x.name === j.backend);
   return b && !b.local ? b.name : '';
 }
-// A backend's slots of a kind, its running jobs first, then null for each free one; a job over its slots (they were
-// set lower while it ran) keeps its box.
+// A backend's slots of a kind, its running jobs first, then the heavy builds outside the queue (#153), then null for each
+// free one; a job over its slots (they were set lower while it ran) keeps its box.
 function slotsOf(b, kind, running) {
-  const jobs = (running || []).filter((j) => j.queue === kind && j.backend === b.name);
+  const jobs = (running || []).filter((j) => j.queue === kind && j.backend === b.name).concat(b[kind].outside || []);
   return Array.from({ length: Math.max(b[kind].slots, jobs.length) }, (_, i) => jobs[i] || null);
 }
 // The left panel shows each backend's slots where there is more than one; with one, the queues' as before.
@@ -1816,7 +1818,8 @@ function backendRows(bs) {
 // A backend's row of the left panel: its name and state, and its sessions' and builds' boxes.
 function backendPanel(b) {
   const st = backendState(b, at), kinds = ['sessions', 'builds'].filter((k) => b[k].slots > 0 || b[k].used > 0);
-  const boxes = kinds.map((k) => slotBoxes({ name: k, capacity: b[k].slots, jobs: slotsOf(b, k, state.running).filter(Boolean) })).join('');
+  const boxes = kinds.map((k) => { const outs = b[k].outside || [];
+    return slotBoxes({ name: k, capacity: b[k].slots, jobs: slotsOf(b, k, state.running).filter((j) => j && j.queue === k), outside: outs, room: Math.max(0, b[k].slots - outs.length) }); }).join('');
   return `<div data-key="backend-${esc(b.name)}"${st.ghost ? ' class="opacity-50"' : ''}>
     <div title="${esc(b.name + ': ' + st.text)}" class="flex items-baseline justify-between gap-2 px-1 text-[11px]"><a href="#settings/backends" data-backend-open="${esc(b.name)}" class="text-slate-400 hover:text-slate-200 hover:underline"><span style="color:${BACKEND_TONE[st.tone] || '#94a3b8'}">●</span> ${esc(b.name)}</a><span class="tabular-nums text-slate-300">${kinds.map((k) => `${k} ${b[k].used}/${b[k].slots}`).join(' · ') || 'runs nothing'}</span></div>
     <div class="mt-0.5 grid grid-cols-2 gap-1.5">${boxes || '<span class="col-span-2 text-[11px] text-slate-600">no slot</span>'}</div></div>`;
@@ -1831,7 +1834,7 @@ const longOn = (b) => ((state && state.long) || []).filter((j) => j.running && j
 function backendCard(b, chosen) {
   const st = backendState(b, at), wb = wbLine(b);
   const boxes = (k) => `<div class="mt-1 flex gap-1">${slotsOf(b, k, state.running).map((j) =>
-    `<span title="${esc(j ? `${ID[k]}${j.id} ${j.label}` : 'free')}" class="inline-block h-1.5 w-4 rounded-sm" style="background:${j ? QUEUE[k] : '#334155'}"></span>`).join('')}</div>`;
+    `<span title="${esc(!j ? 'free' : j.queue === k ? `${ID[k]}${j.id} ${j.label}` : `outside · ${j.label}`)}" class="inline-block h-1.5 w-4 rounded-sm" style="background:${!j ? '#334155' : j.queue === k ? QUEUE[k] : OUTSIDE}"></span>`).join('')}</div>`;
   const tag = (t, cls) => `<span class="rounded-full border px-2 py-px text-[10px] ${cls}">${t}</span>`;
   return `<div role="button" tabindex="0" data-backend="${esc(b.name)}" data-key="backend-${esc(b.name)}" aria-pressed="${chosen}" class="cursor-pointer rounded-lg border bg-slate-900 p-3 ${chosen ? 'border-sky-400 ring-1 ring-sky-400' : 'border-slate-800 hover:border-slate-600'}${st.ghost ? ' opacity-50' : ''}">
     <div class="flex flex-wrap items-center justify-between gap-2"><span class="flex items-center gap-2"><span class="font-semibold text-slate-100">${esc(b.name)}</span>${b.local ? tag('Bosun runs here', 'border-sky-700 text-sky-300') : ''}${b.available === 'reachable' ? tag('when reachable', 'border-slate-700 text-slate-400') : ''}</span>
@@ -2312,7 +2315,7 @@ function renderDetail(d) {
   if (d.state === 'queued' && state && state.stop) html += paneMoves(`${d.queue}/${d.id}`, dragItems('rows', d.queue).map(itemId));
   html += dl([
     ['State', esc(d.state) + (d.source === 'log' ? ' <span class="text-xs text-slate-500">(from the watcher\'s log: the queue no longer keeps this job)</span>' : '')],
-    ['Waits on', waitNote(d.wait, true)],
+    ['Doing', doingNote(d.doing, true)],
     ['Issue', d.issue_url ? `<a href="${esc(d.issue_url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">${esc(refOfUrl(d.issue_url, '#' + d.issue))}</a>` : ''],
     ['Pull request', d.pr ? `${prLink(d.pr)} <span class="text-xs text-slate-500">${esc(d.pr.branch)}</span>` : ''],
     ['Session', d.session ? `<a href="#job/${esc(d.session.key)}" class="text-sky-400 hover:underline">${esc(d.session.label)}</a> <span class="text-xs text-slate-500">${esc((ID[d.session.key.split('/')[0]] || '') + d.session.key.split('/')[1])}</span>` : ''],

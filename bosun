@@ -1082,10 +1082,12 @@ watch_rounds() { # $asked is from before $pl_: a record begun since is of a job 
       ! printf '%s\n' "$live" | grep -q "^$id $name " || continue
       # a job that was killed wrote no end: it is now
       [ -n "$r_end" ] || { r_end=$asked; [ "$dry" = 1 ] || echo "$r_start $server_ $w $r_plan $asked" > "$f"; }
-      if [ -e "$W/$k.planned" ] || [ $((asked - r_end)) -gt 3600 ]; then   # its record stays while its window does
+      # its record stays its hour, as it bounds the search for an earlier round's [end] (below), and while its window does
+      if [ $((asked - r_end)) -gt 3600 ]; then
         window_there "" || [ "$dry" = 1 ] || rm -f "$f" "$W/$k.quiet" "$W/$k.idle" "$W/$k.unsaid"
         continue
       fi
+      [ ! -e "$W/$k.planned" ] || continue
       to=$(awk -v f="$f" -v p="$r_plan" -v e="$r_end" 'BEGIN { t = e + 60 }
         FILENAME != f && $4 == p && $1 >= e && $1 < t { t = $1 } END { print t }' "$W"/*-p*.round)
       echo "$id $name $r_plan $to"

@@ -1097,12 +1097,17 @@ process table here, and that of a backend with a running job over ssh (the load 
 same rule, from `web/eta.py`; the resources', from `web/resources.py`. It writes its samples of load, memory, swap (with `pswpin` and `pswpout`), slots and
 Claude's usage, every 30 seconds, and the load of the jobs, to its database (above), and the settings' file.
 
-**Tokens.** The figures come from Claude Code's transcripts of the checkout (`~/.claude/projects/<the checkout's path>/`,
-each session's subagents included). Of each line, the dashboard reads only `timestamp`, `sessionId`, `message.model` and
+**Tokens.** The figures come from Claude Code's transcripts of every folder it was started in (`~/.claude/projects/*/`,
+each session's subagents included; `BOSUN_TRANSCRIPTS` names one folder of transcripts to read instead). Of each line, the dashboard reads only `timestamp`, `sessionId`, `message.model` and
 `message.usage` (input, cache writes, cache reads, output). It never keeps, logs or serves the content of a message, a
-tool's input or output, or any other field. A transcript is a job's when it began within 2 minutes of the job's start. The
+tool's input or output, or any other field. A transcript is a job's when it began within 2 minutes of the job's start,
+in the folder the job works in: the one its command begins by going to (`cd <folder> && …`, as a tracker's command does),
+and the checkout for a planner round. A command with no `cd` has the checkout's transcripts first, then any other's; where
+the folder cannot be told (a `cd` to a variable, a second `cd`, a session known from the log alone), every folder is
+looked in. Of two jobs started together in one folder, the first has the transcript that began first. A session on a
+backend over SSH has its transcript there, so it shows no tokens. The charts count every transcript of this machine, a person's own sessions too. The
 tables and the chart count input, cache writes and output; cache reads are shown apart, as they are many and cheap.
-The figures are estimates, and the page marks them `≈`, with a tooltip: a transcript is matched to a job by its start,
+The figures are estimates, and the page marks them `≈`, with a tooltip: a transcript is matched to a job by its folder and its start,
 and a message streamed over several lines repeats its usage, which is counted once.
 
 The page is plain JavaScript and Tailwind's classes, compiled into the committed `web/app.css` by `web/build-css.sh`

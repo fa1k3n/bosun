@@ -154,7 +154,7 @@ place. A secret is marked so.
 | Session reports | `/var/tmp/wb-<n>-report.md`, `/var/tmp/<label>-report.md`, here or on the backend | changed | the sessions | the watcher, the server |
 | The browser's storage (secret) | `localStorage`: `bosun-web.token`, `.cards`, `.nested`, `.panel`, `.groups`, `.notices`, `.notice-kinds`, `.push` | changed | the page | the page |
 | The installed files | `~/.local/bin/bosun`, `~/.local/share/bosun/web/`, the completion, `~/.config/systemd/user/bosun-*` | changed by each install | the installer | systemd, the shell |
-| Claude Code's transcripts | `~/.claude/projects/<the checkout's path>/` | not Bosun's | the model runners | Token estimates: four fields of each line |
+| Claude Code's transcripts | `~/.claude/projects/*/` | not Bosun's | the model runners | Token estimates: four fields of each line |
 | wb's organisation file | `/etc/watchbill/organisation.yml` | not Bosun's | wb's administrator | Reads of wb's files |
 | wb's records in the checkout | `refs/watchbill/plans/*` | not Bosun's; the plans' refs fetched in | wb; the watcher fetches | the watcher, the server |
 | gh's store (secret) | gh's own configuration and keyring | not Bosun's | gh | gh |

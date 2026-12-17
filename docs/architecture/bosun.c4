@@ -81,7 +81,7 @@ model {
 
       tokens = component 'Token estimates' {
         #difference
-        description "Reads Claude Code's transcripts of the checkout, only timestamp, sessionId, message.model and message.usage of each line, and matches them to jobs by their start"
+        description "Reads Claude Code's transcripts of every folder, only timestamp, sessionId, message.model and message.usage of each line, and matches them to jobs by their folder and their start"
         metadata {
           paths ['web/server.py']
           difference "A stopgap of #65: it goes when wb records what a session used (watchbill#459) and the extension shows it; a planner round's rounds (plan_rounds) likewise"
@@ -426,7 +426,7 @@ model {
   }
   bosun.server.tokens -> runners "reads the usage fields of Claude Code's transcripts" {
     #difference
-    technology '~/.claude/projects/<the checkout path>/'
+    technology '~/.claude/projects/*/'
   }
   runners -> bosun.server.resources 'gives its plan usage to bosun statusline' {
     technology "Claude Code's status line command"

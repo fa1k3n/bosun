@@ -27,7 +27,9 @@ imported only where one is needed: without it the server and the watcher run as 
 import base64
 import contextlib
 import fcntl
+import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import queue
@@ -384,9 +386,33 @@ def line_refusal(name, v, most):
     return None
 
 
+def host_ok(netloc):
+    """Whether a browser takes this host, by the rules of its URL: a name, an IPv4 address in its four parts, or an IPv6 one in
+    brackets. It is stricter than they are, but for a malformed xn-- name now and then, whose whole rules are not in
+    Python's library: a tap on an address that a browser refuses opens Bosun's page."""
+    m = re.fullmatch(r'(?:\[([0-9A-Fa-f:.]+)\]|([\w.-]+))(?::\d*)?', netloc, re.ASCII)
+    if not m:
+        return False
+    try:
+        if m.group(1):
+            return bool(ipaddress.IPv6Address(m.group(1)))
+        labels = m.group(2).lower().removesuffix('.').split('.')
+        if re.fullmatch(r'\d+|0x[0-9a-f]*', labels[-1]):   # a browser reads a host that ends in a number as an address
+            return bool(ipaddress.IPv4Address(m.group(2)))
+        for x in labels:
+            if x.startswith('xn--'):
+                name = x[4:].encode().decode('punycode')
+                if name.isascii() or not name.isprintable():
+                    return False
+        return all(labels)
+    except ValueError:
+        return False
+
+
 def notice_refusal(d):
-    """Why this is no notice, or None. Its address is one a tap opens, so https alone: never javascript: or data:. A browser
-    reads a backslash as a slash where urlsplit does not, so one with it is refused."""
+    """Why this is no notice, or None. Its address is one a tap opens, so https alone: never javascript: or data:; and one that
+    the worker opens too (addressOf in sw.js). A browser reads a backslash as a slash where urlsplit does not, so one with it
+    is refused."""
     why = line_refusal('title', d.get('title'), TITLE_MAX) or line_refusal('message', d.get('message'), MESSAGE_MAX)
     if why:
         return why
@@ -395,7 +421,13 @@ def notice_refusal(d):
         return 'a url is needed, the address a tap opens'
     if len(url) > ENDPOINT_MAX:
         return f'the url is longer than {ENDPOINT_MAX} characters'
-    return None if is_https(url) and '\\' not in url else 'the url is not an https address'
+    return None if is_https(url) and '\\' not in url and host_ok(urlsplit(url).netloc) else 'the url is not an https address'
+
+
+def mark(i, endpoint):
+    """What says in a notice that this browser was sent it: a hash of the notice's id and the browser's address, so that the
+    browser alone, which knows its address, finds itself, and nobody can tell from two notices that they went to the same one."""
+    return hashlib.sha256(f'{i}\n{endpoint}'.encode()).hexdigest()
 
 
 class Notices:
@@ -405,14 +437,22 @@ class Notices:
     def __init__(self, clock=time.time):
         self.lock, self.clock, self.kept = threading.Lock(), clock, []
 
-    def add(self, title, message, url):
+    def add(self, title, message, url, to):
         """Hold a notice, from before its pushes are sent: the browser one wakes asks for it at once. Its id is random, as a
-        device remembers those it showed across a restart of the server; no row's id begins as it does."""
-        n = {'id': 'notice/' + secrets.token_urlsafe(12), 'title': title.strip(), 'message': message.strip(), 'url': url,
+        device remembers those it showed across a restart of the server; no row's id begins as it does. It names the browsers
+        it is sent to: to another, it is never what a push was for, and shown it would take the place of what was (a row that
+        the watcher asks again for)."""
+        i = 'notice/' + secrets.token_urlsafe(12)
+        n = {'id': i, 'to': [mark(i, e) for e in to], 'title': title.strip(), 'message': message.strip(), 'url': url,
              'sent': round(self.clock(), 3)}
         with self.lock:
             self.kept = [*self.kept, n][-NOTICES_MOST:]
-        return n['id']
+        return i
+
+    def missed(self, i, endpoint):
+        """This browser's push service did not take the push of this notice."""
+        with self.lock:
+            self.kept = [{**n, 'to': [m for m in n['to'] if m != mark(i, endpoint)]} if n['id'] == i else n for n in self.kept]
 
     def drop(self, i):
         with self.lock:
@@ -426,13 +466,16 @@ class Notices:
             return [dict(n) for n in reversed(self.kept)]
 
 
-def tell(key, to):
+def tell(key, to, missed):
     """One push to each of these endpoints, side by side: what send() said of each, in no order. One that is gone is removed.
-    It takes STEP seconds at most: one not answered by then is said NO_ANSWER. None is sent again."""
+    It takes STEP seconds at most: one not answered by then is said NO_ANSWER. None is sent again: missed is
+    called with each that did not take it, as that is known."""
     out, end = queue.SimpleQueue(), time.monotonic() + STEP
 
     def one(endpoint):
         said = send(key, endpoint)
+        if said is not None:
+            missed(endpoint)
         try:
             if said == GONE:
                 remove(endpoint)

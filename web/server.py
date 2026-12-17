@@ -2350,7 +2350,8 @@ def stop_id(w):
 def push_waiting():
     """GET /api/push/waiting: what the service worker shows on a push, the rows of Waits for you, the newest first, each
     with when the watcher first sent it, or null: the push a browser has just had is of the one sent last. Beside them the
-    notices held (#169), in a list of their own, which a worker from before them does not read. The rows are
+    notices held (#169), in a list of their own, which a worker from before them does not read, each with the browsers that
+    were sent it (push.mark). The rows are
     worked out at the request: the page's own state may be from before the row came. An id is of one stop alone, so that
     a browser shows each once."""
     try:
@@ -2399,7 +2400,7 @@ def push_notice(auth, body, addr):
     """POST /api/notify {"title": …, "message": …, "url": …}: a push to every browser subscribed, whose service worker then
     shows these words, and a tap opens the address: (HTTP status, answer). It needs the token, or an owner. A success says
     that a browser took it, and how many; where none did, it is an error, so that a script knows that nobody was told, and
-    the notice is not held: the next push would show it in place of what it is for. It is not sent again later."""
+    the notice is not held. It is not sent again later."""
     no = token_refusal(auth, 'asking for a notification')
     if no:
         return no
@@ -2416,8 +2417,8 @@ def push_notice(auth, body, addr):
     except push.Trouble as e:
         log_notice(auth, addr, f'no browser ({e})')
         return 500, {'error': str(e)}
-    held = NOTICES.add(d['title'], d['message'], d['url'])   # before the pushes: a browser asks for it as it wakes
-    said = push.tell(key, to)
+    held = NOTICES.add(d['title'], d['message'], d['url'], to)   # before the pushes: a browser asks for it as it wakes
+    said = push.tell(key, to, lambda e: NOTICES.missed(held, e))
     took, gone = said.count(None), said.count(push.GONE)
     why = sorted({x for x in said if x not in (None, push.GONE)})
     out = {'browsers': len(to), 'took': took, 'failed': len(to) - took - gone, 'gone': gone, 'why': why}

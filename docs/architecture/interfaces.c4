@@ -138,8 +138,8 @@ model {
 
     pushWaiting = route 'GET /api/push/waiting' {
       #read
-      technology 'JSON {rows: [{key, id, title, text, sent}], notices: [{id, title, message, url, sent}]}'
-      description "What the service worker shows on a push: the rows of Waits for you, worked out at the request, the newest first, each with when it was first sent; and the notices held, each its title, message, address and when it was sent. Guard: none"
+      technology 'JSON {rows: [{key, id, title, text, sent}], notices: [{id, to, title, message, url, sent}]}'
+      description "What the service worker shows on a push: the rows of Waits for you, worked out at the request, the newest first, each with when it was first sent; and the notices held, each its title, message, address, when it was sent, and the browsers that were sent it, as a hash of its id and their address. Guard: none"
     }
 
     pushSubscribe = route 'POST /api/push/subscribe' {
@@ -236,7 +236,7 @@ model {
 
   pushMessage = contract 'The push' {
     technology 'POST <the address of a browser>, no payload; headers Authorization (vapid: a JWT of ES256 and the public key), TTL 86400, Urgency high'
-    description 'Says only that something waits; once a row to each browser subscribed, asked again on later passes until it is taken; and once a notice others ask for (#169), not asked again. The service worker then asks GET /api/push/waiting and shows the row or the notice sent last of those not shown there yet: of a row the label, or "Question: <label>", and the one line, and a click opens #job/sessions/<id>; of a notice its title and message, and a click opens its address, https alone. Where the page does not answer it shows "Bosun: something waits for you". 404 or 410: the browser is subscribed no more, and is removed, which the log says'
+    description 'Says only that something waits; once a row to each browser subscribed, asked again on later passes until it is taken; and once a notice others ask for (#169), not asked again. The service worker then asks GET /api/push/waiting and shows the row or the notice sent last of those not shown there yet, and of the notices those alone that this browser was sent: of a row the label, or "Question: <label>", and the one line, and a click opens #job/sessions/<id>; of a notice its title and message, and a click opens its address, https alone. Where the page does not answer it shows "Bosun: something waits for you". 404 or 410: the browser is subscribed no more, and is removed, which the log says'
   }
 
   statusLine = contract "Claude Code's status line" {

@@ -184,7 +184,7 @@ model {
       }
 
       webPush = component 'Web Push' {
-        description 'The key of P-256 a push is signed with, made once; the browsers subscribed, added by the page and removed where their push service says they are gone; what each is still owed; the push itself, side by side to the browsers and 30 seconds a pass at most, a signed POST with no payload (#158). The notices others ask for (#169), held in the server's memory, and their pushes, sent once. Needs python3-cryptography, imported only where a key is: without it the rest runs, and it is said'
+        description 'The key of P-256 a push is signed with, made once; the browsers subscribed, added by the page and removed where their push service says they are gone; what each is still owed; the push itself, side by side to the browsers and 30 seconds a pass at most, a signed POST with no payload (#158). The notices others ask for (#169), held in memory by the server, each with the browsers that were sent it, and their pushes, sent once. Needs python3-cryptography, imported only where a key is: without it the rest runs, and it is said'
         metadata {
           paths ['web/push.py']
         }

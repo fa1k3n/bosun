@@ -940,7 +940,7 @@ sed -n 's/^BOSUN_WEB_TOKEN=/Authorization: Bearer /p' ~/.config/bosun/web.env |
 ```
 
 (A token in quotes there must lose them on the way. The words do stand in both; `-d @notice.json` reads them from a file.) The title is one line of at most 120
-characters, the message one of at most 500, and the address is https, with no user in it, and of at most 2048 characters;
+characters, the message one of at most 500, and the address is https, with no user in it, of a host that a browser takes, and of at most 2048 characters;
 the whole body is at most 4096 bytes. All three are needed.
 
 The answer is a success, 200, only where a browser's push service took the push, with how many did: `{"browsers": 3, "took": 2,
@@ -948,12 +948,14 @@ The answer is a success, 200, only where a browser's push service took the push,
 subscribed (or the last one is gone), 503 where each push failed, 500 where there is no key to sign with, no `python3-cryptography`, or
 a file that cannot be read; 400 for what is no notice, 401 or 403 without the token. It comes within 30 seconds, most often
 at once. A notice is sent once: unlike a row's, a push that failed is not asked again on later passes, so whoever asked may ask
-again. A subscription that is gone is removed, as by the watcher.
+again. A browser that did not get it, or was turned on later, never shows it in place of what a later push is for. A
+subscription that is gone is removed, as by the watcher.
 
 The words are held in the server's memory alone, the last 50 notices and none older than a day, for the service worker to
 fetch from `/api/push/waiting`, beside the rows. A phone that gets the push after that, or after a restart of the server, shows
 "Bosun: something waits for you". While they are held, whoever can read the page can read them, and so can whatever the page
-passes, as above; the push service learns no more than of a row. The watcher's log says of each notice who asked, when, and to how many
+passes, as above; the push service learns no more than of a row. Which browsers a notice was sent to stands beside its words as hashes, which tell nothing to who
+does not know a browser's address. The watcher's log says of each notice who asked, when, and to how many
 browsers it went, with none of its words: `a notice by the token, from 127.0.0.1, went to 2 of 3 browsers (1 failed, HTTP
 500)`, or `by an owner's login`. Behind a tunnel or a proxy the address is its own, as with Stop.
 

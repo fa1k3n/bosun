@@ -8,7 +8,7 @@
 // which a worker cannot read, or of an owner logged in (#168). The page makes a lost one again when it is next loaded (healPush in app.js).
 const WAITING = '/api/push/waiting';
 const ASK_MS = 8000;     // the longest the page may take to answer; a browser soon ends a worker that shows nothing
-const CACHE_MS = 2000;   // the longest the memory of what was shown may take
+const CACHE_MS = 2000;   // the longest the memory of what was shown may take, and this browser's own address
 const SHOWN = '/push-shown';   // where that memory is, in the cache: the ids of the rows and notices shown on this device
 const SHOWN_MAX = 100;
 const ADDRESS_MAX = 2048;
@@ -22,19 +22,34 @@ function within(ms, p) {
 }
 // The address of a notice, https alone and with no user in it, as the server takes it; null for anything else.
 function addressOf(s) {
-  if (typeof s !== 'string' || s.length > ADDRESS_MAX || !/^https:\/\/[!-~]+$/.test(s) || s.includes('\\')) return null;
+  if (typeof s !== 'string' || s.length > ADDRESS_MAX || !/^https:\/\/[!-~]+$/i.test(s) || s.includes('\\')) return null;
   try { const u = new URL(s); return u.protocol === 'https:' && !u.username && !u.password ? s : null; } catch (e) { return null; }
+}
+// Whether this browser was sent a notice, which names those that were by a hash (push.mark). One sent to others alone is
+// never what a push here was for, and would take the place of what was. Where it cannot be known, it may be shown.
+async function sentHere(x, endpoint) {
+  if (!endpoint || !Array.isArray(x.to)) return true;
+  try {
+    const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(x.id + '\n' + endpoint));
+    return x.to.includes(Array.from(new Uint8Array(h), (b) => b.toString(16).padStart(2, '0')).join(''));
+  } catch (e) { return true; }
+}
+async function ownEndpoint() {
+  try { return (await within(CACHE_MS, self.registration.pushManager.getSubscription())).endpoint; } catch (e) { return null; }
 }
 // What may be shown: the notices held and the rows that wait, each list the newest first; none where the page does not answer, or where a login in front of it does.
 async function waiting() {
-  const stop = new AbortController();
+  const stop = new AbortController(), own = ownEndpoint();   // beside the fetch: its time is not added to the page's
   try {
     return await within(ASK_MS, (async () => {
       const r = await fetch(WAITING, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: stop.signal });
       const d = r.ok ? await r.json() : null;
       const list = (l) => Array.isArray(l) ? l.filter((x) => x && typeof x.id === 'string' && typeof x.title === 'string') : [];
-      return d ? [...list(d.notices).map((x) => ({ id: x.id, title: x.title, text: x.message, sent: x.sent, data: { open: null, url: addressOf(x.url) } })),
-        ...list(d.rows).map((x) => ({ id: x.id, title: x.title, text: x.text, sent: x.sent, data: { open: paneOf('job/' + x.key) } }))] : [];
+      if (!d) return [];
+      const notices = list(d.notices), endpoint = await own;
+      const here = await Promise.all(notices.map((x) => sentHere(x, endpoint)));
+      return [...notices.filter((x, i) => here[i]).map((x) => ({ id: x.id, title: x.title, text: x.message, sent: x.sent, data: { open: null, url: addressOf(x.url) } })),
+        ...list(d.rows).map((x) => ({ id: x.id, title: x.title, text: x.text, sent: x.sent, data: { open: paneOf('job/' + x.key) } }))];
     })());
   } catch (e) { stop.abort(); return []; }
 }

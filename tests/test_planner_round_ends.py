@@ -228,9 +228,9 @@ esac
         self.watch()
         self.assertEqual((self.killed(), self.said()), ([], []))
 
-    def two_rounds(self, *ends):
+    def two_rounds(self, *ends, ago=1000):
         """p7 ended 1000 s ago with no [end] of its own; p8, of the same plan, began 10 s later, and is over too."""
-        t = self.now - 1000
+        t = self.now - ago
         self.job(FINISHED + FINISHED.splitlines(True)[1].replace('7 ', '8 ', 1), t - 600, 4000, '@3', PLAN, t)
         self.put('watch/plan-20-p8.round', f'{t + 10} 4000 @4 {PLAN} {t + 50}\n')
         self.put('ref', ''.join(end(t + x) for x in ends))
@@ -239,6 +239,33 @@ esac
 
     def test_the_end_of_a_round_soon_after_is_said_once_and_is_that_rounds(self):
         self.assertEqual(self.two_rounds(40), (['p8'], 1))
+
+    def test_nor_is_it_said_for_the_first_round_on_a_later_pass(self):
+        for ago in (1000, 3560):   # p7's hour is nearly over, and p8's is not
+            with self.subTest(ago=ago):
+                self.setUp()
+                self.two_rounds(40, ago=ago)
+                self.watch()
+                self.watch()
+                self.assertEqual((len(self.said()), len(self.lines())), (1, 1))
+                self.assertFalse(self.has('watch/plan-20-p7.planned'))
+
+    def test_both_records_go_after_their_hour(self):
+        self.put('list-windows', '')
+        self.two_rounds(40, ago=3700)
+        self.assertFalse(self.has('watch/plan-20-p7.round') or self.has('watch/plan-20-p8.round'))
+        self.assertEqual(self.said(), [])
+
+    def test_the_record_of_a_round_that_is_said_stays_its_hour_and_does_nothing(self):
+        self.job(FINISHED, self.now - 3600, 4000, '@3', PLAN, self.now - 50)
+        for _ in range(3):
+            self.watch()
+        self.assertTrue(self.has('watch/plan-20-p7.round'))
+        self.assertEqual((len(self.killed()), len(self.said()), len(self.lines()), len(self.read('fetched').splitlines())),
+                         (1, 1, 1, 1))
+        self.assertNotIn('left open', self.bosun('plans', 'done').stdout)
+        r = self.bosun('plan', '-n', '20', PLAN)
+        self.assertEqual((r.returncode, r.stdout.startswith('would: queue in plans')), (0, True), r.stderr)
 
     def test_an_end_written_late_is_still_the_first_rounds(self):
         self.assertEqual(self.two_rounds(5), (['p7'], 1))

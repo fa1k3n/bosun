@@ -927,6 +927,36 @@ pass whatever the page passes: a proxy or tunnel that ends the HTTPS itself, as 
 can read the whole page. Where that fetch fails (the login in front of the page has run out, the server is down), the
 notification says "Bosun: something waits for you", and a click opens the page.
 
+**Others can ask for a notification** (#169): a script, or another tool of yours, posts a title, a message and an address to
+`POST /api/notify`, and Bosun pushes it to every browser that has turned notifications on. A tap opens the address, in a window of
+its own also where the page is open. It needs the token, as every act (or an owner logged in through Cloudflare Access, from
+the page itself). On the server, with the token read from its file, so that it stands neither in the shell's history nor in
+the list of processes:
+
+```
+sed -n 's/^BOSUN_WEB_TOKEN=/Authorization: Bearer /p' ~/.config/bosun/web.env |
+  curl -sS --fail-with-body -H @- http://127.0.0.1:8642/api/notify \
+    -d '{"title": "The backup is done", "message": "12 GB in 4 minutes", "url": "https://backup.example.com/"}'
+```
+
+(A token in quotes there must lose them on the way. The words do stand in both; `-d @notice.json` reads them from a file.) The title is one line of at most 120
+characters, the message one of at most 500, and the address is https, with no user in it, and of at most 2048 characters;
+the whole body is at most 4096 bytes. All three are needed.
+
+The answer is a success, 200, only where a browser's push service took the push, with how many did: `{"browsers": 3, "took": 2,
+"failed": 1, "gone": 0, "why": ["HTTP 500"]}`. Where nobody was notified it is an error, and says why: 409 where no browser is
+subscribed (or the last one is gone), 503 where each push failed, 500 where there is no key to sign with, no `python3-cryptography`, or
+a file that cannot be read; 400 for what is no notice, 401 or 403 without the token. It comes within 30 seconds, most often
+at once. A notice is sent once: unlike a row's, a push that failed is not asked again on later passes, so whoever asked may ask
+again. A subscription that is gone is removed, as by the watcher.
+
+The words are held in the server's memory alone, the last 50 notices and none older than a day, for the service worker to
+fetch from `/api/push/waiting`, beside the rows. A phone that gets the push after that, or after a restart of the server, shows
+"Bosun: something waits for you". While they are held, whoever can read the page can read them, and so can whatever the page
+passes, as above; the push service learns no more than of a row. The watcher's log says of each notice who asked, when, and to how many
+browsers it went, with none of its words: `a notice by the token, from 127.0.0.1, went to 2 of 3 browsers (1 failed, HTTP
+500)`, or `by an owner's login`. Behind a tunnel or a proxy the address is its own, as with Stop.
+
 Until #158 the notifications went through ntfy. Its settings, `~/.config/bosun/notify.env`, are no longer read, and the
 file can be deleted.
 
@@ -1065,7 +1095,7 @@ the tokens and the matching of a transcript to a job, the groups of the page, th
 charts of quality (`tests/samples/kpi/`: the defects by release, a stop's start and end, before and during the build,
 the lead time, per milestone, the 15-minute cache of the project), who may act with no token typed (an owner's JWT, with keys
 made in the test and a stand-in for the team's, and all that must refuse one; a pairing code; its QR code, held against
-libqrencode's and read back by a reader of the tests' own), the notifications (sent to a
+libqrencode's and read back by a reader of the tests' own), the notifications, and those others ask for (sent to a
 stand-in push service on `127.0.0.1`, never the network; the signature checked against its public key, which needs
 `python3-cryptography`), the sessions outside the queues (on a process table
 of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), its database (`BOSUN_DB`, always in a folder of the tests' own: the lines and samples written and read back, a restart, an id used again, the thinning, a file that is lost, corrupt, locked or full), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the

@@ -494,7 +494,7 @@ class Waiting(Http):
             {'key': 'sessions/60', 'id': f'sessions/60/{NOW}', 'title': 'Question: issue-790', 'text': 'This or that?',
              'sent': None},
             {'key': 'sessions/48', 'id': f'sessions/48/{NOW - 60}', 'title': 'issue-10',
-             'text': 'PR #110 changes requested', 'sent': 1234.5}]}))
+             'text': 'PR #110 changes requested', 'sent': 1234.5}], 'notices': []}))
 
     def test_worked_out_at_the_request_and_not_from_the_pages_last_state(self):
         back = on_samples()

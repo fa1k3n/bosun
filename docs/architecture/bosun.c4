@@ -65,7 +65,7 @@ model {
 
       acts = component 'The acts' {
         #difference
-        description "change_settings, stop_job, stop_long, move_job, backend_action, tracker_action, brief_write, long_action, push_subscribe and github_action: each asks allowed() (the token, compared in constant time, or an owner by Access from the page itself), checks its words, and runs bosun or gh; change_settings writes the settings, brief_write a tracker's brief, long_action a pin or an unpin record, and push_subscribe a browser's subscription, themselves. pair_new and pair_use pair a device (#168)"
+        description "change_settings, stop_job, stop_long, move_job, backend_action, tracker_action, brief_write, long_action, push_subscribe, push_notice and github_action: each asks allowed() (the token, compared in constant time, or an owner by Access from the page itself), checks its words, and runs bosun or gh; change_settings writes the settings, brief_write a tracker's brief, long_action a pin or an unpin record, push_subscribe a browser's subscription, and push_notice a line of the watcher's log, themselves. pair_new and pair_use pair a device (#168)"
         metadata {
           paths ['web/server.py']
           difference 'One shared token, BOSUN_WEB_TOKEN, stands for every person; the log names "the page at <address>", not who (#137 line 4)'
@@ -184,7 +184,7 @@ model {
       }
 
       webPush = component 'Web Push' {
-        description 'The key of P-256 a push is signed with, made once; the browsers subscribed, added by the page and removed where their push service says they are gone; what each is still owed; the push itself, side by side to the browsers and 30 seconds a pass at most, a signed POST with no payload (#158). Needs python3-cryptography, imported only where a key is: without it the rest runs, and it is said'
+        description 'The key of P-256 a push is signed with, made once; the browsers subscribed, added by the page and removed where their push service says they are gone; what each is still owed; the push itself, side by side to the browsers and 30 seconds a pass at most, a signed POST with no payload (#158). The notices others ask for (#169), held in the server's memory, and their pushes, sent once. Needs python3-cryptography, imported only where a key is: without it the rest runs, and it is said'
         metadata {
           paths ['web/push.py']
         }
@@ -336,7 +336,7 @@ model {
   bosun.watcher -> bosun.server.notify 'runs notify.py pass'
   bosun.watcher -> bosun.server.question 'runs question.py line'
   bosun.server.notify -> bosun.server.webPush 'a push to each browser subscribed'
-  bosun.server.webPush -> pushService 'one push for each row of Waits for you, with no word of it' {
+  bosun.server.webPush -> pushService 'one push for each row of Waits for you and each notice, with no word of it' {
     technology 'HTTPS POST, signed (VAPID, ES256)'
   }
   bosun.server.kpi -> gh 'issue list, project item-list, comments'
@@ -379,8 +379,8 @@ model {
   bosun.server.acts -> bosun.command 'runs bosun stop (l:<user>:<label> for a long-running job), move, backend and tracker' {
     technology 'a process, with BOSUN_STOP_FROM or BOSUN_MOVE_FROM'
   }
-  bosun.server.acts -> bosun.server.webPush "keeps a browser's subscription"
-  bosun.server.handler -> bosun.server.webPush 'the public key'
+  bosun.server.acts -> bosun.server.webPush "keeps a browser's subscription; holds a notice and sends its pushes"
+  bosun.server.handler -> bosun.server.webPush 'the public key; the notices held'
   bosun.server.acts -> bosun.server.access 'whether the request is of an owner, from the page itself; a pairing code'
   bosun.server.access -> bosun.server.resources 'imports, for web.env'
   bosun.server.access -> cloudflare 'fetches the public keys of the team, once an hour; sooner for a key id it does not know, every 30 seconds at most' {

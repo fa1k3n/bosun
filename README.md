@@ -280,7 +280,11 @@ of that role's earlier runs as Bosun has seen them. The watcher's pass logs a li
 start planner <plan> (pid <pid> from <start>): seen`, once it sees its `claude`, `…: its claude from <start> in
 <folder>` (#179, for its tokens in History; a folder with a line break in its name is not logged, and that run has no tokens), and one when it no longer sees it, `…: ended; planner ran
 <seconds>s`, the time from its first sight. The command is the `wb start` up to its plan, options before its role and
-all, as it is read again for History's activity; a run under 5 minutes did no work and is left out of the median (History
+all, each word quoted as a shell would take it, so that a value of several words (`--needs_person 'a text'`) is one word
+again when it is read for History's activity and the role of the `ended` line, as Running reads the process table; an
+option longer than 40 characters, with its value, is cut with …, but never the role and plan, and a line break in a
+word is logged as a space, so that no value makes a line of its own. A line logged before the words were quoted is read
+at its spaces, as it was. A run under 5 minutes did no work and is left out of the median (History
 has it). With fewer than three
 runs of a role there is no bar and no ETA. Other outside commands (a `claude`, an Ollama runner) have none.
 

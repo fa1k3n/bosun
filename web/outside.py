@@ -215,17 +215,35 @@ def folder(proc, pid):
         return None
 
 
+# what str.splitlines, and so the reading of the watcher's log, takes for the end of a line: no logged word holds one
+BREAKS = re.compile('[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]')
+VALUE_WIDTH = 40   # the most characters kept of each option of a wb start, with its value, in the command logged
+
+
 def command_of(argv, kind, width=120):
     """The command as it is shown: the program's name and its words, wb start's role and plan alone."""
     if kind == 'wb':   # up to its plan, options before it and all: what role_of and plan_of read again from the log
         w = start_words(argv)
-        words = ['wb'] + argv[1:w[min(1, len(w) - 1)][0] + 1 if w else 2]
-    elif kind == 'claude':
+        keep = {i for i, _ in w[:2]}   # its role and plan, never cut
+        end = w[min(1, len(w) - 1)][0] + 1 if w else 2
+        words = [BREAKS.sub(' ', 'wb' if i == 0 else a) for i, a in enumerate(argv[:end])]
+        words = [x if i in keep or len(x) <= VALUE_WIDTH else x[:VALUE_WIDTH - 1] + '…' for i, x in enumerate(words)]
+        return ' '.join(shlex.quote(x) for x in words)   # each word one again, as words_of reads it
+    if kind == 'claude':
         words = ['claude'] + argv[2 if os.path.basename(argv[0]) in ('node', 'bun') else 1:]
     else:
         words = ['ollama'] + argv[1:]
     s = ' '.join(words)
     return s if len(s) <= width else s[:width - 1] + '…'
+
+
+def words_of(cmd):
+    """The words of a wb start's command as the watcher logged it (command_of): quoted each; a line logged before they
+    were, which may hold a lone quote, is split at its spaces."""
+    try:
+        return shlex.split(cmd)
+    except ValueError:
+        return cmd.split()
 
 
 def ancestors(procs, pid):
@@ -770,13 +788,14 @@ def watch_lines(entries, log, now):
     out = []
     for (pid, start), (t, cmd) in open_.items():
         if (pid, start) not in now_:
-            role = role_of(cmd.split()) or '?'
+            role = role_of(words_of(cmd)) or '?'
             out.append(f'outside: {cmd} (pid {pid} from {start}): ended; {role} ran {max(0, int(now - t))}s')
     for (pid, start), e in now_.items():
         if (pid, start) not in open_:
             out.append(f"outside: {e['cmd']} (pid {pid} from {start}): seen")
-        # a folder with a newline would break the line in two, the second read as a line of its own: it is not logged
-        if e.get('claude') and e.get('folder') and not re.search(r'[\r\n]', e['folder']) and (pid, start) not in told:
+        # a folder with a line break would break the line in two, the second read as a line of its own: it is not logged
+        # (the command has none: command_of)
+        if e.get('claude') and e.get('folder') and not BREAKS.search(e['folder']) and (pid, start) not in told:
             out.append(f"outside: {e['cmd']} (pid {pid} from {start}): its claude from {e['claude']} in {e['folder']}")
     return out
 

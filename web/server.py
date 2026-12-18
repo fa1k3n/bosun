@@ -890,7 +890,7 @@ def outside_running(o, matched, sessions):
 def outside_ended(g, matched, sessions):
     """The entry in History of an outside wb start that ended (#179), from the watcher's log (outside.ended): from its
     start to the pass that saw it gone. Its exit is not known: it "ended"."""
-    argv = g['cmd'].split()
+    argv = outside.words_of(g['cmd'])
     e = {'pid': g['pid'], 'start': g['start'], 'cmd': g['cmd'], 'kind': 'wb', 'role': outside.role_of(argv),
          'plan': outside.plan_of(argv)}
     return {**outside_job(e, matched, sessions), 'state': 'finished', 'end': g['end'], 'run': max(0, g['end'] - g['start']),

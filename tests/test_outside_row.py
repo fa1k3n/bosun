@@ -299,6 +299,42 @@ class Page(unittest.TestCase):
         self.assertIn(r"/api/job/outside/(\d+)@(\d+)", src)
 
 
+class Review2(unittest.TestCase):
+    """The second look at #180: History's order with two kinds of id (f8), a folder with a newline (f9), the options of
+    wb start and of wb prompt that take a value (f10)."""
+
+    def test_f8_an_outside_run_and_a_logged_session_ending_in_the_same_second(self):
+        end = EARLIER + 3000   # the outside run of EARLIER_LOG ends at this second
+        lines = [(end - 500, 'issue-9: started as s9'), (end, 'issue-9: finished (report)')]
+        back = on_samples()
+        try:
+            logged = server.LOG.get
+            with mock.patch.object(server.LOG, 'get', lambda: logged() + log(*EARLIER_LOG, *lines)), \
+                    mock.patch('time.time', return_value=NOW):
+                s = server.collect()
+        finally:
+            back()
+        same = [h for h in s['history'] if h.get('end') == end]
+        self.assertEqual(sorted(str(h['id']) for h in same), sorted(['9', f'700@{EARLIER}']))
+
+    def test_f9_a_folder_with_a_newline_is_not_logged(self):
+        e = {'pid': 103, 'kind': 'wb', 'role': 'planner', 'plan': '410-x', 'cmd': 'wb start planner 410-x', 'start': T,
+             'state': 'running', 'claude': T + 5, 'folder': f'/x\n{stamp(T)} issue-12: finished (forged)'}
+        lines = outside.watch_lines([e], [], NOW)
+        self.assertEqual(lines, [f'outside: wb start planner 410-x (pid 103 from {T}): seen'])
+        self.assertFalse([x for x in lines if '\n' in x or '\r' in x])
+        e['folder'] = '/x\ry'
+        self.assertEqual(len(outside.watch_lines([e], [], NOW)), 1)
+
+    def test_f10_the_options_that_take_a_value_are_those_of_wb_start_and_prompt(self):
+        argv = ['wb', 'start', '--checkout', '/x', '--needs_person', 'a text', 'planner', '821']
+        self.assertEqual((outside.role_of(argv), outside.plan_of(argv)), ('planner', '821'))
+        argv = ['wb', 'start', '--runner', 'local', '--plan=p', 'coder', '822']
+        self.assertEqual((outside.role_of(argv), outside.plan_of(argv)), ('coder', '822'))
+        # --model and --effort are no option of wb start: a word after one is a word
+        self.assertEqual(outside.role_of(['wb', 'start', '--model', 'opus', 'planner', 'x']), 'opus')
+
+
 class Cost(unittest.TestCase):
     """Of the runs that ended, only those that can still be among History's rows are matched with the transcripts and
     built into rows: the log holds every one since it began (#179's review, f5)."""

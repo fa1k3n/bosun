@@ -39,8 +39,8 @@ Its queues: three queues of
 - **sessions**: a person's commands, each in a window of the tmux session `watchbill`.
 - **plans**: planner rounds of `wb` (`wb start planner`), each in a window `plan-<issue>`, so a
   planner never takes a slot from a piece being built. The job ends with its round, with the exit status of `wb start
-  planner`, and the next plan starts; its window may stay open (#173). Where the host has a key of unattended rounds
-  (`BOSUN_UNATTENDED_KEY`, #181), the round runs unattended and ends by itself.
+  planner`, and the next plan starts; its window may stay open (#173). Where the host has a checkout of unattended rounds
+  (`BOSUN_UNATTENDED_CHECKOUT`, #181), the round runs unattended there, on this machine, and ends by itself.
 
 **Bosun never starts a model itself** (#143). It runs commands: `wb start`, whose runner the organisation's policy
 decides, builds, and a person's own commands. A session runs the command it was given; a tracker's sessions run the
@@ -101,34 +101,46 @@ Backends). `bosun plan -n` says where it would go now, `… on laptop in /var/tm
 backend: <why>`. The plans are read in this host's checkout, as before: `wb plan list`, `wb plan show` and `wb plan -b`
 run here.
 
-**Unattended rounds** (#181). The setting `BOSUN_UNATTENDED_KEY` names the host's own key, one that `.watchbill/signers`
-holds with the role `unattended` alone (fa1k3n/watchbill#889), e.g. `~/.ssh/wb-unattended.pub`. It is one of Bosun's
-settings, kept in `~/.config/bosun/bosun.env` (`BOSUN_CONFIG`), a line `BOSUN_UNATTENDED_KEY=~/.ssh/wb-unattended.pub`
-(a leading `~/` is the home), which the command line, the queues' jobs and the watcher all read; the environment's, where
-it has one, comes first (set empty, it turns the setting off). Where it is set, Bosun
-runs a round of `wb` as `wb start <role> <plan> --unattended`, with git's config for that command alone saying the key:
-`env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=watchbill.signingkey GIT_CONFIG_VALUE_0=<key> wb start …`. Nothing is written to
-git's config, so a person's own starts on the host keep their key. `wb` decides what may start unattended, and its stamp
-says `started: unattended`; Bosun only passes `--unattended`.
+**Unattended rounds** (#181). The setting `BOSUN_UNATTENDED_CHECKOUT` names a checkout of this machine's own for
+unattended rounds, e.g. `~/Documents/github/watchbill-unattended`, whose git config holds `watchbill.signingkey`, the
+host's own key, one that `.watchbill/signers` holds with the role `unattended` alone (fa1k3n/watchbill#889), e.g.
+`git -C ~/Documents/github/watchbill-unattended config watchbill.signingkey ~/.ssh/wb-unattended.pub`. A checkout of its
+own, because `wb` takes the key from git's config and strips every `GIT_*` variable before the git calls that decide
+trust, on purpose: no environment of git can say it, and the person's checkout keeps the person's key. It is one of
+Bosun's settings, kept in `~/.config/bosun/bosun.env` (`BOSUN_CONFIG`), a line
+`BOSUN_UNATTENDED_CHECKOUT=~/Documents/github/watchbill-unattended` (a leading `~/` is the home), which the command line,
+the queues' jobs and the watcher all read; the environment's, where it has one, comes first (set empty, it turns the
+setting off). Where it is set, Bosun runs a round of `wb` in that checkout as `wb start <role> <plan> --unattended`, after
+a `git fetch` there: the branches and `refs/watchbill/*` of origin, then of the person's checkout (`BOSUN_CHECKOUT`),
+so that a plan taken in there, or a base only a branch there holds (one never pushed), is there too. Each is fetched into
+a place of Bosun's own (`refs/bosun/origin/*`, `refs/bosun/checkout/*`), then made where the unattended checkout has it
+not, or moved on where it is behind; one that is ahead or elsewhere there is left as it is, and so is a branch checked
+out there. `wb` decides what may start unattended, and its stamp says `started: unattended`; Bosun only passes
+`--unattended`.
 
-- `bosun plan` runs the planner so; the round ends by itself, and the job with it, and the next plan starts. `-n` says
-  `wb start planner <plan> --unattended, with the key <key>`. The job's words are those of a person's round, the plan
-  the last, and the key is read as the round runs.
+- `bosun plan` runs the planner so, on this machine, whose checkout it is: with a file of backends (#147), the round is
+  pinned to this machine's backend, and `--on` another is refused. The round ends by itself, and the job with it, and
+  the next plan starts. `-n` says `wb start planner <plan> --unattended, on <backend> in <checkout>, after git fetch from
+  origin and <the person's checkout>`. The job's words are those of a person's round, the plan the last, and the
+  setting is read as the round runs.
 - `bosun role [-n] coder|reviewer|fixer <issue> [<plan>]` queues one round of the role in the sessions queue, pinned to
-  this machine's backend (the key is this host's), in a window `<role>-<issue>`, on the plan that holds the issue as
-  `bosun plan` finds it, or on the plan given; it takes nothing in (`bosun plan <issue>` does). Its window runs the round
-  with `exec`, so the window and the job end with it, with its exit status. The tester is refused: it is a person's gate
-  (#758), and `wb` refuses it unattended. Without the key every role is refused, as `wb start` with no terminal is
-  (#65): start it at a terminal, or through `bosun run`.
-- What `wb` and its runner say on standard error shows in the round's window as it comes, and is kept for the outcome.
-- **A round that does not end well** (a refusal of `wb` at a gate, as an open question of the plan) ends its job with
-  `wb`'s exit status, and `wb`'s own first line (one that begins `wb `, as `wb start coder: limit: …`; else the last line
-  said) is its outcome: a line of the watcher's log, `<name>: <p|s><id> wb ended with <status>: <line>`, which the page's
-  History shows as the row's outcome. A planner's window is closed with it, so the issue's next round is not held by it.
-  Bosun never queues it again, after a boot neither.
+  this machine's backend (the checkout is this host's), in a window `<role>-<issue>`, on the plan that holds the issue
+  as `bosun plan` finds it, or on the plan given; it takes nothing in (`bosun plan <issue>` does). Its window runs the
+  round with `exec`, so the window and the job end with it, with its exit status. The tester is refused: it is a
+  person's gate (#758), and `wb` refuses it unattended. Without the setting every role is refused, as `wb start` with
+  no terminal is (#65): start it at a terminal, or through `bosun run`.
+- What `wb`, its runner and the fetch say on standard error shows in the round's window as it comes, all of it, and is
+  kept for the outcome; a process the round leaves behind does not hold its job.
+- **A round that does not end well** (a refusal of `wb` at a gate, as an open question of the plan, or a fetch that
+  failed, when `wb` is not run) ends its job with its exit status, and `wb`'s own first line (one that begins `wb `, as
+  `wb start coder: limit: …`; else the last line said, as `bosun: git fetch from origin in <checkout> failed; wb start
+  was not run`) is its outcome: a line of the watcher's log, `<name>: <p|s><id> wb ended with <status>: <line>`, which
+  the page's History shows as the row's outcome. A planner's window is closed with it, so the issue's next round is not
+  held by it. Bosun never queues it again, after a boot neither.
 
-Without the key, nothing changes. A planner round the watcher queues again after a boot stays unattended, as the
-watcher reads the same settings file; a role's round has its key in its command, which its record keeps.
+Without the setting, nothing changes: a round is a person's, in `BOSUN_CHECKOUT`. A planner round the watcher queues
+again after a boot stays unattended, as the watcher reads the same settings file; so does a role's round, whose job runs
+`bosun run-unattended`, which reads it as it runs.
 
 **Every build keeps its own log** (#59). `bosun build` and `buildwait` queue the command under `bosun run-build`, which
 keeps its output, standard output and error, in `/var/tmp/bosun/logs/b<id>.log` as it runs (and in task-spooler's output
@@ -1278,4 +1290,4 @@ service worker, with stand-ins of a browser, run in node where it is installed; 
 runs in them against stand-ins of `tsp`, `tmux`, `date`, `gh` and `systemd-run` that read the samples (`BOSUN_ROOT` points it at a copy of the
 watcher's files). `install.sh` runs in them against a home and roots of their own and stand-ins of `systemctl` and
 `tsp` that record what they are asked (`BOSUN_ROOT`, `BOSUN_OLD_ROOT`). The window of a session is opened in a real `tmux`
-too (`tests/test_session_window.py`), whose server has its socket under the test's own folder, never the person's; so do the unattended rounds of `bosun plan` and `bosun role` (`tests/test_unattended.py`, #181), against a stand-in of `wb` that says what it was asked and with which config of git. A pull request runs them, and ShellCheck, on Fedora (`.github/workflows/checks.yml`).
+too (`tests/test_session_window.py`), whose server has its socket under the test's own folder, never the person's; so do the unattended rounds of `bosun plan` and `bosun role` (`tests/test_unattended.py`, #181), against a stand-in of `wb` that says what it was asked, where, with which environment of git and which refs it found, and real git repositories for origin, the person's checkout and the unattended checkout. A pull request runs them, and ShellCheck, on Fedora (`.github/workflows/checks.yml`).

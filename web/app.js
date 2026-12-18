@@ -701,9 +701,10 @@ function slotBoxes(r) {
     const j = jobs[i];
     if (!j) return `<div class="anim-in flex h-9 min-w-0 items-center justify-center rounded border border-dashed border-slate-700 text-[11px] text-slate-600">free</div>`;
     // a planner round in a backend's session slot (#147) keeps its own letter and colour
-    const c = QUEUE[j.queue] || QUEUE[q], key = `${j.queue}/${j.id}`, text = `${ID[j.queue] || ID[q]}${j.id} ${j.label}`, b = j.box || {};
+    const q = QUEUE[j.queue] ? j.queue : r.name;
+    const key = `${j.queue}/${j.id}`, text = `${ID[q]}${j.id} ${j.label}`, b = j.box || {};
     const [f, over] = b.median ? fillOf(j.start, b.median, now()) : [b.fill, b.over];
-    return `<div data-job="${esc(key)}" data-box="${j.start ?? ''}" data-median="${b.median ?? ''}" data-colour="${c}" data-text="${esc(text)}" title="${esc(text)}" class="anim-in relative flex h-9 min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${c};background:${c}${f == null ? '26' : '14'}"><span data-fill class="slot-fill pointer-events-none absolute inset-y-0 left-0" style="${boxFill(c, f, over)}"></span><span class="relative inline-flex">${icons(j)}</span><span class="relative min-w-0 truncate" style="text-shadow:0 0 3px #020617,0 0 1px #020617">${esc(text)}</span></div>`;
+    return `<div data-job="${esc(key)}" data-box="${j.start ?? ''}" data-median="${b.median ?? ''}" data-colour="${QUEUE[q]}" data-text="${esc(text)}" title="${esc(text)}" class="anim-in relative flex h-9 min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${QUEUE[q]};background:${QUEUE[q]}${f == null ? '26' : '14'}"><span data-fill class="slot-fill pointer-events-none absolute inset-y-0 left-0" style="${boxFill(QUEUE[q], f, over)}"></span><span class="relative inline-flex">${icons(j)}</span><span class="relative min-w-0 truncate" style="text-shadow:0 0 3px #020617,0 0 1px #020617">${esc(text)}</span></div>`;
   });
   return boxes.concat(outs.map(outsideBox)).join('') || '<span class="col-span-2 text-[11px] text-slate-600">no slot</span>';
 }

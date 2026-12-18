@@ -8,6 +8,7 @@ and gh are stand-ins, but for the round run end to end, which has a real task-sp
 test's own, "the laptop" reached through a stand-in ssh that runs its line here. No host is reached."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -429,9 +430,18 @@ class Boxes(unittest.TestCase):
         self.assertEqual(got(nuc), ['sessions50', None])
 
     def test_its_box_is_a_rounds(self):
-        f = test_backends_ui.function(test_backends_ui.read('app.js'), 'slotBoxes')
-        self.assertIn('ID[j.queue]', f)
-        self.assertIn('QUEUE[j.queue]', f)
+        js = test_backends_ui.read('app.js')
+        lib = '\n'.join([test_backends_ui.const(js, 'QUEUE'), test_backends_ui.const(js, 'ID'),
+                         test_backends_ui.function(js, 'slotBoxes'), 'const esc = (x) => String(x), icons = () => "", '
+                         'fillOf = () => [null, false], boxFill = () => "", now = () => 0, detailKey = null, '
+                         'state = {running: []}, freeSlots = () => 0, outsideBox = () => "";'])
+        box = lambda q: subprocess.run([test_backends_ui.NODE, '-e', lib + '\nprocess.stdout.write(slotBoxes({name: "sessions", '
+                                        f'capacity: 1, jobs: [{{queue: "{q}", id: 3, label: "plan-20"}}]}}));'],
+                                       capture_output=True, text=True, check=True).stdout
+        self.assertIn('title="p3 plan-20"', box('plans'))
+        self.assertIn('title="s3 plan-20"', box('sessions'))
+        self.assertNotEqual(re.search('data-colour="([^"]*)"', box('plans')).group(1),
+                            re.search('data-colour="([^"]*)"', box('sessions')).group(1))
 
 
 @unittest.skipUnless(test_session_window.TMUX, 'tmux is not installed')

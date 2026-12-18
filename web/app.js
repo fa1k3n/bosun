@@ -1246,7 +1246,17 @@ function drawTables() {
   const hs = headerSlots(s);
   morph($('slots'), (hs.backends ? `<span data-key="backends">${hs.backends} backends</span>` : '') + hs.rows.map((r) => `<span data-key="slots-${r.queue}"><span style="color:${QUEUE[r.queue]}">●</span> ${r.queue} <span class="tabular-nums">${r.used}/${r.total ?? '?'}</span>${r.outside ? ` <span title="Sessions running on the host outside the queues" class="text-slate-500">+${r.outside} outside</span>` : ''}</span>`).join(''));
   $('host').textContent = `${s.host} · ${s.repo}`;
+  const bt = bootText(s.boot);
+  setText($('boot'), bt.text);
+  if ($('boot').title !== bt.title) $('boot').title = bt.title;
   askLoads();
+}
+// Since when the host is up, and how many jobs came back after its boot, their names in its title (#151).
+function bootText(b) {
+  if (!b || !b.since) return { text: '', title: '' };
+  const back = b.back || [];
+  return { text: `up since ${at(b.since)}` + (back.length ? ` · ${back.length} came back` : ''),
+    title: back.length ? `Came back after the boot: ${back.join(', ')}` : '' };
 }
 // The rows of Queued in the order a drop made, until the queue shows it (or 30 seconds have passed).
 function pendingRows(rows) {
@@ -3380,7 +3390,7 @@ function renderLongPane() {
     ['Memory', j.running ? `${memText(j.rss)} <span class="text-slate-500">of ${esc((state.long_pool || {}).memory_gb ?? '?')} GiB</span>` : ''],
     ['CPU', cpuText(j.cpu)], ['Command', `<code class="text-xs">${esc(j.cmd)}</code>`], ['Folder', `<code class="text-xs">${esc(j.cwd || '')}</code>`],
     ['Unit', `<code class="text-xs">${esc(j.unit)}</code>`], ['Output', `<code class="text-xs">${esc(j.log || '')}</code>`],
-    ['Header', j.pinned ? 'pinned' : 'not pinned']];
+    ['Header', j.pinned ? 'pinned' : 'not pinned'], ['After a boot', j.restart ? 'started again (--restart)' : 'stays stopped']];
   const token = state.stop && !trusted() ? `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="long-token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>` : '';
   const can = state.stop ? `<div class="mt-5 flex flex-wrap items-center gap-2">${longButtons(j)}</div>${token}`
     : `<p class="mt-5 text-[11px] text-slate-500">Stop, Pin and Unpin need a <code class="text-xs">BOSUN_WEB_TOKEN</code> in <code class="text-xs">~/.config/bosun/web.env</code>; from the command line: <code class="text-xs">bosun stop l:${esc(j.user)}:${esc(j.label)}</code>.</p>`;

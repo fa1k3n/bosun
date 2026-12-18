@@ -233,6 +233,11 @@ class Watcher(Base):
         self.bosun('watch')
         self.assertEqual([q[0] for q in self.queued()], ['bosun-12'])
         self.assertIn('example/bosun PR #41: review requested from the-bot; queued bosun-12', self.logged())
+        # the request is taken off once its session has started, not when it is queued (#151; test_boot.py)
+        self.assertNotIn('gh api -X DELETE repos/example/bosun/pulls/41/requested_reviewers -f reviewers[]=the-bot',
+                         self.lines('gh-asked'))
+        self.running('bosun-12')
+        self.bosun('watch')
         self.assertIn('gh api -X DELETE repos/example/bosun/pulls/41/requested_reviewers -f reviewers[]=the-bot',
                       self.lines('gh-asked'))
 

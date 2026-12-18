@@ -35,7 +35,8 @@ interval (#143), is ignored.
 What fits: each queue has one slot, or its count set by hand; then a slot more is given to each queue in turn (builds,
 sessions, plans) while every slot's need still fits in the host less its reserve, in memory and in cores. A queue is
 never left with none, but the sessions queue by the sessions running outside the queues (#66): what they use is taken
-from the host first, and where the slots no longer fit beside them, sessions give theirs up, a count set by hand too.
+from the host first, and where the slots no longer fit beside them, sessions give theirs up; a count set by hand
+only where the cores no longer fit.
 
 A session outside counts by what it uses (#150), not by a session's need: the resident memory of its tree, and the
 cores its tree uses now, the CPU time it added between two reads of the process table (outside.py's sample); a
@@ -216,9 +217,9 @@ def fits(c, mem_total, cores, held=()):
     """The slots of each queue: those set by hand, and for the others what fits the host (see the rule above).
     held: what the sessions outside the queues use, (memory GiB, cores) each (outside.py's held), taken from the host
     first, rounded to whole GiB and whole cores (held_whole): so idle ones take nothing. Where the slots no longer fit
-    beside them, the sessions queue gives its up, down to none, a count set by hand as well as one that fits; where the
-    slots were past the host with none outside already (the one slot each on a small host, a count set by hand), only
-    for what they use past that."""
+    beside them, the sessions queue gives its up, down to none; a count set by hand only where the cores no longer fit,
+    as a count set by hand holds over the memory. Where the slots were past the host with none outside already (the one
+    slot each on a small host, a count set by hand), they give up only for what the sessions outside use past that."""
     hm, hc = held_whole(held)
     mem0 = mem_total / GIB - c['reserve_memory_gb']
     cpu0 = cores - c['reserve_cores']
@@ -239,7 +240,8 @@ def fits(c, mem_total, cores, held=()):
             if m + need[q][0] <= mem + EPS and k + need[q][1] <= cpu + EPS and n[q] < MAX_SLOTS:
                 n[q] += 1
                 grew = True
-    while n['sessions'] > 0 and (used()[0] > mem + over[0] + EPS or used()[1] > cpu + over[1] + EPS):
+    by_memory = 'sessions' in free   # a count set by hand gives up slots for the cores used alone, as before #150
+    while n['sessions'] > 0 and ((by_memory and used()[0] > mem + over[0] + EPS) or used()[1] > cpu + over[1] + EPS):
         n['sessions'] -= 1
     return n
 

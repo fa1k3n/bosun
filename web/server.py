@@ -70,6 +70,7 @@ import backends  # noqa: E402  the backends sessions and builds are sent to, the
 import runs  # noqa: E402  the jobs of bosun run, which run in their caller's terminal (#128)
 import trackers  # noqa: E402  the trackers, where work is queued from (#132)
 import longjobs  # noqa: E402  a person's long-running jobs, outside the slots, their records and their pins (#143)
+import boot  # noqa: E402  since when the host is up, and what came back after its boot (#151)
 import load  # noqa: E402  the CPU and memory of each running job over its run (#159)
 import store  # noqa: E402  the database the load is kept in (#166)
 import push  # noqa: E402  Web Push: its key and the browsers subscribed (#158)
@@ -342,16 +343,16 @@ REMOTE_PANE_KEEP = 10   # seconds
 _remote_panes = {}
 
 
-def capture_on(host, label):
+def capture_on(host, label, at=None):
     """The lines of a session's window on a backend over ssh, as capture() gives this machine's; None where the backend
-    does not answer or the window is not there."""
-    key, t = (host, label), time.time()
+    does not answer or the window is not there. at: the window's number, where its name may be another's."""
+    key, t = (host, at or label), time.time()
     got = _remote_panes.get(key)
     if got and t - got[0] < REMOTE_PANE_KEEP:
         return got[1]
     try:
         r = subprocess.run([*backends.SSH, host, 'tmux', 'capture-pane', '-p', '-e', '-t',
-                            backends.quote(f'watchbill:{label}')], capture_output=True, text=True, errors='replace',
+                            backends.quote(at or f'watchbill:{label}')], capture_output=True, text=True, errors='replace',
                            timeout=10, stdin=subprocess.DEVNULL)
         lines = r.stdout.split('\n') if r.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
@@ -363,13 +364,14 @@ def capture_on(host, label):
 
 
 def remote_of(queue, ident):
-    """The backend over ssh a session or build was placed on: (name, user@host), or None where it runs here."""
-    if queue not in ('sessions', 'builds'):
+    """The backend over ssh a session, build or planner round (#147) was placed on: (name, user@host), or None where it
+    runs here."""
+    if queue not in ('sessions', 'builds', 'plans'):
         return None
     entries, there = backends.load()
     if not there:
         return None
-    name = backends.placed(BACKENDS_ROOT).get(f"{'s' if queue == 'sessions' else 'b'}{ident}")
+    name = backends.placed(BACKENDS_ROOT).get(f"{queue[0]}{ident}")
     raw = dict(entries).get(name)
     return None if raw is None or backends.is_local(raw) else (name, raw['host'])
 
@@ -405,8 +407,10 @@ def window_ids():
 
 def left_open(plans):
     """The finished jobs of the plans queue whose window is still open (#173), {id: the window's number}, from the record
-    bosun keeps of a round, <label>-p<id>.round: "<start> <tmux server's pid> <window> <plan> <when its job ended>"."""
-    kept = {}
+    bosun keeps of a round, <label>-p<id>.round: "<start> <tmux server's pid> <window> <plan> <when its job ended>", and
+    after them, for a round on a backend over ssh (#147), the backend's name and its host; its window is looked for there
+    (remote_open). A record of before, with no host, is this machine's."""
+    kept, far = {}, {}
     for j in plans:
         if j['state'] != 'finished' or not PLAIN_LABEL.match(j['label'] or ''):
             continue
@@ -417,8 +421,39 @@ def left_open(plans):
             continue
         if len(r) == 5:
             kept[j['id']] = (f'{r[1]} {r[2]}', r[2])
+        elif len(r) == 7 and r[4] != '-':
+            far[j['id']] = (r[6], f'{r[1]} {r[2]}', r[2])
     there = window_ids() if kept else ()
-    return {i: w for i, (key, w) in kept.items() if key in there}
+    out = {i: w for i, (key, w) in kept.items() if key in there}
+    out.update({i: w for i, (host, key, w) in far.items() if key in remote_windows(host)})
+    return out
+
+
+def round_host(j):
+    """The host over ssh of a finished planner round's window, from its record (#147); None where it is this machine's."""
+    try:
+        with open(f"{W}/{j['label']}-p{j['id']}.round", encoding='utf-8', errors='replace') as f:
+            r = f.read().split()
+    except (OSError, TypeError):
+        return None
+    return r[6] if len(r) == 7 else None
+
+
+def remote_windows(host):
+    """The windows of tmux's server on a backend over ssh, as window_ids() gives this machine's; kept as a pane is, and
+    none where the backend does not answer."""
+    key, t = (host, None), time.time()
+    got = _remote_panes.get(key)
+    if got and t - got[0] < REMOTE_PANE_KEEP:
+        return got[1]
+    try:
+        r = subprocess.run([*backends.SSH, host, 'tmux', 'list-windows', '-a', '-F', backends.quote('#{pid} #{window_id}')],
+                           capture_output=True, text=True, errors='replace', timeout=10, stdin=subprocess.DEVNULL)
+        ids = set(r.stdout.splitlines()) if r.returncode == 0 else set()
+    except (OSError, subprocess.TimeoutExpired):
+        ids = set()
+    _remote_panes[key] = (t, ids)
+    return ids
 
 
 def tmux_panes():
@@ -469,7 +504,7 @@ def long_now():
     for j in longjobs.jobs(longjobs.records(ROOT), longjobs.running(PROC)):
         out.append({'user': j['user'], 'label': j['label'], 'cmd': longjobs.shown_command(j), 'cwd': j['cwd'],
                     'start': j['start'], 'backend': j['backend'], 'unit': j['unit'], 'running': j['running'],
-                    'rss': j['rss'], 'cpu': j['cpu'], 'pinned': j['pinned'],
+                    'rss': j['rss'], 'cpu': j['cpu'], 'pinned': j['pinned'], 'restart': j['restart'],
                     'log': os.path.join(ROOT, 'logs', j['unit'] + '.log')})   # beside the builds' logs
     return out
 
@@ -791,11 +826,12 @@ def folder_of(path):
 
 
 def elsewhere():
-    """The sessions placed on a backend over ssh (#126), as (queue, id): their transcripts are there, not here. One
-    placed on a backend the file no longer names is taken to have run there too."""
+    """The sessions and planner rounds (#147) placed on a backend over ssh (#126), as (queue, id): their transcripts are
+    there, not here. One placed on a backend the file no longer names is taken to have run there too."""
     here = {name for name, raw in backends.load()[0] if backends.is_local(raw)} | {backends.this_host()}
-    return {('sessions', int(job[1:])) for job, name in backends.placed(BACKENDS_ROOT).items()
-            if job[0] == 's' and name not in here}
+    queue = {'s': 'sessions', 'p': 'plans'}
+    return {(queue[job[0]], int(job[1:])) for job, name in backends.placed(BACKENDS_ROOT).items()
+            if job[0] in queue and name not in here}
 
 
 def transcripts_of(sessions_, plans, logged, sessions, outs=()):
@@ -1776,7 +1812,7 @@ def collect():
     long_ = long_now()   # IT's machines view finds each on its backend by name
     for r in running:
         r['backend'] = on.get((r['queue'], r['id']))
-        if r['backend'] in remote and r['queue'] == 'sessions':
+        if r['backend'] in remote and r['queue'] in ('sessions', 'plans'):
             r['window'] = None   # its window is in the backend's tmux, not this machine's: not asked here
     # each session outside the queues is a row of Running too (#179), after what holds the resources and backends was
     # worked out from the queues' jobs: it is counted there as outside
@@ -1801,6 +1837,7 @@ def collect():
         'long': long_,   # a person's long-running jobs (#143), each person's together
         'long_pool': {'per_person': conf['long_per_person'], 'total': conf['long_total'],
                       'memory_gb': conf['long_memory_gb']},
+        'boot': boot.state(ROOT, PROC),   # since when the host is up, and which jobs came back after its boot (#151)
         'running': running, 'queued': queued, 'held': held, 'history': done, 'nest': nest(running, queued, done),
         'history_from': {'keep': KEEP, 'rows': HISTORY_ROWS, 'oldest': oldest,
                          'log_since': log[0]['t'] if log else None},
@@ -1994,7 +2031,9 @@ def job_log(queue, ident, start=0):
     if queue != 'builds':
         remote = remote_of(queue, ident) if j['state'] == 'running' else None   # on a backend over ssh (#126)
         at = left_open([j]).get(ident) if queue == 'plans' else None   # its round ended, its window did not (#173)
-        got = capture(j['label'], at) if at else None if j['state'] != 'running' else capture_on(remote[1], j['label']) if remote else capture(j['label'])
+        far = round_host(j) if at else None   # there, on a backend over ssh (#147)
+        got = (capture_on(far, j['label'], at) if far else capture(j['label'], at)) if at else \
+            None if j['state'] != 'running' else capture_on(remote[1], j['label']) if remote else capture(j['label'])
         ask = question.find(got) if got is not None else None
         if ask is not None:   # a question waits (#124): the dialog as the window shows it, and how to answer it
             got = got[ask['top']:ask['foot'] + 1]
@@ -2808,7 +2847,7 @@ def load_wants():
             if j['state'] != 'running':
                 continue
             ident = f"{ID_OF[q]}{j['id']}"
-            b = raw.get(where.get(ident)) if q != 'plans' else None
+            b = raw.get(where.get(ident))   # a planner round too, placed as a session is (#147)
             host = None if b is None or backends.is_local(b) else b['host']
             info = tsp_info(j)
             if info.get('lost'):

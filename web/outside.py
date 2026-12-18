@@ -9,7 +9,8 @@ the folder its claude runs in (/proc/<pid>/cwd), where Claude Code keeps its tra
 model and tokens (#170, #179). Nothing of wb's records and no transcript is read here. A process is a queue's, and so not outside, where it or one of its parents is a running job
 of a queue (tsp -p of the job), or where its terminal is a pane of a window Bosun made for a running session or planner
 round (watchbill:<label>, as tmux list-panes -a says; a window left open after its round ended is no running one's, so a
-claude in it is outside, #173), or where it runs under a person's long-running job (#143), whose
+claude in it is outside, #173; nor is a window of that name here a job's placed on a backend over ssh, whose window is
+there, #147), or where it runs under a person's long-running job (#143), whose
 unit its cgroup names (/proc/<pid>/cgroup). Of the processes found, only the top one of a tree is a session: a
 `claude` under a `wb start` is that wb's, and its memory and CPU time count in it.
 
@@ -48,6 +49,8 @@ Run as a program:
   outside.py list        a line each: the command, its state, since when, its time, its memory, its terminal, its pid
   outside.py pass [-n]   the watcher's lines of the outside wb starts first seen or ended since its last pass
   outside.py round <terminal>...   "runs" where a wb start planner or a claude runs on one of them, else "none" (#173)
+  outside.py round -               the same of the command lines on standard input, a line each, as ps -o args= gives
+                                   them of a window's terminals on a backend over ssh (#147)
 """
 import os
 import re
@@ -543,8 +546,8 @@ _pids = {}
 
 
 def running_jobs(tsp, q):
-    """A queue's running jobs, as (pid, label): the pid as tsp -p gives it, kept while the job runs, None where it does
-    not."""
+    """A queue's running jobs, as (pid, label, id): the pid as tsp -p gives it, kept while the job runs, None where it
+    does not."""
     out, live = [], set()
     for line in (tsp(q, '-l') or '').splitlines()[1:]:
         m = JOB_RE.match(line)
@@ -557,24 +560,51 @@ def running_jobs(tsp, q):
                 _pids[key] = int((tsp(q, '-p', m.group(1)) or '').strip())
             except ValueError:
                 pass
-        out.append((_pids.get(key), m.group(3)))
+        out.append((_pids.get(key), m.group(3), int(m.group(1))))
     for k in [k for k in list(_pids) if k[0] == q and k not in live]:
         _pids.pop(k, None)
     return out
 
 
+def placed_away():
+    """The jobs placed on a backend over ssh (#126, #147), s<id> and p<id>: their windows are there, not here. None where
+    there is no file of backends, or it cannot be read."""
+    try:
+        import backends
+        entries, there = backends.load()
+        if not there:
+            return set()
+        raw = dict(entries)
+        return {j for j, n in backends.placed(root_dir()).items() if n in raw and not backends.is_local(raw[n])}
+    except Exception:   # noqa: BLE001  a fault there leaves every window here a job's, as before
+        return set()
+
+
 def queue_side(tsp, panes):
-    """The pids of the queues' running jobs and the terminals of the windows Bosun made for its running sessions and
+    """The pids of the queues' running jobs and the terminals of the windows Bosun made here for its running sessions and
     planner rounds."""
-    pids, labels = set(), set()
+    pids, labels, away = set(), set(), None
     for q in QUEUES:
-        for pid, label in running_jobs(tsp, q):
+        for pid, label, ident in running_jobs(tsp, q):
             if pid is None:
                 continue
             pids.add(pid)
             if q != 'builds' and label:
-                labels.add(f'watchbill:{label}')
+                away = placed_away() if away is None else away
+                if f'{q[0]}{ident}' not in away:
+                    labels.add(f'watchbill:{label}')
     return pids, {tty for tty, w in panes.items() if w in labels}
+
+
+def round_in_args(lines):
+    """Whether a planner round runs, of the command lines of a window's terminals on a backend over ssh (#147), as
+    round_in judges a process here: a wb start planner or a claude."""
+    for line in lines:
+        argv = line.split()
+        k = kind_of(argv)
+        if k == 'claude' or (k == 'wb' and role_of(argv) == 'planner'):
+            return True
+    return False
 
 
 def round_in(procs, ttys):
@@ -591,7 +621,7 @@ def round_in(procs, ttys):
 def builds_now(proc=None, tsp=None, procs=None):
     """The heavy builds on this host now that the builds queue did not start (#153). procs: the table, where it is read."""
     procs = read(proc) if procs is None else procs
-    return builds(procs, {pid for pid, _ in running_jobs(tsp or tsp_default, 'builds')})
+    return builds(procs, {pid for pid, _, _ in running_jobs(tsp or tsp_default, 'builds')})
 
 
 # A person's long-running job (#143) runs as a systemd user service of Bosun's, bosun-long-<user>:<label>: a process in
@@ -801,12 +831,15 @@ def main(argv):
         for x in watch_pass():
             print(x)
         return 0
+    if argv == ['round', '-']:
+        print('runs' if round_in_args(sys.stdin.read().splitlines()) else 'none')
+        return 0
     if argv[:1] == ['round'] and len(argv) > 1:
         procs = read()
         if procs:   # a table that could not be read says nothing
             print('runs' if round_in(procs, set(argv[1:])) else 'none')
         return 0
-    print('outside.py list | outside.py pass [-n] | outside.py round <terminal>...', file=sys.stderr)
+    print('outside.py list | outside.py pass [-n] | outside.py round <terminal>...|-', file=sys.stderr)
     return 2
 
 

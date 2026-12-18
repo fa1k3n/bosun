@@ -42,7 +42,7 @@ _bosun() {
            --on) COMPREPLY=($(compgen -W "$(_bosun_backends)" -- "$cur")) ;;
            --needs|--label) ;;
            *) local i; for ((i = 2; i < COMP_CWORD; i++)); do [ "${COMP_WORDS[i]}" = -- ] && { COMPREPLY=($(compgen -c -- "$cur")); return; }; done
-              if [ "$first" = run ]; then COMPREPLY=($(compgen -W "--on --needs --detach --label --pin --" -- "$cur"))
+              if [ "$first" = run ]; then COMPREPLY=($(compgen -W "--on --needs --detach --label --pin --restart --" -- "$cur"))
               else COMPREPLY=($(compgen -W "--on --needs --" -- "$cur")); fi ;;
          esac ;;
     queue) COMPREPLY=($(compgen -W "--mine --format json" -- "$cur")) ;;

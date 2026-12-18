@@ -95,7 +95,8 @@ class Bosun(Base):
             'The ETA leaves out the time a person takes to answer or merge.'])
 
     def test_every_queue(self):
-        self.assertEqual(self.bosun(), [HEAD, B7.rstrip(), S49, S50, S51, P3.rstrip(), H14, H15, '', 'windows:'])
+        self.assertEqual(self.bosun(), [HEAD, B7.rstrip(), S49, S50, S51, P3.rstrip(), H14, H15, '',
+                                         'host up since 2026-12-08 03:20', '', 'windows:'])   # #151
 
     def test_filters(self):
         self.assertEqual(self.bosun('done'), [HEAD, B6.rstrip(), 'builds   5    exit 0     tidy                     0h00m',

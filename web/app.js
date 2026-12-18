@@ -700,6 +700,8 @@ function slotBoxes(r) {
   const boxes = Array.from({ length: n }, (_, i) => {
     const j = jobs[i];
     if (!j) return `<div class="anim-in flex h-9 min-w-0 items-center justify-center rounded border border-dashed border-slate-700 text-[11px] text-slate-600">free</div>`;
+    // a planner round in a backend's session slot (#147) keeps its own letter and colour
+    const q = QUEUE[j.queue] ? j.queue : r.name;
     const key = `${j.queue}/${j.id}`, text = `${ID[q]}${j.id} ${j.label}`, b = j.box || {};
     const [f, over] = b.median ? fillOf(j.start, b.median, now()) : [b.fill, b.over];
     return `<div data-job="${esc(key)}" data-box="${j.start ?? ''}" data-median="${b.median ?? ''}" data-colour="${QUEUE[q]}" data-text="${esc(text)}" title="${esc(text)}" class="anim-in relative flex h-9 min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${QUEUE[q]};background:${QUEUE[q]}${f == null ? '26' : '14'}"><span data-fill class="slot-fill pointer-events-none absolute inset-y-0 left-0" style="${boxFill(QUEUE[q], f, over)}"></span><span class="relative inline-flex">${icons(j)}</span><span class="relative min-w-0 truncate" style="text-shadow:0 0 3px #020617,0 0 1px #020617">${esc(text)}</span></div>`;
@@ -1244,7 +1246,17 @@ function drawTables() {
   const hs = headerSlots(s);
   morph($('slots'), (hs.backends ? `<span data-key="backends">${hs.backends} backends</span>` : '') + hs.rows.map((r) => `<span data-key="slots-${r.queue}"><span style="color:${QUEUE[r.queue]}">●</span> ${r.queue} <span class="tabular-nums">${r.used}/${r.total ?? '?'}</span>${r.outside ? ` <span title="Sessions running on the host outside the queues" class="text-slate-500">+${r.outside} outside</span>` : ''}</span>`).join(''));
   $('host').textContent = `${s.host} · ${s.repo}`;
+  const bt = bootText(s.boot);
+  setText($('boot'), bt.text);
+  if ($('boot').title !== bt.title) $('boot').title = bt.title;
   askLoads();
+}
+// Since when the host is up, and how many jobs came back after its boot, their names in its title (#151).
+function bootText(b) {
+  if (!b || !b.since) return { text: '', title: '' };
+  const back = b.back || [];
+  return { text: `up since ${at(b.since)}` + (back.length ? ` · ${back.length} came back` : ''),
+    title: back.length ? `Came back after the boot: ${back.join(', ')}` : '' };
 }
 // The rows of Queued in the order a drop made, until the queue shows it (or 30 seconds have passed).
 function pendingRows(rows) {
@@ -1812,8 +1824,11 @@ function onBackend(j, bs) {
 }
 // A backend's slots of a kind, its running jobs first, then the heavy builds outside the queue (#153), then null for each
 // free one; a job over its slots (they were set lower while it ran) keeps its box.
+// A planner round placed on a backend holds one of its session slots (#147): it is in the backend's jobs; one of before
+// is in none.
 function slotsOf(b, kind, running) {
-  const jobs = (running || []).filter((j) => j.queue === kind && j.backend === b.name).concat(b[kind].outside || []);
+  const round = (j) => kind === 'sessions' && j.queue === 'plans' && (b.jobs || []).some((x) => x.queue === 'plans' && x.id === j.id);
+  const jobs = (running || []).filter((j) => (j.queue === kind && j.backend === b.name) || round(j)).concat(b[kind].outside || []);
   return Array.from({ length: Math.max(b[kind].slots, jobs.length) }, (_, i) => jobs[i] || null);
 }
 // The left panel shows each backend's slots where there is more than one; with one, the queues' as before.
@@ -1824,7 +1839,7 @@ function backendRows(bs) {
 function backendPanel(b) {
   const st = backendState(b, at), kinds = ['sessions', 'builds'].filter((k) => b[k].slots > 0 || b[k].used > 0);
   const boxes = kinds.map((k) => { const outs = b[k].outside || [];
-    return slotBoxes({ name: k, capacity: b[k].slots, jobs: slotsOf(b, k, state.running).filter((j) => j && j.queue === k), outside: outs, room: Math.max(0, b[k].slots - outs.length) }); }).join('');
+    return slotBoxes({ name: k, capacity: b[k].slots, jobs: slotsOf(b, k, state.running).filter((j) => j && (j.queue === k || (k === 'sessions' && j.queue === 'plans'))), outside: outs, room: Math.max(0, b[k].slots - outs.length) }); }).join('');
   return `<div data-key="backend-${esc(b.name)}"${st.ghost ? ' class="opacity-50"' : ''}>
     <div title="${esc(b.name + ': ' + st.text)}" class="flex items-baseline justify-between gap-2 px-1 text-[11px]"><a href="#settings/backends" data-backend-open="${esc(b.name)}" class="text-slate-400 hover:text-slate-200 hover:underline"><span style="color:${BACKEND_TONE[st.tone] || '#94a3b8'}">●</span> ${esc(b.name)}</a><span class="tabular-nums text-slate-300">${kinds.map((k) => `${k} ${b[k].used}/${b[k].slots}`).join(' · ') || 'runs nothing'}</span></div>
     <div class="mt-0.5 grid grid-cols-2 gap-1.5">${boxes || '<span class="col-span-2 text-[11px] text-slate-600">no slot</span>'}</div></div>`;
@@ -3382,7 +3397,7 @@ function renderLongPane() {
     ['Memory', j.running ? `${memText(j.rss)} <span class="text-slate-500">of ${esc((state.long_pool || {}).memory_gb ?? '?')} GiB</span>` : ''],
     ['CPU', cpuText(j.cpu)], ['Command', `<code class="text-xs">${esc(j.cmd)}</code>`], ['Folder', `<code class="text-xs">${esc(j.cwd || '')}</code>`],
     ['Unit', `<code class="text-xs">${esc(j.unit)}</code>`], ['Output', `<code class="text-xs">${esc(j.log || '')}</code>`],
-    ['Header', j.pinned ? 'pinned' : 'not pinned']];
+    ['Header', j.pinned ? 'pinned' : 'not pinned'], ['After a boot', j.restart ? 'started again (--restart)' : 'stays stopped']];
   const token = state.stop && !trusted() ? `<label class="mt-3 flex items-center gap-3"><span class="text-slate-400">Token</span><input id="long-token" type="password" autocomplete="off" placeholder="BOSUN_WEB_TOKEN of web.env" class="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>` : '';
   const can = state.stop ? `<div class="mt-5 flex flex-wrap items-center gap-2">${longButtons(j)}</div>${token}`
     : `<p class="mt-5 text-[11px] text-slate-500">Stop, Pin and Unpin need a <code class="text-xs">BOSUN_WEB_TOKEN</code> in <code class="text-xs">~/.config/bosun/web.env</code>; from the command line: <code class="text-xs">bosun stop l:${esc(j.user)}:${esc(j.label)}</code>.</p>`;

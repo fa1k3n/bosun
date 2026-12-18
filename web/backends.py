@@ -25,7 +25,7 @@ The file is ~/.config/bosun/backends (BOSUN_CONFIG for the folder), key=value li
 With no file there is one backend, this machine, named by its short host name, as Bosun was before backends.
 This machine's slots, what it keeps back and its warnings (#189) are its backend's where it sets them, else the keys of
 the resources file that held them before (resources.py's read); a change of one with bosun backend set moves it here,
-and clears that key there. An empty value (sessions=) unsets one: this machine's slots are then what fits.
+and clears that key there. With no file they are set there, and no file is made: it would turn on the placement. An empty value (sessions=) unsets one: this machine's slots are then what fits.
 
 What holds of a backend is its latest check, a record $BOSUN_ROOT/backends/<name>/check-<epoch>.json, written once and
 never changed; where a job was placed, a record $BOSUN_ROOT/backends/placed/<s|b|p><id>.<epoch> holding the backend's name.
@@ -165,6 +165,17 @@ def load(p=None, this=None):
             return parse(f.read()), True
     except OSError:
         return [(this or this_host(), {'host': 'local'})], False
+
+
+def home_entry(p=None):
+    """(name, {key: value}) of this machine's backend in the file, the first that is this machine; None where there is
+    no file, or none in it is this machine."""
+    try:
+        with open(p or path(), encoding='utf-8') as f:
+            entries = parse(f.read())
+    except OSError:
+        return None
+    return next(((n, r) for n, r in entries if is_local(r)), None)
 
 
 def write(p, entries):
@@ -736,6 +747,16 @@ def main(argv):
         if not new:
             print(usage, file=sys.stderr)
             return 2
+        if not there and all(k in res.MACHINE for k in new):
+            # no file of backends: this machine's own stay in the resources file, where they were, and no file is
+            # made, which would turn on the placement by backends (the review of #192)
+            r = res.read_file()
+            for k, v in new.items():
+                r[res.MACHINE[k]] = res.value(res.MACHINE[k], v) if v else None
+            res.write(res.path(), r)
+            print(f'set {name} {" ".join(f"{k}={v}" for k, v in new.items())}'
+                  f'{" (what fits)" if any(not v and k in res.QUEUES for k, v in new.items()) else ""} in {res.path()}')
+            return 0
         for k, v in new.items():
             if v:
                 entries[i][1][k] = v

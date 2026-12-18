@@ -1641,7 +1641,7 @@ function pairForOf(hash) {
 // iPhone's Safari gives a page no push, only the app on the Home Screen does, so there the last tap is in the app.
 function pairedPush(h) {
   const has = 'This browser has the token now. ';
-  if (h.phone && !h.standalone) return { push: false, text: has + 'On an iPhone or iPad, push comes only to the app on the Home Screen: choose Share, then Add to Home Screen, open Bosun from there, and tap Turn on notifications in Settings → Notifications (iOS 16.4 or later). The app keeps its own storage, apart from Safari\'s: there the token is asked once.' };
+  if (h.phone && !h.standalone) return { push: false, text: has + 'On an iPhone or iPad, push comes only to the app on the Home Screen, which keeps its own storage, apart from Safari\'s. Under Settings → Notifications this page shows a pairing code for the app: copy it, choose Share, then Add to Home Screen, open Bosun from there, paste the code, and tap Turn on notifications (iOS 16.4 or later).' };
   if (!h.secure) return { push: false, text: has + 'Notifications need the page over HTTPS: open it at its https address, and turn them on there.' };
   if (!h.here) return { push: false, text: has + 'This browser, or its private window, gives a page no push notifications: open the page in a window that is not private, or in another browser.' };
   return { push: true, text: has + 'Tap Turn on notifications, and allow them where the browser asks.' };
@@ -1729,38 +1729,83 @@ function closePair() {
   if (dlg.open) dlg.close();
 }
 // Settings → Notifications (#189) shows a QR code of a pairing link that opens the page there, paired and offering to turn
-// the notifications on. It is made as the section is opened, with the token this browser keeps; not on a phone, which is
-// the device that scans it. One left out of time is made again with a tap.
-let notifyPair = null, notifyTimer = 0, notifyGen = 0;   // the section's code: {link, until} or {text, again}
+// the notifications on. It is made as the section is opened, with the token this browser keeps; not on a phone or a
+// tablet (an iPhone's, or any whose pointer is a finger alone), which is the device that scans it. One left out of time is
+// made again with a tap. On an iPhone push comes only to the app on the Home Screen, whose storage is apart from Safari's:
+// so Safari, paired, shows a one-use code to copy (made as the link's, good 5 minutes and once), and the app, with no
+// token, offers to paste it; then Turn on notifications is the last tap. The code is never in an address, and is sent only
+// in the body of POST /api/pair, as the link's is.
+let notifyPair = null, notifyTimer = 0, notifyGen = 0;   // the section's: {link, until}, {code, until}, {paste, error} or {text, again}
 async function loadNotifyPair() {
-  const gen = ++notifyGen;
+  const gen = ++notifyGen, h = pushHere();
   clearInterval(notifyTimer);
   const say = (text, again = false) => { notifyPair = { text, again }; renderNotifyPair(); };
-  if (pushHere().phone || (pairing && !pairing.link)) { notifyPair = null; renderNotifyPair(); return; }
+  const iphone = h.phone && !h.standalone;   // Safari on an iPhone or iPad: a code for its app
+  if (!iphone && (h.phone || h.touch)) { notifyPair = h.standalone && !trusted() ? { paste: true } : null; renderNotifyPair(); return; }
+  if (iphone && !storedToken()) { notifyPair = null; renderNotifyPair(); return; }
   if (!storedToken()) { say('The QR code is made with the token this browser keeps: give it under General, then open this section again.'); return; }
-  if (!farHost(location.hostname)) { say(`This page is open at ${location.origin}, a forwarded port of this machine: another device cannot open that address. Open the page at the server's own address on the network for its QR code.`); return; }
+  if (!iphone && !farHost(location.hostname)) { say(`This page is open at ${location.origin}, a forwarded port of this machine: another device cannot open that address. Open the page at the server's own address on the network for its QR code.`); return; }
   say('Making a code…');
   const x = await ask('POST', '/api/pair/new', storedToken());
   if (gen !== notifyGen) return;
   if (x.status === 401) forgetToken();
   if (gen !== notifyGen) return;
-  if (x.ok) { notifyPair = { link: `${location.origin}/#pair=${x.a.code}&notifications`, until: pairNow() + x.a.seconds * 1000 }; renderNotifyPair(); }
-  else say(`No code was made: ${x.error}.`, true);
+  if (!x.ok) { say(`No code was made: ${x.error}.`, true); return; }
+  const until = pairNow() + x.a.seconds * 1000;
+  notifyPair = iphone ? { code: x.a.code, until } : { link: `${location.origin}/#pair=${x.a.code}&notifications`, until };
+  renderNotifyPair();
 }
 function renderNotifyPair() {
   const el = $('notify-pair'), p = notifyPair;
   clearInterval(notifyTimer);
   if (!el) { notifyPair = null; return; }   // the section was left: a new code when it is opened again
   if (!p) { el.innerHTML = ''; return; }
-  const left = p.link ? Math.ceil((p.until - pairNow()) / 1000) : 0;
-  if (p.link && left <= 0) { notifyPair = { text: 'The code is out of time.', again: true }; renderNotifyPair(); return; }
+  const timed = p.link || p.code, left = timed ? Math.ceil((p.until - pairNow()) / 1000) : 0;
+  if (timed && left <= 0) { notifyPair = { text: 'The code is out of time.', again: true }; renderNotifyPair(); return; }
+  const time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
   const again = p.again ? '<button type="button" data-notify-pair class="mt-3 rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800 phone:min-h-11">Make a new one</button>' : '';
-  el.innerHTML = `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">On a phone</h2>
-    <p class="mt-1 text-[11px] text-slate-500">Scan this with the phone's camera, on the same network: it opens this page there, paired, with Turn on notifications. It works once, and gives that browser the token. On an iPhone push comes only to the app on the Home Screen: the page says so there, and the last tap is in the app.</p>`
-    + (p.link ? pairQr(p.link, left) : `<p class="mt-2 text-slate-300">${esc(p.text)}</p>${again}`) + '</div>';
-  if (p.link) notifyTimer = setInterval(renderNotifyPair, 1000);
+  const box = (title, body) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">${title}</h2>${body}</div>`;
+  if (p.paste) {
+    el.innerHTML = box('Pair this app', `<p class="mt-1 text-[11px] text-slate-500">This app on the Home Screen keeps its own storage, apart from Safari's. Copy the pairing code Safari shows under Settings → Notifications, and paste it here.</p>
+      <label class="mt-3 flex flex-wrap items-center gap-2"><span class="text-slate-300">Paste the pairing code</span><input id="pair-code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="the code from Safari" class="w-64 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>
+      <button type="button" data-pair-paste class="mt-3 rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600 phone:min-h-11">Pair this app</button>${p.error ? `<p class="mt-2 text-[11px] text-rose-300">${esc(p.error)}</p>` : ''}`);
+    return;
+  }
+  if (p.code) {
+    el.innerHTML = box('For the app on the Home Screen', `<p class="mt-1 text-[11px] text-slate-500">On an iPhone or iPad push comes only to the app on the Home Screen, which keeps its own storage. Copy this code, choose Share, then Add to Home Screen, open Bosun from there, paste the code in Settings → Notifications, and tap Turn on notifications. It works once.</p>
+      <div class="mt-3 flex flex-wrap items-center gap-3"><code class="select-all break-all rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100">${esc(p.code)}</code><button type="button" data-pair-copy class="rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800 phone:min-h-11">Copy</button></div>
+      <p class="mt-2 text-slate-400">Good for <span class="tabular-nums text-slate-200">${time}</span></p>`);
+  } else {
+    el.innerHTML = box('On a phone', `<p class="mt-1 text-[11px] text-slate-500">Scan this with the phone's camera, on the same network: it opens this page there, paired, with Turn on notifications. It works once, and gives that browser the token. On an iPhone push comes only to the app on the Home Screen: Safari, paired, shows a code to paste in the app, and the last tap is there.</p>`
+      + (p.link ? pairQr(p.link, left) : `<p class="mt-2 text-slate-300">${esc(p.text)}</p>${again}`));
+  }
+  if (timed) notifyTimer = setInterval(renderNotifyPair, 1000);
 }
-document.addEventListener('click', (e) => { if (e.target.closest('[data-notify-pair]')) loadNotifyPair(); });
+// The app on an iPhone's Home Screen pairs itself with the code Safari showed: the token, as a pairing link gives it.
+async function pastePair() {
+  const f = $('pair-code'), code = pairCodeOf('#pair=' + (f ? String(f.value || '').trim() : ''));
+  const again = (error) => { notifyPair = { paste: true, error }; renderNotifyPair(); };
+  if (!code) { again('The code is not whole: copy it again in Safari, under Settings → Notifications.'); return; }
+  const x = await ask('POST', '/api/pair', '', { code });
+  const token = x.ok && typeof x.a.token === 'string' ? x.a.token : '';
+  if (token) keepToken(token);
+  if (token && storedToken() === token) {
+    notifyPair = { text: 'This app is paired: tap Turn on notifications.' };
+    renderNotifyPair();
+    renderSettings();
+    return;
+  }
+  again(x.status === 410 ? 'The code is used, or out of time: make a new one in Safari, under Settings → Notifications.'
+    : token ? 'This app keeps nothing for this page.' : `It did not work: ${x.error || 'the server gave no token'}.`);
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-notify-pair]')) loadNotifyPair();
+  else if (e.target.closest('[data-pair-paste]')) pastePair();
+  else if (e.target.closest('[data-pair-copy]') && notifyPair && notifyPair.code && navigator.clipboard) {
+    const b = e.target.closest('[data-pair-copy]');
+    navigator.clipboard.writeText(notifyPair.code).then(() => { b.textContent = 'Copied'; }, () => { b.textContent = 'Select it and copy'; });
+  }
+});
 $('pair-dialog').addEventListener('close', () => { if (pairing) closePair(); });   // Escape too
 document.addEventListener('click', (e) => {
   if (e.target.closest('[data-pair-close]')) closePair();
@@ -3238,7 +3283,8 @@ function pushHere() {
   const ua = navigator.userAgent || '';
   return { here: 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window, secure: !!window.isSecureContext,
     phone: /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1),   // an iPad says it is a Mac
-    standalone: window.matchMedia('(display-mode: standalone)').matches };
+    standalone: window.matchMedia('(display-mode: standalone)').matches,
+    touch: window.matchMedia('(pointer: coarse) and (hover: none)').matches };   // a phone or a tablet, Android's too
 }
 function pushView() {
   const h = pushHere(), p = pushState;

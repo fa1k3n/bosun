@@ -60,6 +60,12 @@ import os
 import sys
 import time
 
+# Its folder is where backends.py and outside.py are, imported where they are needed: added to the path once, as the
+# server reads the settings for each state it builds
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
 QUEUES = ('builds', 'sessions', 'plans')
 GIB = 2 ** 30
 MAX_SLOTS = 16
@@ -159,14 +165,8 @@ MACHINE = {'sessions': 'sessions_slots', 'builds': 'builds_slots', 'plans': 'pla
 def this_machine(c):
     """The settings with this machine's own over them, as its backend sets them (backends.py, beside this file); where
     it sets none, or there is no file of backends, they are as they were."""
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import backends
-    try:
-        with open(backends.path(), encoding='utf-8') as f:
-            entries = backends.parse(f.read())
-    except OSError:
-        return c
-    raw = next((r for _, r in entries if backends.is_local(r)), {})
+    raw = (backends.home_entry() or (None, {}))[1]
     out = dict(c)
     for k, old in MACHINE.items():
         try:
@@ -475,7 +475,6 @@ def fill(start, median, now):
 def outside_held(c):
     """The needs the sessions outside the queues hold now (outside.py, beside this file). Where they cannot be read, none
     is held, and that is said: a fault there never holds a queue."""
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     try:
         import outside
         return outside.held(outside.scan(), c)

@@ -2069,6 +2069,14 @@ def change_settings(auth, body):
         return 400, {'error': 'not JSON'}
     if not isinstance(new, dict):
         return 400, {'error': 'a JSON object of settings'}
+    # this machine's own (#189) are its backend's where the backends file has it: set there, not here, where they would
+    # not hold; with no file, or none of it this machine, they live here
+    mine = [k for k in new if k in res.MACHINE.values()]
+    home = backends.home_entry() if mine else None
+    if home:
+        to = {v: k for k, v in res.MACHINE.items()}
+        return 400, {'error': f'{", ".join(mine)}: this machine\'s own, which its backend {home[0]} keeps: set it in Settings '
+                              f'→ Backends, or POST /api/backend/set {{"name": "{home[0]}", "set": {{"{to[mine[0]]}": …}}}}'}
     conf, err = res.change(res.read_file(), new)   # the file's own: never this machine's as its backend has them
     if err:
         return 400, {'error': err}

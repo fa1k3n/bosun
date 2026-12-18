@@ -219,7 +219,11 @@ backend (`<name>.reserve_memory_gb`, `.reserve_cores`, `.sessions`, `.builds`, `
 `.warn_available_pct`, `.warn_swapin_per_s` in `~/.config/bosun/backends`, see Backends). This machine's, where its
 backend has none, are the keys of this file that held them before (`reserve_…`, `<queue>_slots`, `warn_…`), so an
 install of before works as it did, with no migration; `bosun backend set` of one on this machine moves it to its backend,
-and clears that key here. `web/resources.py` reads them so for all that fits the slots and warns.
+and clears that key here. With no backends file they stay here: `bosun backend set` of this machine's own writes them
+here and makes no backends file, which would turn on the placement by backends (a key of the backends alone, as `has`,
+still writes the file, as before). `POST /api/settings` of one of them is saved here where no backend in the file is this
+machine, and refused (400, naming its backend and `POST /api/backend/set`) where one is, as it would not hold.
+`web/resources.py` reads them so for all that fits the slots and warns.
 
 **The slots** are what fits: each queue has one, then a slot more is given to each queue in turn (builds, sessions,
 plans) while every slot's need still fits in the host less its reserve, in memory and in cores. A queue is never left
@@ -1055,14 +1059,18 @@ on by itself, and each gets every one:
 4. Settings → Notifications, the button **Turn on notifications**, and allow them where the browser asks. The token is
    asked for once, and not at all of an owner logged in through Cloudflare Access. Where a browser cannot, its private window for one, the section says why.
 
-**A phone by a QR code** (#189). In a browser that keeps the token, not on a phone, Settings → Notifications shows a QR
+**A phone by a QR code** (#189). In a browser that keeps the token, not on a phone or a tablet (an iPhone's or iPad's, or
+any whose pointer is a finger alone, Android's too), Settings → Notifications shows a QR
 code of a pairing link (as Pair a device, #168: good for 5 minutes and once, a new one a tap away when it is out of
 time; its limits are those of Pair a device above). The phone's camera opens the page at the same address, with
 `&notifications` after the code: the page takes the code out of the address, keeps the token, opens Settings →
 Notifications and says that the device is paired, with the button **Turn on notifications**, the last tap. Open the page
-on the desk at its HTTPS address first, so that the link is one. On an iPhone or iPad Safari gives a page no push: the
-page says so, Share, then Add to Home Screen, and the last tap is **Turn on notifications** in the app. The app keeps its
-own storage, apart from Safari's, so there the token is asked once (or the owner's login through Access stands for it).
+on the desk at its HTTPS address first, so that the link is one. On an iPhone or iPad Safari gives a page no push, and
+the app on the Home Screen keeps its own storage, apart from Safari's. So Safari, paired, shows under Settings →
+Notifications a pairing code for the app, made as the link's (good for 5 minutes and once, a new one a tap away), with
+Copy. Then Share, Add to Home Screen, open Bosun from there: its Settings → Notifications, with no token, asks to
+**Paste the pairing code**, which gives the app the token (`POST /api/pair`, the code in its body alone, never in an
+address); and the last tap is **Turn on notifications**.
 
 **Turn off** there ends it for that browser alone; the watcher's next push to it is answered as gone, and the server
 forgets it. Clearing the site's data, or removing the app from the home screen, does the same.

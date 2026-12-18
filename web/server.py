@@ -1144,6 +1144,17 @@ def claude_use(conf, now):
 
 # ---- samples ----
 
+def claude_sample(r, now):
+    """Claude's figures of a sample, of the last state's resource. That state is built only while the page is open, so
+    a figure's age is judged here, against now: one read over an hour ago is of then, not of this sample (#188)."""
+    out = {}
+    for k, w in (('claude5', 'five_hour'), ('claude7', 'seven_day')):
+        x = r.get(w) or {}
+        if x.get('used') is not None and not (x.get('as_of') is not None and now - x['as_of'] > res.STALE_S):
+            out[k] = x['used']
+    return out
+
+
 class Samples:
     """The host's samples of the last 7 days, in memory, and kept in the database (#166). Where that cannot be opened, they
     begin with those of samples.jsonl, where they were before."""
@@ -2880,11 +2891,7 @@ def sampler():
             st = HUB.state
             for r in (st or {}).get('resources', []):
                 if r['name'] == 'claude':
-                    # a stale figure is of then, not of this sample (#188)
-                    for k, w in (('claude5', 'five_hour'), ('claude7', 'seven_day')):
-                        x = r.get(w) or {}
-                        more[k] = None if x.get('stale') else x.get('used')
-                    more = {k: v for k, v in more.items() if v is not None}
+                    more = claude_sample(r, time.time())
                 elif r['kind'] == 'use':
                     more.setdefault('uses', {})[r['name']] = len(r['holders'])
             SAMPLES.take(counts, more)

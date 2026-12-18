@@ -1514,6 +1514,15 @@ function useChart(r) {
   else { series = [{ values: pts.map((p) => (p.uses || {})[r.name] ?? null), colour: c, fill: true }]; ymax = 1; keys = [[c, 'jobs holding it (peak)']]; }
   return lineChart({ xs, h: 64, ymax, ref, series }) + legend(keys) + under;
 }
+// Claude's facts on its resource's pane: each window, grey with its time where it is stale (#188), and where it is from;
+// with the budget, the line to set to have the plan's own.
+function claudeFacts(r, t) {
+  const w = (k, l) => { const x = r[k] || {};
+    return [l, `${x.stale ? `<span class="text-slate-500">${pctOf(x)}</span>` : pctOf(x)}${x.resets_at ? ` <span class="text-slate-500">resets ${esc(at(x.resets_at))}</span>` : ''}${x.as_of ? ` <span class="text-slate-500">${esc(asOf(x, t))}</span>` : ''}`]; };
+  return [w('five_hour', '5 hours'), w('seven_day', '7 days'),
+    ['From', r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it (<code class=\"text-xs\">bosun statusline</code>)"
+      : `tokens against the budget of the settings (${r.budget_5h ? '5h ' + tok(r.budget_5h) : 'no 5h budget'}, ${r.budget_7d ? '7d ' + tok(r.budget_7d) : 'no 7d budget'}): no session has given the plan's usage yet. To have it, put <code class="text-xs">${esc(STATUS_LINE)}</code> in your Claude Code settings`]];
+}
 const holderRow = (h, extra) => h.queue === 'outside'
   ? `<tr data-key="${esc(h.key)}" title="${esc(outsideTitle(h))}" class="anim-in">${[kindTag('outside'), name(h), icons(h), extra ?? ''].map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`
   : tr(h.key, [kindTag(h.queue), name(h), icons(h), extra ?? '']);
@@ -1525,13 +1534,8 @@ function resourceBody(r) {
       ['Now', r.use != null ? (r.name === 'cores' ? `load ${r.use.toFixed(2)}, the 5-minute average`
         : `${fmtNum(r.use)} GiB used, ${fmtNum(r.available)} GiB available` + (r.swapin != null ? `; ${fmtNum(r.swapin)} pages swapped in a second` : '')) : '']];
   } else if (r.kind === 'claude') {
-    const w = (k, l) => { const x = r[k] || {};
-      return [l, `${x.stale ? `<span class="text-slate-500">${pctOf(x)}</span>` : pctOf(x)}${x.resets_at ? ` <span class="text-slate-500">resets ${esc(at(x.resets_at))}</span>` : ''}${x.as_of ? ` <span class="text-slate-500">${esc(asOf(x, now()))}</span>` : ''}`]; };
     const toks = (t) => Object.entries(t || {}).sort((a, b) => b[1] - a[1]).map(([m, n]) => `<span style="color:${modelColour(m)}">●</span> ${esc(m)} ${est(n)}`).join('<br>') || 'none';
-    facts = [w('five_hour', '5 hours'), w('seven_day', '7 days'),
-      ['From', r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it (<code class=\"text-xs\">bosun statusline</code>)"
-        : `tokens against the budget of the settings (${r.budget_5h ? '5h ' + tok(r.budget_5h) : 'no 5h budget'}, ${r.budget_7d ? '7d ' + tok(r.budget_7d) : 'no 7d budget'}): no session has given the plan's usage yet. To have it, put <code class="text-xs">${esc(STATUS_LINE)}</code> in your Claude Code settings`],
-      ['Tokens, 5 hours', toks(r.tokens_5h)], ['Tokens, 7 days', toks(r.tokens_7d)]];
+    facts = [...claudeFacts(r, now()), ['Tokens, 5 hours', toks(r.tokens_5h)], ['Tokens, 7 days', toks(r.tokens_7d)]];
   } else if (r.kind === 'slots') {
     facts = [['Slots', `${r.capacity ?? '?'} <span class="text-slate-500">${r.by_hand ? 'set by hand' : 'what fits'}${r.fits != null && r.fits !== r.capacity ? `; ${r.fits} on the watcher's next pass` : ''}</span>`],
       ['A job needs', `${r.need.memory_gb} GiB, ${r.need.cores} core${r.need.cores === 1 ? '' : 's'}`]];

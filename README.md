@@ -233,10 +233,11 @@ the line to set.
 
 The figure is of when a status line last wrote it, and only a session that shows a status line does (one run with
 `claude -p` shows none), so the dashboard says its age beside it, "as of 12 minutes ago" (#188). Past an hour it is
-grey, with the time it is from, "as of Sat 11:59, 4 days ago", never shown as now, and the chart of Claude's use takes
-no sample of it. Where no status line has written it for a day, `bosun watch` says so once in its log, with the line to
-put in Claude Code's settings, and says it again only when that changes; with no file at all, the day counts from the
-pass that first found none. Once a kept figure is over a day old, Claude on the dashboard has a yellow "!" saying the same.
+grey, with the time it is from, "as of Sat 11:59, 4 days ago", never shown as now: its per cent does not warn, and the
+chart of Claude's use takes no sample of it. Where no status line has written it for a day, `bosun watch` says so once
+in its log, with the line to put in Claude Code's settings, and says it again only when that changes; with no file at
+all, the day counts from the pass that first found none (a file that holds no time and no window is as none). Once a
+kept figure is over a day old, Claude on the dashboard has a yellow "!" saying the same.
 
 **Warnings.** A resource over its threshold is marked on the dashboard with a "!" in a yellow badge, red at or past
 100 % (the load at or over the cores, memory under 5 % available, Claude's limit reached), with a tooltip saying what is

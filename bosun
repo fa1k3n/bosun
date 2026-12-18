@@ -1374,9 +1374,9 @@ watch() {
     [ "$dry" = 1 ] || { if [ -n "$why" ]; then printf '%s\n' "$why" > "$W/trackers-why"; else rm -f "$W/trackers-why"; fi; }
   fi
   # Claude's use (#188): where no status line has written it for a day, the line to put in Claude Code's settings is said
-  # once in the log, until that changes. With no file at all, the day counts from the pass that first found none.
+  # once in the log, until that changes. With none (or a file of no use), the day counts from the pass that first found none.
   now_=$(date +%s)
-  if [ -e "$ROOT/claude-limits.json" ]; then [ "$dry" = 1 ] || rm -f "$W/claude-none"
+  if python3 "$WEB/resources.py" written "$ROOT/claude-limits.json"; then [ "$dry" = 1 ] || rm -f "$W/claude-none"
   elif [ ! -e "$W/claude-none" ] && [ "$dry" != 1 ]; then echo "$now_" > "$W/claude-none"; fi
   cw_=$(python3 "$WEB/resources.py" unwritten "$ROOT/claude-limits.json" "$now_" "$(cat "$W/claude-none" 2>/dev/null)")
   if [ "$cw_" != "$(cat "$W/claude-why" 2>/dev/null)" ]; then

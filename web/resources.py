@@ -46,6 +46,7 @@ Run as a program:
   resources.py statusline <file>     a status line command for Claude Code: it reads the status line's input on
                                      standard input, keeps of it only rate_limits (the plan's usage of the 5-hour and
                                      7-day windows and when they reset), in <file>, and prints a short line
+  resources.py written <file>        exit 0 where a status line has written <file>: its time and a window; else 1
   resources.py unwritten <file> <now> [<none since>]
                                      where no status line has written <file> for a day (with none, a day from <none
                                      since>), what to put in Claude Code's settings; else nothing (#188)
@@ -331,11 +332,19 @@ def limits(kept, now):
     return out or None
 
 
+def written_at(kept):
+    """When a status line wrote what is kept, where it holds its time and a window; else None, a file of no use."""
+    t = kept.get('t') if isinstance(kept, dict) else None
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not any(isinstance(kept.get(w), dict) for w in WINDOWS):
+        return None
+    return t
+
+
 def unwritten(kept, now, none_since=None):
     """Where no status line has written Claude's use for a day, what to set, else None (#188). Kept, the day counts
     from when it was written; with none (or a file of no use), from none_since, when the watcher first found none."""
-    t = kept.get('t') if isinstance(kept, dict) else None
-    if isinstance(t, (int, float)):
+    t = written_at(kept)
+    if t is not None:
         if now - t <= UNWRITTEN_S:
             return None
         when = 'since ' + time.strftime('%Y-%m-%d %H:%M', time.localtime(t))
@@ -419,11 +428,13 @@ def warn_memory(available, total, rates, c):
 
 
 def warn_claude(claude, c):
-    """Claude: the 5-hour window or the week, each its per cent used; and no status line that has written it for a day."""
+    """Claude: the 5-hour window or the week, each its per cent used; and no status line that has written it for a day.
+    A stale window's per cent is of then, not of now, and does not warn (#188)."""
     out = [{'level': 'warn', 'text': claude['unwritten']}] if claude.get('unwritten') else []
     for w, name in (('five_hour', '5 hours'), ('seven_day', '7 days')):
-        used = (claude.get(w) or {}).get('used')
-        if used is not None:
+        x = claude.get(w) or {}
+        used = x.get('used')
+        if used is not None and not x.get('stale'):
             out.append(warning(used, c['warn_claude_pct'], f'Claude: {name} at {used:.0f} %, over '
                                                            f'{c["warn_claude_pct"]} %'
                                                            + (', the limit reached.' if used >= 100 else '.')))
@@ -505,6 +516,8 @@ def main(argv):
                 pass
         print(status_line(kept))
         return 0
+    if len(argv) == 2 and argv[0] == 'written':
+        return 0 if written_at(read_limits(argv[1])) is not None else 1
     if len(argv) in (3, 4) and argv[0] == 'unwritten' and argv[2].isdigit():
         since = argv[3] if len(argv) == 4 and argv[3].isdigit() else None
         why = unwritten(read_limits(argv[1]), int(argv[2]), since and int(since))
@@ -512,7 +525,7 @@ def main(argv):
             print(why)
         return 0
     print('resources.py slots | room <running> | get <key> | check <key> <value> | statusline <file> | '
-          'unwritten <file> <now> [<none since>]', file=sys.stderr)
+          'written <file> | unwritten <file> <now> [<none since>]', file=sys.stderr)
     return 2
 
 

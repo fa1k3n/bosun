@@ -237,12 +237,10 @@ class Script(unittest.TestCase):
         r = json.dumps({'kind': 'claude', 'source': 'budget', 'five_hour': {'used': 12}, 'seven_day': {'used': 30}})
         self.assertEqual(self.run_js(f'claudeLine({r}, {NOW})'), '5h 12% · 7d 30%')
 
-    def test_the_pane_and_the_tooltip_say_its_age_and_the_line_to_set(self):
+    def test_the_line_and_the_pane_are_of_now(self):
+        # what they show is run in node (Pane); here only that the page calls them with its now
         js = read('app.js')
-        self.assertIn('asOf(x, now())', function(js, 'claudeTitle'))
-        body = function(js, 'resourceBody')
-        self.assertIn('asOf(x, now())', body)
-        self.assertIn('bosun statusline', body)
+        self.assertIn('claudeFacts(r, now())', function(js, 'resourceBody'))
         self.assertIn('claudeLine(r, now())', function(js, 'resLine'))
 
 

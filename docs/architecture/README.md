@@ -82,7 +82,7 @@ programs. The view `serverComponents` shows them.
 | Token estimates | `web/server.py` | |
 | Reads of wb's files | `web/server.py`, `web/kpi.py` | |
 | ETA | `web/eta.py` | facts on standard input |
-| Resources (the pool of long-running jobs among them) | `web/resources.py` | slots, room, get, check, statusline, unwritten |
+| Resources (the pool of long-running jobs among them) | `web/resources.py` | slots, room, get, check, statusline, written, unwritten |
 | Backends | `web/backends.py` | list, add, set, drain, check, remove, slots, pass, place, where, known, home, can, needs |
 | Runs | `web/runs.py` | status, mine, record, get |
 | Sessions outside the queues | `web/outside.py` | list, pass |

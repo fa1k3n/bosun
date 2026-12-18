@@ -48,7 +48,7 @@ tracker's command. No line of Bosun's code starts `claude` or another model.
 Each queue's slots are what fits the host (see Resources below), or a count set by hand.
 
 **One server, and backends.** Bosun runs on one host, and places sessions and builds on backends: this machine, or
-machines it reaches over ssh (see Backends below). The plans queue stays on this host. Bosun is a bridge until `wb` starts
+machines it reaches over ssh (see Backends below). A planner round goes where a session goes (#147). Bosun is a bridge until `wb` starts
 the roles; it decides only when and where a job runs, and holds no rule.
 
 It is a tool for building Watchbill, kept apart from it. `wb` never needs it, and it holds no rule of
@@ -71,7 +71,7 @@ bosun watch -n               what the watcher would do now
 bosun move issue-415         a waiting job to the front (or: before issue-520, after issue-520)
 bosun stop s55               stop session 55 (b12 a build), running or queued
 bosun plan -n 712            what bosun plan 712 would do: the issue taken into a plan, the planner round
-bosun plan 712               queue a planner round for issue 712 (window plan-712)
+bosun plan 712               queue a planner round for issue 712 (window plan-712); --on laptop pins it to a backend
 bosun backend                the backends: where each is reached, its state, its slots in use, what it has
 bosun backend add laptop me@laptop   a backend over ssh, checked at once
 bosun session x --on laptop -- my-agent /var/tmp/x-brief.md
@@ -84,7 +84,7 @@ bosun run --detach --label feed -- my-watcher --every 5
 bosun stop l:feed            stop your long-running job feed (l:<user>:<label> another person's)
 ```
 
-`bosun plan <issue> [<plan>]` works in the checkout (`BOSUN_CHECKOUT`). It finds the plan that holds the issue from
+`bosun plan [--on <backend>] <issue> [<plan>]` works in the checkout (`BOSUN_CHECKOUT`). It finds the plan that holds the issue from
 what `wb` says (`wb plan list` for the plans, `wb plan show` for the issues of each), and queues
 `wb start planner <plan>` in `plans`. Where no plan holds the issue, it takes it in first, with
 `wb plan -b <plan> --from github <issue>`. The new plan's name is by default `<issue>-<words>`, the first three words of
@@ -93,6 +93,11 @@ over 3 letters of the issue's title; a name that starts with `issue-` is refused
 planner on that plan and takes nothing in, and says so where that plan does not hold the issue. It refuses, and takes nothing in, where another plan than the new one named
 holds the issue, where more than one does and none is named, and where `wb` could not read a plan. It refuses an issue that has a
 planner queued or running already, or whose last round's window is still open (#173): close it, or wait for the watcher to. It never accepts a plan: `wb accept` is the owner's.
+The round runs where a session would (#147): on the backend it is pinned to (`--on`; an unknown one is refused, exit 2),
+else the first in the file's order with a free session slot that may take work, in that backend's checkout (see
+Backends). `bosun plan -n` says where it would go now, `… on laptop in /var/tmp/watchbill`, or `…; it waits for a
+backend: <why>`. The plans are read in this host's checkout, as before: `wb plan list`, `wb plan show` and `wb plan -b`
+run here.
 
 **Every build keeps its own log** (#59). `bosun build` and `buildwait` queue the command under `bosun run-build`, which
 keeps its output, standard output and error, in `/var/tmp/bosun/logs/b<id>.log` as it runs (and in task-spooler's output
@@ -110,7 +115,7 @@ within a minute (`BOSUN_STOP_WAIT`, 60 seconds) is it stopped hard, `tsp -k` of 
 queued job is taken out of the queue (`tsp -r`); a queued issue's session is also unassigned from the bot, so that the
 watcher does not queue it again, and the bot comments `[dequeued] … stopped by the owner` on the issue. A planner
 job (`p<id>`) is taken out of the queue while it is queued (#174); a running round is refused: it is stopped through
-`wb stop` (fa1k3n/watchbill#534), which records the round as cancelled and takes its work back; until then, end it by hand with `bosun attach plan-<n>`, then `/exit`. Every stop is a line in the
+`wb stop` (fa1k3n/watchbill#534), which records the round as cancelled and takes its work back; until then, end it by hand with `bosun attach plan-<n>`, then `/exit` (on a backend over ssh, `attach` reaches it there, #147). Every stop is a line in the
 watcher's log: the job, where it came from (the command line, or the page and its address), and the time.
 
 **A command run through the queue** (#128). `bosun run [--on <backend>] [--needs <word>,…] -- <command…>` runs a
@@ -237,7 +242,8 @@ longer than 30 minutes for a slot, from when it was queued (`warn_wait_min`). A 
 memory, cores and Claude like a job of the queues, so Bosun finds them: in the process table, `/proc`, and nowhere else
 (no record of `wb` and no transcript is read; `web/outside.py`). A process is a queue's, and not outside, where it or a
 parent of it is a running job of a queue (`tsp -p`), or where its terminal is a pane of a window Bosun made for a running
-session or planner round (one left open after its round ended is no running one's, #173). Of a tree, only its top is a session: a `claude` under a `wb start` is that wb's, and its
+session or planner round (one left open after its round ended is no running one's, #173; a window here of the name of
+one placed on a backend over ssh is not its, as its window is there, #147). Of a tree, only its top is a session: a `claude` under a `wb start` is that wb's, and its
 memory counts in it. Each is shown under Running, as **outside the queue**: its command, since when, its memory (the
 resident memory of its tree), its terminal (its tmux `session:window`, "an ssh terminal", or the terminal), and its
 state, running or **suspended** (state `T`, as after Ctrl-Z), with since when where the dashboard saw it stop. There is
@@ -286,7 +292,8 @@ build beside its own container waits without end. Start a service detached (`pod
 
 A backend is a machine that runs sessions and builds (#126): this machine, where Bosun runs, or `user@host` reached over
 ssh, as the laptop over Meshnet. Each has its own slots for sessions and for builds, and its own cap for a build's
-memory. The plans queue stays on this machine.
+memory. A planner round is placed on them as a session is, and takes one of its backend's session slots while it runs
+(#147); the plans queue itself, and its slots, are this machine's.
 
 **The file** is `~/.config/bosun/backends` (beside `resources`), `key=value` lines keyed by the backend's name
 (`[a-z0-9-]+`). The order of the file is the order a job is offered to them.
@@ -335,9 +342,10 @@ with the same two options before the label, keep them in the job's command, wher
 unknown backend is refused at once, exit 2. `bosun enqueue` passes the tracker's needs. When task-spooler gives the job a slot,
 `run-session` or `run-build` chooses its backend: the one it is pinned to, else the first in the file's order with a free
 slot of its kind and every word needed; a slot in use is a running job placed there, or, for a job from before
-backends, this machine's. Where none can take it now (its backend full, drained or away), the job waits, says so once in
+backends, this machine's. A planner round's job, `run-plan`, chooses as a session's does, and its round takes a session
+slot there (#147); a round from before, with no record, takes none. Where none can take it now (its backend full, drained or away), the job waits, says so once in
 the watcher's log (`<label>: s<id> waits for a backend: <why>`), and looks again every 30 seconds. Its placement is a
-record, `/var/tmp/bosun/backends/placed/<s|b><id>.<epoch>`, holding the backend's name, written once before it starts (a
+record, `/var/tmp/bosun/backends/placed/<s|b|p><id>.<epoch>`, holding the backend's name, written once before it starts (a
 queue started anew gives its ids again: the newest record of an id is its job's). With no file nothing is recorded,
 and `--needs` asks nothing of the one backend. A running session is never moved.
 
@@ -360,6 +368,17 @@ laptop may sleep; it is said once in the log, and the job goes on waiting. The w
 of `<reports>/<label>-report.md` over ssh, reads its pane there for a stall or a question, and closes its window there.
 `bosun stop` sends `/exit` to it there; `bosun attach <label>` runs `ssh -t <host> tmux attach -t watchbill:<label>`; `bosun
 out s<id>` reads its pane there.
+
+**A planner round on a backend over ssh** (#147) runs as a session there: its window `plan-<n>` is opened over ssh in
+`<checkouts>/watchbill`, and `wb start planner <plan>` typed into it under the small `sh` that writes the round's exit
+status (#173), to a file there, `<reports>/plan-<n>-p<id>.status`. The job asks over ssh every 30 seconds for that file
+and for the window, and ends with the round, or with its window; an ssh that fails is not the round ended: it is said
+once in the log, and the job goes on waiting. Its record, `<label>-p<id>.round`, holds after when it ended (`-` while it
+runs) the backend's name and host; a record with no host, as one of before, is this machine's. By it the watcher closes
+its window there after its `[end]`, and reads its idleness there (its panes, and `ps` of their terminals); `bosun out p<id>`,
+`bosun attach plan-<n>` and the page reach its window there, running or left open; `bosun` says "ended, window left
+open" from what tmux says there. A backend that does not answer has no window left open. The `[planned]` comment and the
+plans' refs are as before, read here.
 
 **A build on a backend over ssh** runs `ssh <host> 'cd <checkouts>/watchbill && systemd-run --user --scope -q
 --unit=bosun-b<id> -p MemoryMax=<build_memory_gb>G -p MemorySwapMax=0 -- <command>'` (no cap where its command has one of
@@ -392,7 +411,9 @@ bosun backend remove <name>            refused while a job runs there (exit 1)
 - `state`: `online`, `asleep`, `drained`, `wb differs` or `unchecked`
 - `jobs`: the running sessions and builds placed there, each `{queue, id, label}`
 
-and each row of `running` has `backend`, the name of the backend it runs on (a planner round, this machine's).
+and each row of `running` has `backend`, the name of the backend it runs on (a planner round, the one it was placed on,
+#147; one from before, this machine's). A round placed on a backend is in its `jobs`, with `queue` `plans`, and counts in
+its `sessions` used.
 `POST /api/backend/<add|set|drain|check|remove>`, with the token as Stop has it, runs `bosun backend` with a JSON body:
 `{"name": …}`, with `"host": "user@host"` for add and `"set": {key: value, …}` for set. Anything else is refused.
 
@@ -539,7 +560,8 @@ command, queues nothing, and the log says so once:
   down: the watcher's first pass after the boot queues it again, once, oldest first, with the words it was queued with,
   before anything is queued from GitHub. The log says `<label>: requeued after boot as s<id> (was s<id>)`, and the
   tracker's bot comments `[requeued]` on the issue where it commented `[enqueued]`. A session whose report was written
-  after it was queued is done, and is not queued again; nor is a planner round whose record says its round ended. The
+  after it was queued is done, and is not queued again; nor is a planner round whose record says its round ended. A
+  round queued again is placed anew, as any round: a backend it was pinned to with `--on` is not kept (#147). The
   first pass of a boot logs `host: booted; up since <time>`, forgets the `started-<id>` marks of the last boot (a queue
   started anew gives its ids again), and starts again the long-running jobs marked `--restart` (see Long-running jobs).
   A record ended over a week ago is removed. Plain `bosun` ends with `host up since <time>; came back after the boot:
@@ -569,20 +591,22 @@ command, queues nothing, and the log says so once:
   origin) after the round began, has its window closed, and the bot comments once on the issue
   `[planned] <plan> round <n>: <k> questions open`, or `ready to accept (wb accept <plan>)`, or, for a round that did
   not complete, `ended <how> (wb status <plan>)`. The round's job has most often ended by then, and is found by the
-  record it left, `<label>-p<id>.round` (when it began and ended, its window, its plan), for an hour after its end; the
+  record it left, `<label>-p<id>.round` (when it began and ended, its window, its plan, and the backend over ssh it ran
+  on, where it did, #147, whose window is closed there), for an hour after its end; the
   window is closed by its number, as a later round's has the same name. An `[end]` from after the plan's next round
   began is that round's. The log says what was done: whether the window was closed or was already, and `said [planned]` once the comment is
   made. One that fails is said once, and tried again on each pass for that hour.
 - **A planner round's job ends with its round** (#173), not with its window: the round runs under a small `sh` in the
   window's shell, which writes its exit status to a file, also where the round was interrupted, and the job looks for it
-  every 30 seconds and ends with it. So the queue goes on within a minute. Where the window is closed first, the job ends
+  every 30 seconds and ends with it; on a backend over ssh, the file is there, and asked for over ssh (#147). So the queue goes on within a minute. Where the window is closed first, the job ends
   with that, as any session's. Until the window is closed, by the person or by the watcher after the round's `[end]`,
   the job's line says `ended, window left open` (`bosun done`), and so does its row in History. What is still run in that window,
   a `claude` say, is no job's any more: it is shown and counted outside the queues.
 - **An idle planner round** (#173): a running job of the plans queue whose window shows no `wb start planner` and no
   `claude`, in the process table, for more than 10 minutes. The log says `<label>: p<id> is idle, …`, and it stands in
   Waits for you until a round is seen in its window again or its job ends; closing the window ends the job. It is never
-  stopped. Where tmux does not answer, nothing is said.
+  stopped. Where tmux does not answer, nothing is said. A round on a backend over ssh is read there, with `ps` of its
+  window's terminals (#147); where ssh does not reach it, nothing is said.
 - **A session's window** (#152) is opened in the tmux session `watchbill`. Where that is not there, as after a boot, or
   where no tmux server runs, the job makes it, with a window `home` in the checkout, here as on a backend; one that is
   there is left as it is. Where the window still cannot be opened, the job fails, and its line says why after its time
@@ -1131,7 +1155,8 @@ refusal is shown) are under them; "+ Add a backend" asks a name and `user@host`.
 server (`POST /api/backend/<act>`, with the token, as the settings), and the page shows what holds on its next update.
 With more than one backend, the header counts the slots over them all (`3 backends · sessions 2/5 · builds 1/3`, then
 the plans queue's), and the left panel's resources give the sessions and builds their line each, then a row for each
-backend with its name, its state's dot and its session and build boxes; a click on a backend's name opens its settings.
+backend with its name, its state's dot and its session and build boxes (a planner round placed there holds a session box,
+in the plans' colour, `p<id>`, #147); a click on a backend's name opens its settings.
 With one, the header and the panel are as before. A running job on a backend over SSH says so in its row (`on laptop`),
 and its pane names the backend beside its window, with the line that reaches it from a terminal, `ssh -t <host> tmux
 attach -t watchbill:<label>`. Its window's lines are read there (`ssh -o BatchMode=yes -o ConnectTimeout=5 <host> tmux
@@ -1205,7 +1230,7 @@ made in the test and a stand-in for the team's, and all that must refuse one; a 
 libqrencode's and read back by a reader of the tests' own), the notifications, and those others ask for (sent to a
 stand-in push service on `127.0.0.1`, never the network; the signature checked against its public key, which needs
 `python3-cryptography`), the sessions and heavy builds outside the queues and what a session does (on a process table
-of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), its database (`BOSUN_DB`, always in a folder of the tests' own: the lines and samples written and read back, a restart, an id used again, the thinning, a file that is lost, corrupt, locked or full), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
+of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), its database (`BOSUN_DB`, always in a folder of the tests' own: the lines and samples written and read back, a restart, an id used again, the thinning, a file that is lost, corrupt, locked or full), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a planner round (#147), a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list, what Settings → Notifications says and does) and its
 service worker, with stand-ins of a browser, run in node where it is installed; `bosun` itself

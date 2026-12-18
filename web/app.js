@@ -700,9 +700,10 @@ function slotBoxes(r) {
   const boxes = Array.from({ length: n }, (_, i) => {
     const j = jobs[i];
     if (!j) return `<div class="anim-in flex h-9 min-w-0 items-center justify-center rounded border border-dashed border-slate-700 text-[11px] text-slate-600">free</div>`;
-    const key = `${j.queue}/${j.id}`, text = `${ID[q]}${j.id} ${j.label}`, b = j.box || {};
+    // a planner round in a backend's session slot (#147) keeps its own letter and colour
+    const c = QUEUE[j.queue] || QUEUE[q], key = `${j.queue}/${j.id}`, text = `${ID[j.queue] || ID[q]}${j.id} ${j.label}`, b = j.box || {};
     const [f, over] = b.median ? fillOf(j.start, b.median, now()) : [b.fill, b.over];
-    return `<div data-job="${esc(key)}" data-box="${j.start ?? ''}" data-median="${b.median ?? ''}" data-colour="${QUEUE[q]}" data-text="${esc(text)}" title="${esc(text)}" class="anim-in relative flex h-9 min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${QUEUE[q]};background:${QUEUE[q]}${f == null ? '26' : '14'}"><span data-fill class="slot-fill pointer-events-none absolute inset-y-0 left-0" style="${boxFill(QUEUE[q], f, over)}"></span><span class="relative inline-flex">${icons(j)}</span><span class="relative min-w-0 truncate" style="text-shadow:0 0 3px #020617,0 0 1px #020617">${esc(text)}</span></div>`;
+    return `<div data-job="${esc(key)}" data-box="${j.start ?? ''}" data-median="${b.median ?? ''}" data-colour="${c}" data-text="${esc(text)}" title="${esc(text)}" class="anim-in relative flex h-9 min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${c};background:${c}${f == null ? '26' : '14'}"><span data-fill class="slot-fill pointer-events-none absolute inset-y-0 left-0" style="${boxFill(c, f, over)}"></span><span class="relative inline-flex">${icons(j)}</span><span class="relative min-w-0 truncate" style="text-shadow:0 0 3px #020617,0 0 1px #020617">${esc(text)}</span></div>`;
   });
   return boxes.concat(outs.map(outsideBox)).join('') || '<span class="col-span-2 text-[11px] text-slate-600">no slot</span>';
 }
@@ -1819,8 +1820,11 @@ function onBackend(j, bs) {
 }
 // A backend's slots of a kind, its running jobs first, then the heavy builds outside the queue (#153), then null for each
 // free one; a job over its slots (they were set lower while it ran) keeps its box.
+// A planner round placed on a backend holds one of its session slots (#147): it is in the backend's jobs; one of before
+// is in none.
 function slotsOf(b, kind, running) {
-  const jobs = (running || []).filter((j) => j.queue === kind && j.backend === b.name).concat(b[kind].outside || []);
+  const round = (j) => kind === 'sessions' && j.queue === 'plans' && (b.jobs || []).some((x) => x.queue === 'plans' && x.id === j.id);
+  const jobs = (running || []).filter((j) => (j.queue === kind && j.backend === b.name) || round(j)).concat(b[kind].outside || []);
   return Array.from({ length: Math.max(b[kind].slots, jobs.length) }, (_, i) => jobs[i] || null);
 }
 // The left panel shows each backend's slots where there is more than one; with one, the queues' as before.
@@ -1831,7 +1835,7 @@ function backendRows(bs) {
 function backendPanel(b) {
   const st = backendState(b, at), kinds = ['sessions', 'builds'].filter((k) => b[k].slots > 0 || b[k].used > 0);
   const boxes = kinds.map((k) => { const outs = b[k].outside || [];
-    return slotBoxes({ name: k, capacity: b[k].slots, jobs: slotsOf(b, k, state.running).filter((j) => j && j.queue === k), outside: outs, room: Math.max(0, b[k].slots - outs.length) }); }).join('');
+    return slotBoxes({ name: k, capacity: b[k].slots, jobs: slotsOf(b, k, state.running).filter((j) => j && (j.queue === k || (k === 'sessions' && j.queue === 'plans'))), outside: outs, room: Math.max(0, b[k].slots - outs.length) }); }).join('');
   return `<div data-key="backend-${esc(b.name)}"${st.ghost ? ' class="opacity-50"' : ''}>
     <div title="${esc(b.name + ': ' + st.text)}" class="flex items-baseline justify-between gap-2 px-1 text-[11px]"><a href="#settings/backends" data-backend-open="${esc(b.name)}" class="text-slate-400 hover:text-slate-200 hover:underline"><span style="color:${BACKEND_TONE[st.tone] || '#94a3b8'}">●</span> ${esc(b.name)}</a><span class="tabular-nums text-slate-300">${kinds.map((k) => `${k} ${b[k].used}/${b[k].slots}`).join(' · ') || 'runs nothing'}</span></div>
     <div class="mt-0.5 grid grid-cols-2 gap-1.5">${boxes || '<span class="col-span-2 text-[11px] text-slate-600">no slot</span>'}</div></div>`;

@@ -197,7 +197,8 @@ CHECKOUT=${BOSUN_CHECKOUT:-$HOME/Documents/github/watchbill}; STALL=${BOSUN_STAL
 if [ -n "${BOSUN_UNATTENDED_KEY+x}" ]; then UKEY=$BOSUN_UNATTENDED_KEY
 else
   UKEY=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}BOSUN_UNATTENDED_KEY=//p' \
-    "${BOSUN_CONFIG:-$HOME/.config/bosun}/bosun.env" 2>/dev/null | tail -n 1 | sed "s/^[\"']//; s/[\"'][[:space:]]*\$//")
+    "${BOSUN_CONFIG:-$HOME/.config/bosun}/bosun.env" 2>/dev/null | tail -n 1 | tr -d '\r' \
+    | sed -e 's/^[[:space:]]*//' -e "s/^\"\([^\"]*\)\".*/\1/" -e "s/^'\([^']*\)'.*/\1/" -e 's/[[:space:]]\{1,\}#.*$//' -e 's/[[:space:]]*$//')
 fi
 case $UKEY in \~/*) UKEY=$HOME/${UKEY#\~/} ;; esac
 SIZES=${BOSUN_SIZES:-feature enhancement defect}; KEEP=${BOSUN_KEEP:-50}
@@ -994,10 +995,11 @@ run_plan() { # $1 the window's name, $2 the plan
   exit "${rc:-0}"
 }
 # An unattended round of wb (#181). Its line, run by sh in its window: what wb says on standard error shows in the window
-# as it comes, and is kept in "$0.err" too, by a tee that an interrupt leaves alone; the round's exit status is written to
-# $0, whole. The sh outlives an interrupt that the round gets too, as a person's round's does.
+# as it comes, and is kept in "$0.err": wb's standard error is that file, shown by a tail that ends shortly after wb does,
+# so a process the round leaves behind does not hold the job. The round's exit status is written to $0, whole. The sh
+# outlives an interrupt that the round gets too, as a person's round's does.
 # shellcheck disable=SC2016  # the sh in the window expands it
-ALONE='trap : INT QUIT TERM; { { trap : INT QUIT TERM; "$@" 2>&1 >&3 3>&-; echo $? > "$0.rc"; } | (trap "" INT QUIT TERM; exec tee "$0.err" >&2); } 3>&1; r=$(cat "$0.rc" 2>/dev/null); rm -f "$0.rc"; echo "${r:-130}" > "$0.new" && mv "$0.new" "$0"'
+ALONE='trap : INT QUIT TERM; : > "$0.err"; tail -n +1 -f "$0.err" >&2 2>/dev/null & t=$!; "$@" 2>>"$0.err"; r=$?; sleep 0.3; kill $t 2>/dev/null; wait $t 2>/dev/null; echo "$r" > "$0.new" && mv "$0.new" "$0"'
 # Before wb start, env gives git's config for that command alone, which says the key: nothing is written to git's config,
 # so a person's own starts on the host keep their key.
 # A round that did not end well: what wb said ($3, the file, with what its runner said) gives its outcome, wb's own first

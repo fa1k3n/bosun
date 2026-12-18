@@ -161,9 +161,11 @@ def kind_of(argv):
     return None
 
 
-# the options of wb start that take the next word as their value (wb start --help; --model and --effort, of the options
-# of prompt, too); --name=value is one word
-WB_VALUED = {'--runner', '--format', '--model', '--effort'}
+# the options of wb start that take the next word as their value: its own, and "the options of prompt" it lists (wb start
+# and wb prompt usage); --name=value is one word, and any other option is a flag
+WB_VALUED = {'--runner', '--format', '--plan', '--change', '--requirements', '--round', '--checkout', '--branch',
+             '--issue_address', '--change_address', '--classed', '--classed_touched', '--description', '--brought',
+             '--questions', '--change_comment', '--needs_person'}
 
 
 def start_words(argv):
@@ -743,7 +745,8 @@ def watch_lines(entries, log, now):
     for (pid, start), e in now_.items():
         if (pid, start) not in open_:
             out.append(f"outside: {e['cmd']} (pid {pid} from {start}): seen")
-        if e.get('claude') and e.get('folder') and (pid, start) not in told:
+        # a folder with a newline would break the line in two, the second read as a line of its own: it is not logged
+        if e.get('claude') and e.get('folder') and not re.search(r'[\r\n]', e['folder']) and (pid, start) not in told:
             out.append(f"outside: {e['cmd']} (pid {pid} from {start}): its claude from {e['claude']} in {e['folder']}")
     return out
 

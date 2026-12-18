@@ -260,7 +260,7 @@ cgroup, `/proc/<pid>/cgroup`) is that job's, and not outside the queues (see Lon
 An outside `wb start <role> …` has the bar "of its median" and an ETA, as a session has (#109), from the median length
 of that role's earlier runs as Bosun has seen them. The watcher's pass logs a line when it first sees one, `outside: wb
 start planner <plan> (pid <pid> from <start>): seen`, once it sees its `claude`, `…: its claude from <start> in
-<folder>` (#179, for its tokens in History), and one when it no longer sees it, `…: ended; planner ran
+<folder>` (#179, for its tokens in History; a folder with a line break in its name is not logged, and that run has no tokens), and one when it no longer sees it, `…: ended; planner ran
 <seconds>s`, the time from its first sight. The command is the `wb start` up to its plan, options before its role and
 all, as it is read again for History's activity; a run under 5 minutes did no work and is left out of the median (History
 has it). With fewer than three

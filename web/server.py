@@ -1717,7 +1717,9 @@ def collect():
         done.append({**base(x), 'start': x['start'], 'end': x['end'], 'run': int(x['end'] - x['start']),
                      'exit': None, 'outcome': x['why'], 'source': 'log'})
     done += [outside_ended(g, matched, sessions) for g in gone]
-    done.sort(key=lambda x: (x.get('end') or 0, x['id']), reverse=True)
+    # an outside run's id is a string, the queues' an int: on a tie each kind is ordered by itself (#179's review, f8)
+    done.sort(key=lambda x: (x.get('end') or 0, isinstance(x['id'], str),
+                             0 if isinstance(x['id'], str) else x['id'], str(x['id'])), reverse=True)
     # Waits for you (#83): of every finished session, before History is cut to its rows; History keeps them too.
     for_you_ = waiting(queues['sessions'], done, log, issues, now, queues['plans'])
     done = done[:HISTORY_ROWS]

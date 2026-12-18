@@ -344,6 +344,213 @@ class Locked(tb.Base):
         self.assertEqual([q[0] for q in self.queued()], ['issue-5'])
 
 
+def aside(db):
+    """The database moved away, with its -wal and -shm, as the server's Store moves a corrupt one."""
+    for x in ('-wal', '-shm', ''):
+        if os.path.exists(db + x):
+            os.rename(db + x, f'{db}.corrupt-test{x}')
+
+
+class Anew(tb.Base):
+    """A database begun anew where there was one (the server moved a corrupt file aside, or it was removed) has none of
+    the watcher's records: its next pass records what is assigned, queues none of it, and says so once (#187 f1). A first
+    database, where there never was one, queues as before."""
+
+    def setUp(self):
+        super().setUp()
+        self.db = os.path.join(self.root, 'state', 'bosun.db')
+        self.env['BOSUN_DB'] = self.db
+
+    def labels(self):
+        return [q[0] for q in self.queued()]
+
+    def assigned(self, repo, *ns):
+        """As the stand-in gh answers each tracker: none assigned in the others (an answer, not a failure)."""
+        for other in ('example/bosun', 'example/watchbill-vscode'):
+            super().assigned(other)
+        super().assigned(repo, *ns)
+
+    def first(self):
+        self.assigned('example/watchbill', 5)
+        r = self.bosun('watch')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.labels(), ['issue-5'])   # a first database: queued as before
+
+    def then(self):
+        self.assigned('example/watchbill', 5, 6)   # 6 assigned while the records were lost: it is recorded, not queued
+        r = self.bosun('watch')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.labels(), ['issue-5'])
+        self.assertIn('begun anew', r.stderr)
+        said = [x for x in self.logged() if 'begun anew' in x]
+        self.assertEqual(len(said), 1, self.logged())
+        self.assertIn('queued none', said[0])
+        r = self.bosun('watch')   # once: the next pass is as any other
+        self.assertEqual(self.labels(), ['issue-5'])
+        self.assertNotIn('begun anew', r.stderr)
+        self.assigned('example/watchbill', 5, 6, 7)
+        self.bosun('watch')
+        self.assertEqual(self.labels(), ['issue-5', 'issue-7'])
+        self.assertEqual(len([x for x in self.logged() if 'begun anew' in x]), 1)
+
+    def test_a_corrupt_database_moved_aside_by_the_server(self):
+        self.first()
+        for x in ('-wal', '-shm'):
+            if os.path.exists(self.db + x):
+                os.remove(self.db + x)
+        write(self.db, 'damaged beyond reading\n' * 400)
+        s = store.Store(self.db, say=lambda x: None)
+        self.assertTrue(s.open())   # moved aside, and a new one begun
+        s.close()
+        self.assertTrue([f for f in os.listdir(os.path.dirname(self.db)) if '.corrupt-' in f])
+        self.then()
+
+    def test_a_database_removed(self):
+        self.first()
+        for x in ('', '-wal', '-shm'):
+            if os.path.exists(self.db + x):
+                os.remove(self.db + x)
+        self.then()
+
+    def test_a_connection_open_on_a_file_moved_aside_writes_into_the_new_one(self):
+        self.first()
+        k = store.Kept(self.db)
+        self.addCleanup(k.close)
+        self.assertEqual(k.get('assigned-5'), ASSIGNED_AT)
+        aside(self.db)
+        k.set('assigned-6', ASSIGNED_AT)
+        self.assertEqual(rows(self.db, 'SELECT key FROM records'), [('assigned-6',)])
+        self.assigned('example/watchbill', 5, 6)
+        self.bosun('watch')
+        self.assertEqual(self.labels(), ['issue-5'])   # the new file was begun anew: 5 is recorded, not queued
+
+
+class ReadInTrouble(Folder):
+    """A file that cannot be read in is said, skipped and left where it is; the rest is read in, and the database is open
+    (#187 f2)."""
+
+    def setUp(self):
+        super().setUp()
+        w, logs = os.path.join(self.root, 'watch'), os.path.join(self.root, 'logs')
+        write(os.path.join(w, 'assigned-5'), ASSIGNED_AT + '\n')
+        write(os.path.join(w, 'assigned-6'), ASSIGNED_AT + '\n')
+        write(os.path.join(w, 'watch.log'), '2026-12-09T08:00:00+00:00 issue-5: started as s70; said [started] on #5\n')
+        write(os.path.join(logs, 'b5.log'), 'fine\n')
+        write(os.path.join(logs, 'b6.log'), 'unreadable\n')
+        self.bad = [os.path.join(w, 'assigned-6'), os.path.join(logs, 'b6.log')]
+
+    def unreadable(self):
+        if os.geteuid() == 0:
+            self.skipTest('root reads a file of mode 000')
+        for p in self.bad:
+            os.chmod(p, 0)
+            self.addCleanup(os.chmod, p, 0o644)
+
+    def check(self):
+        self.assertEqual([os.path.exists(p) for p in self.bad], [True, True])   # left where they are
+        self.assertFalse(os.path.exists(os.path.join(self.root, 'watch', 'assigned-5')))
+        self.assertEqual(self.history('get', 'assigned-5').stdout, ASSIGNED_AT + '\n')
+        self.assertEqual(self.history('build-out', '5').stdout, 'fine\n')
+        self.assertEqual(self.history('build-out', '6').returncode, 1)
+        self.assertEqual(len(self.history('lines').stdout.splitlines()), 1)
+        r = self.history('ok')   # not asked again
+        self.assertEqual((r.returncode, r.stderr), (0, ''))
+
+    def test_by_bosun(self):
+        self.unreadable()
+        r = self.history('ok')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for p in self.bad:
+            self.assertIn(p, r.stderr)
+        self.check()
+
+    def test_by_the_server(self):
+        self.unreadable()
+        said = []
+        s = store.Store(self.db, say=said.append, root=self.root)
+        self.assertTrue(s.open())
+        s.close()
+        for p in self.bad:
+            self.assertIn(p, '\n'.join(said))
+        self.check()
+
+    def test_a_file_gone_between_the_listing_and_the_read(self):
+        real = store._read
+
+        def read(path, mode='r'):
+            if path in self.bad:
+                os.remove(path)
+            return real(path, mode)
+        with mock.patch.object(store, '_read', read), store.Kept(self.db, root=self.root, say=lambda x: None) as k:
+            self.assertIsNone(k.get('assigned-6'))
+            self.assertEqual(k.get('assigned-5'), ASSIGNED_AT)
+
+
+class KeptLogAnew(unittest.TestCase):
+    """The page's log follows its database to a file begun anew, whose lines are numbered from 1 again (#187 f5)."""
+
+    def test_it_reads_the_new_file_from_its_start(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        db = os.path.join(d, 'bosun.db')
+        kept = store.Kept(db)
+        self.addCleanup(kept.close)
+        for k, v in (('KEPT', kept), ('LOG', server.KeptLog())):
+            p = mock.patch.object(server, k, v)
+            p.start()
+            self.addCleanup(p.stop)
+        for i in range(3):
+            kept.append(f'2026-12-09T08:0{i}:00+00:00 issue-{i}: started as s{i}')
+        self.assertEqual(len(server.LOG.get()), 3)
+        aside(db)
+        helpers.add_log(db, '2026-12-09T09:00:00+00:00 issue-9: started as s9\n')
+        self.assertEqual([x['name'] for x in server.LOG.get()], ['issue-9'])
+
+
+class SameId(unittest.TestCase):
+    """Two runs of one id the database holds (a queue begun anew twice) are one row of History, the newest, as the page's
+    queue/id names one job (#187 f4)."""
+
+    def test_the_newest_alone(self):
+        old = {'queue': 'builds', 'id': 9, 'label': 'old', 'state': 'finished', 'start': NOW - 9000, 'kept': True}
+        new = {'queue': 'builds', 'id': 9, 'label': 'new', 'state': 'finished', 'start': NOW - 900, 'kept': True}
+        with mock.patch.object(server, 'kept_finished', return_value=[new, old]):
+            got = server.with_kept({q: [] for q in server.SOCKS})
+            self.assertEqual([j['label'] for j in got['builds']], ['new'])
+            self.assertEqual(server.kept_job('builds', 9)['label'], 'new')
+
+
+class Listing(tbo.Base):
+    """bosun out b<id> reads the log of that run of the id; a listing asks the database once (#187 f3, f6)."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        db = helpers.db_of(cls.env['BOSUN_ROOT'])
+        start6 = NOW - 7110   # the samples' b6 started at 08:01:30
+        with store.Kept(db) as k:
+            k.put_build(6, start6, 'issue-9/check', start6 + 95, b'this b6\n')
+            k.put_build(6, NOW - 3600, 'elsewhere', NOW - 3500, b'a b6 of another queue\n')
+            k.put_build(7, NOW - 400 * 86400, 'issue-1/old', NOW - 400 * 86400 + 60, b'a b7 of long ago\n')
+
+    def test_out_of_a_finished_build_is_its_own_run(self):
+        self.assertEqual(self.bosun('out', 'b6'), ['this b6'])
+
+    def test_out_of_a_running_build_is_never_an_old_runs_log(self):
+        r = subprocess.run([tbo.BOSUN, 'out', 'b7'], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertNotIn('long ago', r.stdout)
+
+    def test_a_listing_asks_the_database_once_for_its_builds(self):
+        bin_ = tempfile.mkdtemp(dir=self.dir)
+        asked = os.path.join(bin_, 'asked')
+        write(os.path.join(bin_, 'python3'), f'#!/bin/sh\necho "$*" >> {asked}\nexec {sys.executable} "$@"\n')
+        os.chmod(os.path.join(bin_, 'python3'), 0o755)
+        got = self.bosun('done', env={'PATH': bin_ + ':' + self.env['PATH']})
+        self.assertIn('builds   5    exit 0     tidy                     0h00m', got)
+        with open(asked) as f:   # the forecast's two, and one for the builds however many ended
+            self.assertLessEqual(len([x for x in f if 'history.py' in x]), 3)
+
+
 class Push(unittest.TestCase):
     """A push reaches the browsers subscribed on the other host: their subscriptions are in the database."""
 

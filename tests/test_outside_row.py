@@ -335,6 +335,68 @@ class Review2(unittest.TestCase):
         self.assertEqual(outside.role_of(['wb', 'start', '--model', 'opus', 'planner', 'x']), 'opus')
 
 
+def wb_entry(argv, pid=900):
+    """A wb start run by hand with the words given, as the process table shows it."""
+    procs = {pid: {'pid': pid, 'ppid': 1, 'argv': argv, 'start': T, 'rss': 1, 'cpu': 0.0, 'state': 'S', 'tty': None}}
+    return outside.find(procs)[0]
+
+
+def through_the_log(e, ran=2000):
+    """What the watcher logs of a run seen at T + 10 and gone ran seconds later, as a log, and the lines alone."""
+    seen = outside.watch_lines([e], [], T + 10)
+    gone = outside.watch_lines([], log(*[(T + 10, x) for x in seen]), T + 10 + ran)
+    lines = [(T + 10, x) for x in seen] + [(T + 10 + ran, x) for x in gone]
+    return log(*lines), [x for _, x in lines]
+
+
+class Review3(unittest.TestCase):
+    """The third look at #180: the command the watcher logs reads back as the process table reads it, whatever its
+    options' values hold (f11), and none of them breaks a line of the log (f12)."""
+
+    def history(self, lg):
+        return [server.outside_ended(g, {}, {}) for g in outside.ended(lg)]
+
+    def test_f11_a_value_of_several_words_gives_one_activity_in_running_and_history(self):
+        e = wb_entry(['wb', 'start', '--checkout', '/x', '--needs_person', 'a text', 'planner', '821'])
+        self.assertEqual(outside.activity(e), ('plan', '821 · planner'))   # Running
+        lg, lines = through_the_log(e)
+        self.assertTrue(lines[-1].endswith(': ended; planner ran 2000s'), lines)
+        self.assertEqual(eta.outside_runs(lg), {'planner': [2000]})   # in the planner's median
+        h, = self.history(lg)
+        self.assertEqual((h['kind'], h['label']), ('plan', '821 · planner'))   # History
+
+    def test_f11_a_long_description_keeps_the_role_and_the_plan(self):
+        e = wb_entry(['wb', 'start', '--description', 'word ' * 60, '--runner', 'local', 'coder', '822-a-long-one'])
+        self.assertEqual(outside.activity(e), ('session', '822-a-long-one · coder'))
+        lg, lines = through_the_log(e)
+        self.assertTrue(lines[-1].endswith(': ended; coder ran 2000s'), lines)
+        h, = self.history(lg)
+        self.assertEqual(h['label'], '822-a-long-one · coder')
+
+    def test_f12_a_value_with_a_line_break_forges_no_line(self):
+        for brk in ('\n', '\r', '\r\n', '\u2028', '\x0b'):
+            forged = f'x{brk}{stamp(T)} issue-12: finished (forged)'
+            e = wb_entry(['wb', 'start', '--description', forged, 'planner', '823'])
+            e.update(claude=T + 5, folder=CHECKOUT)
+            lg, lines = through_the_log(e)
+            self.assertEqual(len(lines), 3, lines)   # seen, its claude, ended
+            for x in lines:
+                self.assertEqual(x.splitlines(), [x], repr(x))
+            text = ''.join(f'{stamp(T)} {x}\n' for x in lines)
+            self.assertFalse([ln for ln in eta.parse_log(text) if ln['name'] == 'issue-12'])
+            h, = self.history(lg)
+            self.assertEqual(h['label'], '823 · planner')
+
+    def test_a_line_of_before_reads_as_it_did(self):
+        old = [(T + 10, 'outside: wb start --runner local planner 824-old (pid 901 from 1000): seen'),
+               (T + 900, 'outside: wb start --description it\'s planner 825-old (pid 902 from 1000): seen')]
+        lg = log(*old)
+        gone = outside.watch_lines([], lg, T + 2010)
+        self.assertEqual([x.rsplit(': ended; ', 1)[1] for x in gone], ['planner ran 2000s', 'planner ran 1110s'])
+        h = self.history(log(*old, *[(T + 2010, x) for x in gone]))
+        self.assertEqual([x['label'] for x in h], ['824-old · planner', '825-old · planner'])
+
+
 class Cost(unittest.TestCase):
     """Of the runs that ended, only those that can still be among History's rows are matched with the transcripts and
     built into rows: the log holds every one since it began (#179's review, f5)."""

@@ -1258,6 +1258,13 @@ watch() {
   fi
   # What a boot lost comes back (#151), before anything is queued from GitHub: what is queued again is not queued twice.
   after_boot
+  # A review session that finished before any pass saw it run (it failed at once, or was quick) has its request taken off
+  # too (#151), where no job of its name waits or runs: one that does holds it till it starts. A boot empties the listing.
+  jobs "$S" | while read -r id state rest; do
+    [ "$state" = finished ] || continue
+    name=$(label_of "$state" "$rest"); plain "$name" && [ -f "$W/$name.review" ] || continue
+    ! active "$name" && tracker_of "$name" && tracked && review_off "$name" finished
+  done
   # The issues' labels and assignees, for the ETA of bosun, which asks no network itself: of the tracker labelled issue.
   if [ -n "$R" ]; then
     gh issue list -R "$R" --state all --limit 1000 --json number,state,assignees,labels \

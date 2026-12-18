@@ -527,8 +527,10 @@ command, queues nothing, and the log says so once:
   is built in, whose branch is `issue-<n>-…`, queues `<label>-<n>`, once. The request is taken off only once that
   session has started (#151): `<label>-<n>: started; took the review request of <owner/name> PR #<pr> off <bot>`, tried
   again on each pass where it fails. So a session lost before its start, to a boot, leaves the request, and the next
-  pass queues it again. `bosun stop` of the queued session, and the watcher taking it out of the queue, take the request
-  off too, so that it is not queued again.
+  pass queues it again. A session that finished before a pass saw it run (it failed at once, or was quick) has its
+  request taken off on the next pass (`… : finished; took the review request …`), where no session of its name waits or
+  runs. `bosun stop` of the queued session, and the watcher taking it out of the queue, take the request off too, so
+  that it is not queued again.
 - **After a boot** (#151). task-spooler's queues are in memory, so a boot empties them. Each session and planner round
   is recorded when it is queued, a record written once in `/var/tmp/bosun/boot/` (its queue, id, label, the boot's id,
   when, and the words it was queued with), and its end when its queue no longer holds it, when it is stopped, or taken

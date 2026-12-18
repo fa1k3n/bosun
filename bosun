@@ -25,7 +25,8 @@
 # bosun -v ...                          the same, with each job's command and the medians the ETA comes from
 # bosun -f ...                          the same, kept up to date every 5 seconds (Ctrl-c to stop)
 # bosun out [-f] <b|s|p><id>            the last lines of a job's output (b3 = build 3, s7 = session 7, p2 = plan 2):
-#                                       a build's log, /var/tmp/bosun/logs/b<id>.log; -f follows it, as tail -f
+#                                       a build's log, /var/tmp/bosun/logs/b<id>.log while it runs (-f follows it, as
+#                                       tail -f), from Bosun's database once it ended
 #                                       (for a session or a plan, -f watches its window read-only); where its window
 #                                       could not be opened, why: "failed: no window: <tmux's message>", as on its line
 # bosun attach [-r] <name>              go into a session's tmux window (Ctrl-b d to leave it); -r only watches; a session
@@ -40,7 +41,7 @@
 #                                       round is refused, wb stop ends it. Each stop is a
 #                                       line in the watcher's log. l:<label> is the caller's long-running job (l:<user>:<label>
 #                                       another person's): its unit is stopped; its record stays, and it shows as not running
-# bosun clear                           forget the finished jobs of the three queues
+# bosun clear                           forget the finished jobs of the three queues, in History and their builds' logs too
 # bosun move <name> [before|after <name>]
 #                                       a waiting job to the front of its queue, or just before or after another;
 #                                       the jobs between keep their order; each move is a line in the watcher's log
@@ -53,7 +54,8 @@
 #                                       systemd-run --user scope with MemoryMax, and no swap, unless its command
 #                                       has a cap of its own (MemoryMax= or --memory). Each build keeps its own log,
 #                                       $BOSUN_ROOT/logs/b<id>.log: its output as it runs, and a file its command wrote
-#                                       with > copied in at its end; the log goes when the queue forgets the job
+#                                       with > copied in at its end, when it goes into Bosun's database (#187); the
+#                                       log goes when History no longer holds the build
 # bosun buildwait [--on ...] [--needs ...] <label> <command...>
 #                                       queue a heavy build and wait for it (for briefs); its exit status. It says the
 #                                       build's id on standard error, to read its log with bosun out b<id>
@@ -166,7 +168,9 @@
 # BOSUN_KEEP (finished jobs a queue keeps, the newest, 50), BOSUN_WEB_DIR (where the dashboard and eta.py are,
 # ~/.local/share/bosun/web), BOSUN_ROOT (the queues' sockets and the watcher's files, /var/tmp/bosun; the tests set it),
 # BOSUN_REPORTS (where the sessions write their reports, /var/tmp; the tests set it), BOSUN_USER (the user bosun run and
-# queue --mine take, id -un; the tests set it), BOSUN_RUN_POLL (seconds between two looks of bosun run, 1)
+# queue --mine take, id -un; the tests set it), BOSUN_RUN_POLL (seconds between two looks of bosun run, 1), BOSUN_DB
+# (Bosun's database, ~/.local/state/bosun/bosun.db, or $BOSUN_ROOT/web/bosun.db where BOSUN_ROOT is set: the watcher's
+# log and records, and the builds' logs, #187)
 set -u
 VERSION=dev  # install.sh writes the revision here
 ROOT=${BOSUN_ROOT:-/var/tmp/bosun}
@@ -357,13 +361,18 @@ tracker_of() {
   l_=$(printf '%s\n' "$TL" | awk -F '\t' -v l="${1%-*}" '$2 == l { print; exit }')
   [ -n "$l_" ] && tracker_fields "$l_"
 }
-# A file of the watcher's of an issue of the tracker in t_*: $1 what (assigned, blocked), $2 the number. The tracker
-# labelled issue keeps the names it had before trackers (assigned-<n>, blocked-<n>, which the ETA and the page read).
-state_of() { if [ "$t_label" = issue ]; then echo "$W/$1-$2"; else echo "$W/$t_label-$1-$2"; fi; }
+# What bosun keeps of what it did is in Bosun's database (#187, web/store.py), reached through web/history.py: the
+# watcher's log and records, and the log of each build that ended. Its exit is 2, said on standard error, where the
+# database cannot be read or written now; 1 where there is no such record.
+kept() { python3 "$WEB/history.py" "$@"; }
+# The name of a record of the watcher's of an issue of the tracker in t_*: $1 what (assigned, blocked), $2 the number. The
+# tracker labelled issue keeps the names it had before trackers (assigned-<n>, blocked-<n>, which the ETA and the page read).
+state_of() { if [ "$t_label" = issue ]; then echo "$1-$2"; else echo "$t_label-$1-$2"; fi; }
 # Whether the watcher acts on the issue of a session of the tracker in t_* (t_n its number): for issue-<n> always, as
 # before; for another tracker's label only where the watcher saw the issue assigned to the bot or bosun enqueue queued
-# it, so a session a person named so by hand (bosun-89) is never taken out of the queue, nor commented on.
-tracked() { [ "$t_label" = issue ] || [ -e "$(state_of assigned "$t_n")" ] || [ -e "$W/$t_label-$t_n.enqueued" ]; }
+# it, so a session a person named so by hand (bosun-89) is never taken out of the queue, nor commented on. Where the
+# database does not answer, it is not acted on.
+tracked() { [ "$t_label" = issue ] || kept has "$(state_of assigned "$t_n")" || kept has "$t_label-$t_n.enqueued"; }
 # The job that holds a session's name ($1), queued or running, as "queued as s47"; nothing where none. False where the
 # queue did not answer.
 holder() { h_=$(jobs "$S") || return 1
@@ -374,7 +383,7 @@ holder() { h_=$(jobs "$S") || return 1
 # by signal N", or an exit of 129 to 192 from bosun run-build's shell), timed out (124), not run (-1 with no signal), as
 # web/server.py's fault. $1 socket, $2 id, $3 label, $4 exit.
 build_end() {
-  if [ -n "$3" ] && grep -qF " $3: b$2 stopped by the owner" "$W/watch.log" 2>/dev/null; then echo stopped; return; fi
+  if [ -n "$3" ] && kept lines 2>/dev/null | grep -qF " $3: b$2 stopped by the owner"; then echo stopped; return; fi
   case $4 in
     -1) s=$(info "$1" "$2" | sed -n 's/^Exit status: killed by signal \([0-9]*\).*/\1/p')
         if [ -n "$s" ]; then echo "signal $s"; else echo "not run"; fi ;;
@@ -505,7 +514,7 @@ facts() {
   fl_=$(jobs "$S"); frc_=$?
   echo "N $(date +%s) $(q "$S" -S)"
   sed 's/^/L /' "$W/issues" 2>/dev/null
-  grep -E '^[^ ]+ [^ ]+: (started as s[0-9]+|finished)' "$W/watch.log" 2>/dev/null | sed 's/^/H /'
+  kept lines | grep -E '^[^ ]+ [^ ]+: (started as s[0-9]+|finished)' | sed 's/^/H /'
   [ "$frc_" = 0 ] && [ "${1:-}" = q ] && echo "S ok"
   printf '%s\n' "$fl_" | while read -r id state rest; do
     case $state in running|queued) ;; *) continue ;; esac
@@ -514,9 +523,9 @@ facts() {
     echo "J $state $label ${t:-0}"
     [ "${1:-}" = q ] && echo "Q $id $state ${t:-0} $(command_of "$state" "$rest")"
   done
-  for f in "$W"/blocked-*; do
-    [ -e "$f" ] || continue; n=${f##*-}
-    active "issue-$n" || echo "B issue-$n $(tr -d '#,' < "$f")"
+  kept items blocked- | while IFS="$TAB" read -r k_ v_; do
+    n=${k_#blocked-}; case $n in ''|*[!0-9]*) continue ;; esac
+    active "issue-$n" || echo "B issue-$n $(printf '%s\n' "$v_" | tr -d '#,')"
   done
   return "$frc_"
 }
@@ -542,7 +551,8 @@ redirect_of() { printf '%s\n' "$*" | sed -n 's/.*> *\(\/[^ ;&|)]*\).*/\1/p' | ta
 # The job of a build, run by tsp: the command, its output (standard output and error) kept in the build's own log as it
 # runs, and in tsp's output file. task-spooler gives a job no word of its id, so it is the running build whose pid is
 # this one's. Where the command wrote a file of its own with >, the file is copied into the log at its end, when this
-# run wrote it. The build ends as its command did.
+# run wrote it. At its end the log goes into Bosun's database (#187), and its file with it; where the database cannot
+# be written, the file stays, and is read as before. The build ends as its command did.
 run_build() {
   on=-; needs=-
   while :; do case ${1:-} in --on) on=$2; shift 2 ;; --needs) needs=$2; shift 2 ;; *) break ;; esac; done
@@ -576,13 +586,16 @@ run_build() {
     set -- bssh "$pl_host" "cd $(shq "$pl_co") && systemd-run --user --scope -q --unit=bosun-b$id ${cap}-- $(shq "$@")"
   fi
   log=$L/b$id.log; mark=$L/.b$id.start; st=$L/.b$id.exit
-  : > "$mark"; : > "$log"
+  : > "$mark"; : > "$log"; began=$(date +%s)
   { "$@" 2>&1; echo $? > "$st"; } | tee "$log"
   rc=$(cat "$st" 2>/dev/null); rm -f "$st"
   f=$(redirect_of "$@")
   if [ -n "$f" ] && [ -f "$f" ] && [ -s "$f" ] && [ -n "$(find "$f" -newer "$mark" 2>/dev/null)" ]; then
     { echo "bosun: the output the command wrote to $f:"; cat "$f"; } >> "$log"
   fi
+  find_job "$B" "$id"
+  kept build-in "$id" "${job_label:-}" "$began" "$log" ||
+    echo "bosun run-build: the log of b$id is kept in $log, as the database could not take it" >&2
   rm -f "$mark"
   return "${rc:-1}"
 }
@@ -663,9 +676,13 @@ stop() {
     [ -z "$job_host" ] || rsh "$job_host" "systemctl --user stop bosun-b$id.scope" ||
       echo "bosun stop: $j on $job_on ($job_host) could not be stopped there; it is stopped here" >&2
     q "$B" -k "$id" || return 1
+    began=$(stat -c %Y "$ROOT/logs/.b$id.start" 2>/dev/null) || began=$(date +%s)
     rm -f "$ROOT/logs/.b$id.waiting" "$ROOT/logs/.b$id.start" "$ROOT/logs/.b$id.exit"   # run-build's, killed with it
     f=$ROOT/logs/b$id.log
-    [ -f "$f" ] && printf 'bosun: stopped %s at %s (bosun stop)\n' "$who" "$(date -Is)" >> "$f"
+    if [ -f "$f" ]; then   # into the database, as the end of run-build would have put it (#187)
+      printf 'bosun: stopped %s at %s (bosun stop)\n' "$who" "$(date -Is)" >> "$f"
+      kept build-in "$id" "$job_label" "$began" "$f" || echo "bosun stop: the log of $j is kept in $f, as the database could not take it" >&2
+    fi
     log "$name: $j stopped $who: tsp -k; its log is kept"
     echo "stopped $j $name; its log is kept: bosun out $j"
     return 0
@@ -1052,8 +1069,10 @@ left_open() { lo_=1
 # The bot speaks on the issue as itself: $1 its account (a tracker's bot), then the words of gh.
 as_bot() { ab_=$1; shift; GH_TOKEN=$(gh auth token --user "$ab_") gh "$@"; }
 
-# The watcher. Each act is one line in $W/watch.log; with -n it is only printed.
-log() { if [ "$dry" = 1 ]; then echo "would: $*"; else echo "$(date -Is) $*" >> "$W/watch.log"; fi; }
+# The watcher. Each act is one line of its log, in Bosun's database (#187); with -n it is only printed. A line the
+# database cannot take is said on standard error instead (the journal, for the watcher's pass).
+log() { if [ "$dry" = 1 ]; then echo "would: $*"
+        else lg_="$(date -Is) $*"; kept log "$lg_" || echo "bosun: not in the watcher's log: $lg_" >&2; fi; }
 epoch() { date -d "$1" +%s 2>/dev/null || echo 0; }
 active() { jobs "${2:-$S}" | awk -v n="[$1]" '($2 == "running" || $2 == "queued") && index($0, n)' | grep -q .; }
 running() { jobs "$S" | awk -v n="[$1]" '$2 == "running" && index($0, n)' | grep -q .; }   # running, not queued
@@ -1099,7 +1118,9 @@ finished() { # $1 a session's label, $2 its start (epoch): its report is written
   return 1
 }
 # The issues of the tracker in t_* (#132): an issue assigned to its bot starts a piece, once for each assignment; a
-# blocked one waits. A ready pull request of a repository its work is built in that no longer merges with main is
+# blocked one waits. What was queued is kept in the database's records (#187): where they cannot be read, or the record
+# of a new assignment cannot be written before its session is queued, nothing is queued, and that is said on standard
+# error, so that an issue is never queued twice for want of its record. A ready pull request of a repository its work is built in that no longer merges with main is
 # brought up to date: its issue is queued, once for each head. A draft whose session runs in its window is told so there,
 # once for each head (#87); a draft with no running session waits for its next one, which brings main in before it is
 # made ready. Each line of the log names the repository.
@@ -1109,18 +1130,23 @@ watch_issues() {
     at=$(gh api "repos/$t_repo/issues/$n/events?per_page=100" \
       -q "[.[]|select(.event==\"assigned\" and .assignee.login==\"$t_bot\")|.created_at]|last // \"\"")
     af=$(state_of assigned "$n"); bf=$(state_of blocked "$n")
-    [ -n "$at" ] && [ "$(cat "$af" 2>/dev/null)" != "$at" ] || continue
+    [ -n "$at" ] || continue
+    was=$(kept get "$af"); rc_=$?
+    if [ $rc_ = 2 ]; then echo "bosun watch: $t_repo#$n: its record cannot be read; not queued" >&2; continue; fi
+    [ "$was" != "$at" ] || continue
     # One session an issue: one queued or running, by the watcher or by hand, is not queued again.
-    if active "$t_label-$n"; then [ "$dry" = 1 ] || echo "$at" > "$af"; continue; fi
+    if active "$t_label-$n"; then [ "$dry" = 1 ] || kept set "$af" "$at"; continue; fi
     open=$(gh api "repos/$t_repo/issues/$n/dependencies/blocked_by" -q '[.[]|select(.state=="open")|"#\(.number)"]|join(", ")' 2>/dev/null)
     if [ -n "$open" ]; then
-      [ "$(cat "$bf" 2>/dev/null)" = "$open" ] || log "$t_repo#$n: assigned to $t_bot, blocked by $open; waits"
-      [ "$dry" = 1 ] || echo "$open" > "$bf"
+      [ "$(kept get "$bf")" = "$open" ] || log "$t_repo#$n: assigned to $t_bot, blocked by $open; waits"
+      [ "$dry" = 1 ] || kept set "$bf" "$open"
       continue
     fi
+    if [ "$dry" = 1 ]; then log "$t_repo#$n: assigned to $t_bot; queued $t_label-$n"; continue; fi
+    # the record first: an issue whose record could not be kept is not queued, and is asked again on the next pass
+    kept set "$af" "$at" || { echo "bosun watch: $t_repo#$n: its record cannot be written; not queued" >&2; continue; }
     log "$t_repo#$n: assigned to $t_bot; queued $t_label-$n"
-    [ "$dry" = 1 ] && continue
-    "$0" enqueue "$t_name#$n" > /dev/null && { echo "$at" > "$af"; rm -f "$bf"; }
+    if "$0" enqueue "$t_name#$n" > /dev/null; then kept del "$bf"; else kept del "$af"; fi
   done
   for repo_ in $t_builds; do
     gh pr list -R "$repo_" --state open --json number,headRefName,headRefOid,isDraft,mergeable \
@@ -1129,7 +1155,7 @@ watch_issues() {
       n=$(printf '%s\n' "$br" | sed -n 's/^issue-\([0-9]*\)-.*/\1/p'); [ -n "$n" ] || continue
       s_=$t_label-$n
       if [ "$draft" = true ]; then
-        [ -e "$W/told-$pr-$head" ] && continue
+        kept has "told-$pr-$head"; k_=$?; [ $k_ = 1 ] || continue   # told, or not known
         running "$s_" || continue
         tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$s_" || continue
         log "$repo_ PR #$pr: no longer merges with main; told $s_"
@@ -1138,15 +1164,16 @@ watch_issues() {
         line="$line (never rebase), resolve keeping both sides, test, push, then wait for CI. A conflict whose right result"
         line="$line is not clear goes to the owner."
         tmux send-keys -t "watchbill:$s_" -l "$line" && tmux send-keys -t "watchbill:$s_" Enter &&
-          : > "$W/told-$pr-$head"
+          kept set "told-$pr-$head" ""
         continue
       fi
-      [ -e "$W/uplift-$pr-$head" ] && continue
+      kept has "uplift-$pr-$head"; k_=$?; [ $k_ = 1 ] || continue   # queued for it, or not known
       [ -z "$nob" ] || continue
       active "$s_" && continue
+      if [ "$dry" = 1 ]; then log "$repo_ PR #$pr: no longer merges with main; queued $s_ to bring main in"; continue; fi
+      kept set "uplift-$pr-$head" "" || { echo "bosun watch: $repo_ PR #$pr: its record cannot be written; not queued" >&2; continue; }
       log "$repo_ PR #$pr: no longer merges with main; queued $s_ to bring main in"
-      [ "$dry" = 1 ] && continue
-      "$0" enqueue "$t_name#$n" > /dev/null && : > "$W/uplift-$pr-$head"
+      "$0" enqueue "$t_name#$n" > /dev/null || kept del "uplift-$pr-$head"
     done
   done
 }
@@ -1374,6 +1401,11 @@ watch() {
   fi
   # What a boot lost comes back (#151), before anything is queued from GitHub: what is queued again is not queued twice.
   after_boot
+  # What was queued from the trackers is in Bosun's database (#187): where it does not answer, nothing is queued from them.
+  nodb=""
+  if [ "$dry" != 1 ] && ! kept ok; then
+    nodb=1; echo "bosun watch: Bosun's database cannot be read or written; what is assigned or requested is not queued on this pass" >&2
+  fi
   # A review session that finished before any pass saw it run (it failed at once, or was quick) has its request taken off
   # too (#151), where no job of its name waits or runs: one that does holds it till it starts. A boot empties the listing.
   jobs "$S" | while read -r id state rest; do
@@ -1422,6 +1454,7 @@ watch() {
         log "tracker $t_name: it has no command; nothing is queued from $t_repo (bosun tracker set $t_name command=...)"
       [ "$dry" = 1 ] || : > "$W/$t_name.nocommand"
     elif [ "$dry" != 1 ]; then rm -f "$W/$t_name.nocommand"; fi
+    [ -z "$nodb" ] || continue
     if [ "$t_issues" = on ]; then watch_issues; fi
     if [ "$t_reviews" = on ] && [ -z "$nob" ]; then watch_reviews; fi
   done 3<<EOF
@@ -1638,7 +1671,8 @@ EOF
          c_=$(printf '%s\n' "$e_cmd" | sed "s|{brief}|$f|g; s/{n}/$n/g; s|{repo}|$e_repo|g")
          sed "s/{n}/$n/g; s|{repo}|$e_repo|g" "$t" > "$f" &&
            id=$("$0" session "$name" ${e_needs:+--needs "$e_needs"} -- sh -c "$c_") || exit 1
-         [ "$e_label" = issue ] || : > "$W/$name.enqueued"   # the watcher acts on its issue (tracked)
+         [ "$e_label" = issue ] || kept set "$name.enqueued" "" ||   # the watcher acts on its issue (tracked)
+           echo "bosun enqueue: the database could not keep that $name was queued; the watcher leaves its issue alone" >&2
          echo "$id"
          gh issue view "$n" -R "$e_repo" --json assignees -q '.assignees[].login' | grep -qx "$e_bot" ||
            gh issue edit "$n" -R "$e_repo" --add-assignee "$e_bot" > /dev/null
@@ -1648,6 +1682,12 @@ EOF
        case $j in
          b*) case $id in ''|*[!0-9]*) echo "bosun out: b<id>, s<id> or p<id>" >&2; exit 2 ;; esac
              f=$ROOT/logs/b$id.log
+             # a build that ended: its log is in the database (#187)
+             if [ ! -f "$f" ]; then
+               o_=$(mktemp "${TMPDIR:-/tmp}/bosun-out.XXXXXX") || exit 1
+               if kept build-out "$id" > "$o_"; then tail -n 30 "$o_"; rm -f "$o_"; exit 0; fi
+               rm -f "$o_"
+             fi
              if [ ! -f "$f" ]; then   # a build queued before bosun kept logs: the file it wrote, else tsp's output file
                f=$(redirect_of "$(info "$B" "$id" | sed -n 's/^Command: //p')")
                [ -n "$f" ] && [ -f "$f" ] || f=$(q "$B" -o "$id")
@@ -1695,7 +1735,7 @@ EOF
            case ${1:-list} in list|add|set|drain|check|remove) bk "$@" ;;
              *) echo "bosun backend [add <name> <user@host>|set <name> <key=value>...|drain <name>|check <name>|remove <name>]" >&2; exit 2 ;;
            esac ;;
-  clear) q "$B" -C; q "$S" -C; q "$P" -C; prune_logs ;;
+  clear) q "$B" -C; q "$S" -C; q "$P" -C; prune_logs; kept clear ;;
   move) shift; usage='bosun move <name> [before|after <name>]'
         case $# in 1) move "$1" "" before ;;
           3) case $2 in before|after) move "$1" "$3" "$2" ;; *) echo "$usage" >&2; exit 2 ;; esac ;;

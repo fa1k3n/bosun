@@ -9,9 +9,10 @@ the settings of the resources and the Stop of a build or a session, which need t
 page is behind Cloudflare Access and web.env names the team, the application and the owners, an owner who is logged in there
 needs no token (#168, access.py); a device on the home network is given it by a code that works once. A waiting
 job's row in Queued is dragged to its place in its queue with the same token; the drop runs `bosun move`.
-It reads what bosun reads: the three task-spooler queues, the watcher's files in /var/tmp/bosun/watch (with what it keeps
-for the charts of quality in kpi/, see kpi.py),
-the sessions' reports (/var/tmp/wb-<n>-report.md for issue-<n>, /var/tmp/<label>-report.md for another), each build's log (/var/tmp/bosun/logs/b<id>.log, else task-spooler's output file
+It reads what bosun reads: the three task-spooler queues, the watcher's log and records in Bosun's database (#187), its
+files in /var/tmp/bosun/watch (with what it keeps for the charts of quality in kpi/, see kpi.py),
+the sessions' reports (/var/tmp/wb-<n>-report.md for issue-<n>, /var/tmp/<label>-report.md for another), each build's log
+(of one that ended, the database; of one that runs, /var/tmp/bosun/logs/b<id>.log; else task-spooler's output file
 of the job in /var/tmp/bosun, and nothing else: see buildlog.py), a session's window (tmux capture-pane), the plans' refs in the checkout, /etc/watchbill/organisation.yml,
 the token counts of Claude Code's transcripts (see Tokens below for what it reads of them), the plan's usage that
 `bosun statusline` keeps (/var/tmp/bosun/claude-limits.json) and the settings of the resources (~/.config/bosun/resources).
@@ -22,20 +23,22 @@ same table it reads the heavy builds that run outside the builds queue, which co
 session or planner round does, in a few words, and since when (#89, #153). It does nothing to the session.
 Every few seconds it reads the CPU time and memory of each running job's processes (#159, load.py), here and, for the jobs
 on a backend, over one ssh to it; a job's whole run is in memory, in at most 100 points (#162), while it runs, and kept in
-a database beside it (#166, store.py): its samples, and its line for good once it ended, for History.
+a database beside it (#166, store.py): its samples, and its line for good once it ended, for History; with each finished
+job as its queue listed it, so that History stays when a queue begins anew (#187).
 It changes no job itself: task-spooler is asked only with -l, -i, -p (a running job's pid, for outside.py and load.py) and -S, and a
 queue whose socket is not there is not asked at all (tsp would start a server for it). It shows its own version, which
 `bosun --version` gives, read once at its start (an install restarts it), and the watchbill package installed, which
 `rpm -q` gives, read again only when the rpm database has changed (#122). A Stop runs `bosun stop`, which does the stopping, and a drop `bosun move`. It writes the samples of the host and of the jobs
-to that database, ~/.local/state/bosun/bosun.db (BOSUN_DB), and, from its settings page with the token, ~/.config/bosun/resources; the watcher applies the slots
+and the finished jobs to that database, ~/.local/state/bosun/bosun.db (BOSUN_DB), reads into it once what was in files before
+(#187, store.read_in), and, from its settings page with the token, ~/.config/bosun/resources; the watcher applies the slots
 with tsp -S on its next pass. Settings → Trackers (#132) runs `bosun tracker`, writes a tracker's brief (only inside the
 config folder), and runs gh for Connect with GitHub (github.py), which never holds a token. A person's long-running jobs
 (#143) are read from their records and /proc (longjobs.py); their Stop runs `bosun stop l:<user>:<label>`, and Pin and
 Unpin write a record of their own, each with the token. Settings → Notifications (#158) keeps, with the token, the
-address of a browser's push service in ~/.config/bosun/push-subscriptions.json, and the key a push is signed with is
-made once there (push.py); the watcher's pass sends. Others ask for a notification too, by POST /api/notify with the token
+address of a browser's push service in the database (#187), and the key a push is signed with is made once in
+~/.config/bosun (push.py); the watcher's pass sends. Others ask for a notification too, by POST /api/notify with the token
 (#169): the server sends that push itself, holds the words in memory for the service worker, and writes one line with none of
-them to the watcher's log. Python's standard library only, but for that key and the check of an
+them to the watcher's log, in the database. Python's standard library only, but for that key and the check of an
 owner's login, which need python3-cryptography: without it the page runs, and says so.
 """
 import hashlib
@@ -82,10 +85,11 @@ REPORTS = os.environ.get('BOSUN_REPORTS', '/var/tmp')   # where the sessions wri
 BACKENDS_ROOT = ROOT   # where the backends' checks and the jobs' placements are recorded, under backends/ (#126)
 LOGS = ROOT + '/logs'   # each build's own log, b<id>.log, as `bosun run-build` writes it (#59)
 STATE_DIR = os.environ.get('BOSUN_WEB_STATE', ROOT + '/web')  # a trial may point it elsewhere
-# The database of the load (#166), outside /var/tmp, which is cleaned. A trial, which has a root or a state of its own, has a
-# database there too: only BOSUN_DB names another. Importing this file opens nothing: main() does.
-DB = os.path.abspath(os.path.expanduser(os.environ.get('BOSUN_DB') or (
-    STATE_DIR + '/bosun.db' if os.environ.get('BOSUN_ROOT') or os.environ.get('BOSUN_WEB_STATE') else '~/.local/state/bosun/bosun.db')))
+# Bosun's database (#166, #187), outside /var/tmp, which is cleaned. A trial, which has a root or a state of its own, has a
+# database there too: only BOSUN_DB names another (store.default_path). Importing this file opens nothing: main() opens the
+# batch's, and KEPT opens its own connection at its first act.
+DB = store.default_path()
+KEPT = store.Kept(DB)   # the watcher's log and records, History's rows and the builds' logs, read; a row or two written
 SOCKS = {q: f'{ROOT}/{q}.sock' for q in ('builds', 'sessions', 'plans')}
 CHECKOUT = os.environ.get('BOSUN_CHECKOUT', os.path.expanduser('~/Documents/github/watchbill'))
 SIZES = os.environ.get('BOSUN_SIZES', 'feature enhancement defect').split()
@@ -541,7 +545,31 @@ def parse_prs(text):
     return prs
 
 
-LOG = Reread(W + '/watch.log', eta.parse_log)
+class KeptLog:
+    """The watcher's log, from the database (#187): what was added since the last read is read, and parsed. Where the
+    database does not answer, what was read before is given, and that is said once."""
+    def __init__(self):
+        self.lock, self.src, self.n, self.value, self.told = threading.Lock(), None, 0, [], False
+
+    def get(self):
+        with self.lock:
+            if self.src is not KEPT:   # another database (a test's): read anew
+                self.src, self.n, self.value = KEPT, 0, []
+            try:
+                rows = KEPT.since(self.n)
+                self.told = False
+            except store.Unavailable as e:
+                if not self.told:
+                    self.told = True
+                    print(f"bosun web: the watcher's log cannot be read: {e}", file=sys.stderr)
+                return self.value
+            if rows:
+                self.n = rows[-1][0]
+                self.value = self.value + eta.parse_log('\n'.join(x for _, x in rows if isinstance(x, str)))
+            return self.value
+
+
+LOG = KeptLog()
 ISSUES = Reread(W + '/issues', eta.parse_issues)
 PRS = Reread(W + '/prs.tsv', parse_prs)
 REPORT_PRS = Reread(W + '/' + wait_rule.FILE, wait_rule.parse)   # the pull requests the waiting reports name (#99)
@@ -598,18 +626,15 @@ def pr_of(n):
 
 
 def blocked():
+    """The blocked pieces of the tracker labelled issue, as the watcher recorded them: {n: [its open blockers]}."""
     out = {}
     try:
-        names = os.listdir(W)
-    except OSError:
+        items = KEPT.items('blocked-')
+    except store.Unavailable:
         return out
-    for f in names:
-        if f.startswith('blocked-') and f[8:].isdigit():
-            try:
-                with open(os.path.join(W, f)) as fh:
-                    out[int(f[8:])] = [int(x) for x in re.findall(r'\d+', fh.read())]
-            except OSError:
-                pass
+    for k, v in items:
+        if k[8:].isdigit():
+            out[int(k[8:])] = [int(x) for x in re.findall(r'\d+', v)]
     return out
 
 
@@ -1372,6 +1397,50 @@ def read_queue(q):
     return jobs
 
 
+def kept_finished():
+    """History's rows the database holds (#187), as their queues listed them, each marked kept: [] where it does not answer."""
+    try:
+        return [dict(j, kept=True) for j in KEPT.finished() if j.get('queue') in SOCKS]
+    except store.Unavailable:
+        return []
+
+
+def with_kept(queues):
+    """The queues' jobs, and after them the finished jobs the database holds that a queue does not (it began anew, after a
+    boot or on another host), up to BOSUN_KEEP finished jobs a queue, the newest: History is the same whatever task-spooler
+    still holds."""
+    kept = kept_finished()
+    for q in SOCKS:
+        held = {j['id'] for j in queues[q]}
+        room = KEEP - sum(1 for j in queues[q] if j['state'] == 'finished')
+        more = [j for j in kept if j['queue'] == q and j['id'] not in held]
+        queues[q] = queues[q] + more[:max(0, room)]
+    return queues
+
+
+def kept_job(queue, ident):
+    """A finished job of History that the database alone holds; None where there is none."""
+    return next((j for j in kept_finished() if j['queue'] == queue and j['id'] == ident), None)
+
+
+_recorded = set()
+
+
+def record_finished():
+    """Each finished job of the queues, for History, into the database once (#187): its queue forgets it when its server
+    ends."""
+    if STORE is None:
+        return
+    for q in SOCKS:
+        for j in read_queue(q):
+            key = (q, j['id'], j.get('start'), j['label'])
+            if j['state'] == 'finished' and j.get('end') is not None and key not in _recorded:
+                if len(_recorded) > 5000:
+                    _recorded.clear()
+                _recorded.add(key)
+                STORE.finished(q, j)
+
+
 def logged_only(sessions, log):
     """The sessions the watcher's log saw end whose job the queue no longer keeps (past BOSUN_KEEP)."""
     in_tsp = {j['id'] for j in sessions}
@@ -1629,7 +1698,7 @@ def collect():
     """Everything the page shows, but the samples' longer ranges."""
     now = time.time()
     log, issues = LOG.get(), ISSUES.get()
-    queues, sl = {q: read_queue(q) for q in SOCKS}, slots()
+    queues, sl = with_kept({q: read_queue(q) for q in SOCKS}), slots()
     hist = eta.history(log)
     etas, held, meds = eta.forecast(int(now // 60 * 60), queues['sessions'], sl.get('sessions', 2), hist, issues,
                                     blocked(), SIZES)
@@ -1799,6 +1868,8 @@ def detail(queue, ident):
     else:
         jobs = tsp_jobs(queue) or []
         j = next((x for x in jobs if x['id'] == ident), None)
+        if j is None:
+            j = kept_job(queue, ident)   # one the queue no longer holds, of the database (#187)
         if j is None and queue == 'sessions':
             x = next((x for x in logged_sessions(log) if x['id'] == ident), None)
             if x:   # a session past BOSUN_KEEP: what the watcher's log holds of it
@@ -1807,6 +1878,8 @@ def detail(queue, ident):
             return None
         if 'logged' in j:
             info = {'start': j['logged']['start'], 'end': j['logged']['end']}
+        elif j.get('kept'):
+            info = {k: j.get(k) for k in ('start', 'end', 'enqueued', 'exit_status')}
         else:
             info = tsp_info(j) if j['state'] in ('running', 'finished', 'queued') else {}
             if j.get('waiting'):   # task-spooler's start is not the build's
@@ -1912,17 +1985,40 @@ WINDOW_LINES = 30   # the last lines of a session's window, as `bosun out s<id>`
 
 
 def log_source(j):
-    """The file a build's log is read from, and which: ('log', path), ('output', path), or (None, None). Only a file
-    of the logs folder, or task-spooler's output file in bosun's folder, is ever read; never a path a command names."""
-    p = buildlog.log_file(LOGS, j['id'])
+    """Where a build's log is read from, and which: ('log', path), ('output', path), or (None, None). Only a file
+    of the logs folder, or task-spooler's output file in bosun's folder, is ever read; never a path a command names.
+    A build that ended has its log in the database (#187), which log_bytes reads first."""
+    p = buildlog.log_file(LOGS, j['id']) if not j.get('kept') else None
     if p:
         return 'log', p
     p = buildlog.output_file(ROOT, j.get('out'))
     return ('output', p) if p else (None, None)
 
 
+def log_bytes(j):
+    """A build's log: (which, its bytes), or (None, None). One that ended is read from the database: of the builds of its
+    id, the one that started when it did (a queue begun anew gives its ids again); one that runs, or whose log the
+    database could not take, from its file."""
+    if j['state'] == 'finished':
+        start = j.get('start') if j.get('kept') else tsp_info(j).get('start')
+        try:
+            data = KEPT.build(j['id'], near=start)
+        except store.Unavailable:
+            data = None
+        if data is not None:
+            return 'log', data
+    src, path = log_source(j)
+    if not src:
+        return None, None
+    try:
+        with open(path, 'rb') as f:
+            return src, f.read()
+    except OSError:
+        return None, None
+
+
 def _job(queue, ident):
-    return next((x for x in tsp_jobs(queue) or [] if x['id'] == ident), None)
+    return next((x for x in tsp_jobs(queue) or [] if x['id'] == ident), None) or kept_job(queue, ident)
 
 
 def job_log(queue, ident, start=0):
@@ -1952,15 +2048,10 @@ def job_log(queue, ident, start=0):
         return d
     if j['state'] not in ('running', 'finished'):
         return d
-    src, path = log_source(j)
+    src, data = log_bytes(j)
     if not src:
         return d
-    try:
-        with open(path, 'rb') as f:
-            text = f.read().decode('utf-8', errors='replace')
-    except OSError:
-        return d
-    lines = text.split('\n')
+    lines = data.decode('utf-8', errors='replace').split('\n')
     if lines[-1] == '' or j['state'] == 'running':
         lines.pop()   # the end of the last line, or a line still being written
     a = buildlog.analyse(lines, failed=j['state'] == 'finished' and j.get('exit') not in (None, '0'))
@@ -1973,14 +2064,7 @@ def job_log(queue, ident, start=0):
 def log_raw(queue, ident):
     """A build's whole log, as it is; None where there is none."""
     j = _job(queue, ident) if queue == 'builds' else None
-    src, path = log_source(j) if j and j['state'] in ('running', 'finished') else (None, None)
-    if not src:
-        return None
-    try:
-        with open(path, 'rb') as f:
-            return f.read()
-    except OSError:
-        return None
+    return log_bytes(j)[1] if j and j['state'] in ('running', 'finished') else None
 
 
 # ---- who may act (#168): one question, asked by every act ----
@@ -2610,12 +2694,11 @@ def log_notice(auth, addr, went):
     """One line of the watcher's log for a notice taken: who asked, from where, and to how many browsers it went; never a word
     of the notice. It begins with words and no name before a colon, so no reader of the log takes it for a job's."""
     by = 'the token' if bearer(auth) else "an owner's login"
-    line = f"{datetime.now().astimezone().isoformat(timespec='seconds')} a notice by {by}, from {addr}, went to {went}\n"
+    line = f"{datetime.now().astimezone().isoformat(timespec='seconds')} a notice by {by}, from {addr}, went to {went}"
     try:
-        with open(W + '/watch.log', 'a', encoding='utf-8') as f:
-            f.write(line)
-    except OSError as e:
-        print(f'bosun web: a notice could not be logged: {type(e).__name__}', file=sys.stderr)
+        KEPT.append(line)
+    except store.Unavailable as e:
+        print(f'bosun web: a notice could not be logged: {e}', file=sys.stderr)
 
 
 def push_notice(auth, body, addr):
@@ -2813,6 +2896,7 @@ def store_pass():
                 SAMPLES.adopt()
                 STORE.fresh = False
         LOADS.save()
+        record_finished()
         kept = STORE.fuller()
         if kept:   # of a run sampled anew while the database could not be read, it has the part before
             LOADS.adopt(kept)
@@ -3143,7 +3227,8 @@ class Server(ThreadingHTTPServer):
 def main():
     global SAMPLES, STORE
     srv = Server((BIND, PORT), Handler)   # first: where the port is taken, nothing is begun
-    STORE = store.Store(DB, os.path.join(STATE_DIR, 'samples.jsonl'), store.days('BOSUN_LOAD_DAYS', 30), store.days('BOSUN_HOST_DAYS', 7))
+    STORE = store.Store(DB, os.path.join(STATE_DIR, 'samples.jsonl'), store.days('BOSUN_LOAD_DAYS', 30), store.days('BOSUN_HOST_DAYS', 7),
+                        root=ROOT, config=res.config_dir(), keep=KEEP)
     LOADS.store = STORE
     before = signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))   # systemd's stop: the last batch is written below
     try:

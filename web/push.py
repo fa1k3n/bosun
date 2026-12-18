@@ -6,15 +6,17 @@ the server keeps it. A push is a POST to the endpoint with no payload: the servi
 and when; the page's service worker (sw.js) then fetches the words from the page itself. The POST is signed (VAPID, RFC
 8292): a JWT of ES256, made with a key of Bosun's own, which the browser was given when it subscribed.
 
-Kept in ~/.config/bosun (BOSUN_CONFIG for the folder), each for this user alone (0600):
-  push-key.pem             the private key (P-256, PEM), made once, where it is first asked for. A new one ends every
-                           subscription, so a file that cannot be read is said, and never replaced
-  push-subscriptions.json  "subscriptions": the endpoints, each with when it was added and the rows of Waits for you it
-                           is still owed ("owes"); "rows": of each row sent, when it first was and whether a browser has
-                           taken it. Nothing is kept of a row that has left. The page's server adds a browser, the
-                           watcher's pass removes one its push service says is gone (404 or 410).
-                           push-subscriptions.lock keeps the two apart, held for a change of the file and never while a
-                           push is sent. A file that cannot be read is said, and never replaced
+Kept for this user alone (0600):
+  push-key.pem             in ~/.config/bosun (BOSUN_CONFIG for the folder), a setting and a secret: the private key
+                           (P-256, PEM), made once, where it is first asked for. A new one ends every subscription, so a
+                           file that cannot be read is said, and never replaced
+  the subscriptions        in Bosun's database (#187, store.py), its record push-subscriptions: "subscriptions": the
+                           endpoints, each with when it was added and the rows of Waits for you it is still owed ("owes");
+                           "rows": of each row sent, when it first was and whether a browser has taken it. Nothing is kept
+                           of a row that has left. The page's server adds a browser, the watcher's pass removes one its
+                           push service says is gone (404 or 410). Each change is one transaction of the database, never
+                           held while a push is sent. A record that cannot be read is said, and never replaced. The
+                           push-subscriptions.json of the settings folder, where they were before, is read in once and goes
 An endpoint is a secret of sorts: it is never printed, logged or put in an error's words.
 
 A notice (#169) is what another asks the page to push: a title, a message and an address. Notices holds the last of them, in
@@ -26,7 +28,6 @@ imported only where one is needed: without it the server and the watcher run as 
 """
 import base64
 import contextlib
-import fcntl
 import hashlib
 import http.client
 import ipaddress
@@ -47,10 +48,10 @@ from urllib.parse import urlsplit
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import resources as res  # noqa: E402  the settings' folder, ~/.config/bosun
+import store  # noqa: E402  the database the subscriptions are kept in (#187)
 
 KEY = 'push-key.pem'
-SUBSCRIPTIONS = 'push-subscriptions.json'
-LOCK = 'push-subscriptions.lock'
+SUBSCRIPTIONS = 'the push subscriptions'   # in an error's words
 NO_PACKAGE = 'python3-cryptography is not installed'
 SUBJECT = 'https://github.com/fa1k3n/bosun'   # whom a push service may turn to: the project, never a person
 EXPIRES = 12 * 3600   # seconds a signature holds; a service refuses one of more than 24 hours
@@ -144,68 +145,62 @@ def public_key():
 
 # ---- the subscriptions ----
 
-@contextlib.contextmanager
-def locked():
-    """One at a time changes the subscriptions, of the server's threads and the watcher."""
-    try:
-        os.makedirs(res.config_dir(), exist_ok=True)
-        fd = os.open(path(LOCK), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-    except OSError:
-        raise Trouble(f'{LOCK} cannot be written') from None
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
+def kept():
+    """The database, as BOSUN_DB names it now; push-subscriptions.json of the settings folder is read into it once."""
+    return store.Kept(config=res.config_dir())
 
 
-def read():
-    """The file, {'subscriptions': [{endpoint, added, owes}], 'rows': {id: {sent, taken}}}; empty where there is none."""
+def parse(text):
+    """The record, {'subscriptions': [{endpoint, added, owes}], 'rows': {id: {sent, taken}}}; empty where there is none."""
+    if text is None:
+        return {'subscriptions': [], 'rows': {}}
     try:
-        with open(path(SUBSCRIPTIONS), encoding='utf-8') as f:
-            d = json.load(f)
+        d = json.loads(text)
         subs, rows = d['subscriptions'], d.get('rows', {})
         if not (isinstance(subs, list) and isinstance(rows, dict) and all(isinstance(r, dict) for r in rows.values()) and
                 all(isinstance(x['endpoint'], str) and isinstance(x.get('owes', []), list) and
                     all(isinstance(i, str) for i in x.get('owes', [])) for x in subs)):
             raise ValueError
-    except FileNotFoundError:
-        return {'subscriptions': [], 'rows': {}}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise Trouble(f'{SUBSCRIPTIONS} cannot be read') from None
     return {'subscriptions': subs, 'rows': rows}
 
 
-def write(d):
-    """The file anew, whole: written beside it and moved over it, so a reader never sees half."""
+def dump(d):
     out = {'subscriptions': [{k: v for k, v in x.items() if k != 'owes' or v} for x in d['subscriptions']]}
     if d['rows']:
         out['rows'] = d['rows']
-    tmp = None
+    return json.dumps(out, separators=(',', ':'))
+
+
+def read():
     try:
-        fd, tmp = tempfile.mkstemp(prefix=SUBSCRIPTIONS + '.', dir=res.config_dir())   # 0600
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(out, f, indent=1)
-            f.write('\n')
-            f.flush()
-            os.fsync(f.fileno())   # a power cut leaves the old file or the new, never an empty one
-        os.replace(tmp, path(SUBSCRIPTIONS))
-    except OSError:
-        if tmp:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-        raise Trouble(f'{SUBSCRIPTIONS} cannot be written') from None
+        with kept() as k:
+            return parse(k.get(store.SUBSCRIPTIONS))
+    except store.Unavailable:
+        raise Trouble(f'{SUBSCRIPTIONS} cannot be read: the database does not answer') from None
 
 
 @contextlib.contextmanager
 def changed():
-    """The file as it is now, to be changed: written where it was, under the lock, so that no other's change is lost."""
-    with locked():
-        d = read()
-        was = json.dumps(d)
-        yield d
-        if json.dumps(d) != was:
-            write(d)
+    """The record as it is now, to be changed: written in the same transaction it was read in, so that no other's change
+    is lost."""
+    with kept() as k:
+        try:
+            k.run(lambda db: db.execute('BEGIN IMMEDIATE'))
+            row = k.run(lambda db: db.execute('SELECT value FROM records WHERE key = ?', (store.SUBSCRIPTIONS,)).fetchone())
+        except store.Unavailable:
+            raise Trouble(f'{SUBSCRIPTIONS} cannot be written: the database does not answer') from None
+        try:
+            d = parse(row[0] if row else None)
+            was = dump(d)
+            yield d
+            if dump(d) != was:
+                k.run(lambda db: db.execute('INSERT OR REPLACE INTO records VALUES (?, ?)', (store.SUBSCRIPTIONS, dump(d))))
+            k.run(lambda db: db.execute('COMMIT'))
+        except store.Unavailable:
+            raise Trouble(f'{SUBSCRIPTIONS} cannot be written: the database does not answer') from None
+        # anything else raised: closing the connection undoes the transaction
 
 
 def endpoints():

@@ -1,13 +1,28 @@
 #!/usr/bin/env python3
-"""The load of every job and of this host, kept in one SQLite database (#166), so that History has a job's line and graph
-after any restart. Python's standard library only. The server is its one writer; load.py and the server's samples give it
-what to keep, and go on from memory whatever becomes of it.
+"""Bosun's history, kept in one SQLite database (#166, #187): the load of every job and of this host, so that History has a
+job's line and graph after any restart, and all else Bosun keeps of what was done, so that a move to another host is this
+file and the settings folder (~/.config/bosun). Python's standard library only. The server writes the load and History in
+batches (Store); load.py and the server's samples give it what to keep, and go on from memory whatever becomes of it. Every
+other writer (bosun through history.py, push.py, the server's own acts) writes a row or two at a time through Kept, and waits
+WAIT seconds at most for another's lock.
 
   jobs      each run of a job: its queue and id (builds/7), its start and label, its line once it ended, and, for 30 days
             more, the buckets the line is made of (load.py), from which a running job goes on after a restart
   samples   each sample taken of it, at full rate: when, cores, bytes; for 30 days
   host      the host's samples, as JSON: at full rate for 7 days, then one an hour, the highest of it
-  meta      what was done once: samples.jsonl, where the host's samples were before, read in
+  meta      what was done once: samples.jsonl, where the host's samples were before, read in, and the files of #187
+  log       the watcher's log, a line a row, as it was written: "<ISO time> <name>: <words>"
+  records   the watcher's records of what it did, by name: assigned-<n> (when the issue was assigned to the bot, as the
+            watcher queued it), blocked-<n> (its open blockers), <label>-assigned-<n> and <label>-blocked-<n> of another
+            tracker, <label>-<n>.enqueued, told-<pr>-<head>, uplift-<pr>-<head>; and push-subscriptions, push.py's
+  builds    the log of each build that ended (bosun run-build puts it in at its end; while it runs it is a file), by its id,
+            its start and its label, for as long as History holds the build
+  finished  each finished job as its queue listed it, for History, which shows the newest BOSUN_KEEP of each queue: task-
+            spooler forgets them when its server ends, and a fresh BOSUN_ROOT has none
+
+What was in files before #187 is read in once into each database, as samples.jsonl was, said once, and the files are removed
+(read_in): the watcher's records and log of BOSUN_ROOT/watch, the logs of the builds that ended in BOSUN_ROOT/logs, and
+push-subscriptions.json of the settings folder.
 
 task-spooler's ids begin again when its server does, after a reboot, so a run is its queue and id, its start and its label
 together, never the id alone.
@@ -33,17 +48,26 @@ import sys
 import threading
 import time
 
-VERSION = 1          # of the schema, the file's user_version
+VERSION = 2          # of the schema, the file's user_version
 WRITE_EVERY = 30     # seconds between two batches
 WAITING = 100_000    # rows of a kind that wait at most for a database that cannot be written: more than a day of one job
 BUSY = 2             # seconds to wait for a lock of another program's (a person's sqlite3)
+WAIT = 5             # seconds a writer other than the server's batch waits for a lock; BOSUN_DB_WAIT sets another
 THIN_EVERY = 3600    # seconds between two looks for what is past its time
 SCHEMA = ('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)',
           'CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, job TEXT NOT NULL, start REAL NOT NULL, label TEXT NOT NULL, '
           'late REAL, ended REAL, buckets TEXT, line TEXT, UNIQUE (job, start, label))',
           'CREATE TABLE IF NOT EXISTS samples (job INTEGER NOT NULL, t REAL NOT NULL, cores REAL, mem INTEGER, '
           'PRIMARY KEY (job, t)) WITHOUT ROWID',
-          'CREATE TABLE IF NOT EXISTS host (t INTEGER PRIMARY KEY, data TEXT NOT NULL, thin INTEGER NOT NULL DEFAULT 0)')
+          'CREATE TABLE IF NOT EXISTS host (t INTEGER PRIMARY KEY, data TEXT NOT NULL, thin INTEGER NOT NULL DEFAULT 0)',
+          'CREATE TABLE IF NOT EXISTS log (n INTEGER PRIMARY KEY AUTOINCREMENT, line TEXT NOT NULL)',
+          'CREATE TABLE IF NOT EXISTS records (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+          'CREATE TABLE IF NOT EXISTS builds (id INTEGER NOT NULL, start REAL NOT NULL, label TEXT NOT NULL, ended REAL NOT NULL, '
+          'log BLOB NOT NULL, PRIMARY KEY (id, start, label))',
+          'CREATE TABLE IF NOT EXISTS finished (queue TEXT NOT NULL, id INTEGER NOT NULL, start REAL NOT NULL, label TEXT NOT NULL, '
+          'ended REAL, data TEXT NOT NULL, PRIMARY KEY (queue, id, start, label))')
+TABLES = {q.replace('IF NOT EXISTS ', '') for q in SCHEMA}
+KEEP = int(os.environ.get('BOSUN_KEEP', '50') or 50)   # the finished jobs of each queue History holds, as bosun's
 
 
 def days(name, default):
@@ -152,9 +176,105 @@ def is_corrupt(e):
     return isinstance(e, (Corrupt, UnicodeDecodeError)) or (code & 0xff in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB) if code is not None else False)
 
 
+def default_path():
+    """Where the database is: BOSUN_DB; else, for a trial with a root or a state of its own, bosun.db there (the server's
+    state folder, BOSUN_WEB_STATE or BOSUN_ROOT/web); else ~/.local/state/bosun/bosun.db, outside /var/tmp, which is cleaned."""
+    e = os.environ
+    state = e.get('BOSUN_WEB_STATE') or (e.get('BOSUN_ROOT') or '/var/tmp/bosun') + '/web'
+    return os.path.abspath(os.path.expanduser(e.get('BOSUN_DB') or (
+        state + '/bosun.db' if e.get('BOSUN_ROOT') or e.get('BOSUN_WEB_STATE') else '~/.local/state/bosun/bosun.db')))
+
+
+def default_root():
+    return os.environ.get('BOSUN_ROOT') or '/var/tmp/bosun'
+
+
+def default_config():
+    return os.environ.get('BOSUN_CONFIG') or os.path.expanduser('~/.config/bosun')
+
+
+# The watcher's records, by the names their files had in BOSUN_ROOT/watch (bosun's state_of, tracked, watch_issues).
+RECORD_RE = re.compile(r'(?:[A-Za-z0-9._-]+-)?(?:assigned|blocked)-\d+|[A-Za-z0-9._-]+-\d+\.enqueued|(?:told|uplift)-\d+-[0-9a-f]+')
+BUILD_LOG_RE = re.compile(r'b(\d{1,9})\.log')
+SUBSCRIPTIONS = 'push-subscriptions'   # push.py's record
+
+
+def _read(path, mode='r'):
+    with open(path, mode, **({} if 'b' in mode else {'encoding': 'utf-8', 'errors': 'replace'})) as f:
+        return f.read()
+
+
+def read_in(db, root=None, config=None):
+    """Read in, once into each database, what Bosun kept in files before #187: of root, the watcher's records and log
+    (root/watch) and the logs of the builds that ended (root/logs; one that runs has its mark .b<id>.start or .b<id>.waiting
+    beside it, and is put in by bosun run-build at its end); of config, push-subscriptions.json. In the transaction the
+    caller holds, with the marks in meta that each was done. Gives (what was read in, in words; the files to remove once
+    the transaction is written); a file that cannot be read is said, left as it is, and not asked again."""
+    done = {k for k, in db.execute("SELECT key FROM meta WHERE key IN ('watch', 'logs', 'push-subscriptions.json')")}
+    said, gone, now = [], [], int(time.time())
+    if root is not None and 'watch' not in done:
+        w = os.path.join(root, 'watch')
+        names = sorted(os.listdir(w)) if os.path.isdir(w) else []
+        recs = [n for n in names if RECORD_RE.fullmatch(n) and os.path.isfile(os.path.join(w, n))]
+        db.executemany('INSERT OR REPLACE INTO records VALUES (?, ?)',
+                       [(n, _read(os.path.join(w, n)).rstrip('\n')) for n in recs])
+        lines = _read(os.path.join(w, 'watch.log')).splitlines() if 'watch.log' in names else []
+        db.executemany('INSERT INTO log (line) VALUES (?)', [(x,) for x in lines if x.strip()])
+        db.execute("INSERT INTO meta VALUES ('watch', ?)",
+                   (f'read in from {w}: {len(recs)} records, {len(lines)} lines of the log, at {now}',))
+        gone += [os.path.join(w, n) for n in recs + (['watch.log'] if 'watch.log' in names else [])]
+        if recs or lines:
+            said.append(f"{len(recs)} records of the watcher and {len(lines)} lines of its log from {w}")
+    if root is not None and 'logs' not in done:
+        d = os.path.join(root, 'logs')
+        names = set(os.listdir(d)) if os.path.isdir(d) else set()
+        n = 0
+        for name in sorted(names):
+            m = BUILD_LOG_RE.fullmatch(name)
+            p = os.path.join(d, name)
+            if not m or f'.b{m.group(1)}.start' in names or f'.b{m.group(1)}.waiting' in names or not os.path.isfile(p):
+                continue
+            t = os.stat(p).st_mtime
+            db.execute('INSERT OR REPLACE INTO builds VALUES (?, ?, ?, ?, ?)', (int(m.group(1)), t, '', t, _read(p, 'rb')))
+            gone.append(p)
+            n += 1
+        db.execute("INSERT INTO meta VALUES ('logs', ?)", (f'read in from {d}: {n} logs of builds, at {now}',))
+        if n:
+            said.append(f'{n} logs of builds that ended from {d}')
+    if config is not None and 'push-subscriptions.json' not in done:
+        p = os.path.join(config, 'push-subscriptions.json')
+        how = 'none there'
+        if os.path.exists(p):
+            try:
+                d = json.loads(_read(p))
+                if not isinstance(d, dict) or not isinstance(d.get('subscriptions'), list):
+                    raise ValueError
+                db.execute('INSERT OR REPLACE INTO records VALUES (?, ?)', (SUBSCRIPTIONS, dumps(d)))
+                gone += [p, os.path.join(config, 'push-subscriptions.lock')]
+                how = f"{len(d['subscriptions'])} subscriptions"
+                said.append(f'the push subscriptions from {p}')
+            except (OSError, ValueError, RecursionError):
+                how = 'it cannot be read, and is left as it is'
+                said.append(f'not {p}: it cannot be read, and is left as it is')
+        db.execute("INSERT INTO meta VALUES ('push-subscriptions.json', ?)", (f'read in: {how}, at {now}',))
+    return said, gone
+
+
+def remove(paths):
+    for p in paths:
+        try:
+            os.remove(p)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            print(f'bosun: {p} was read in, and cannot be removed: {e}', file=sys.stderr)
+
+
 class Store:
-    def __init__(self, path, jsonl=None, load_days=30, host_days=7, say=lambda s: print(s, file=sys.stderr)):
+    def __init__(self, path, jsonl=None, load_days=30, host_days=7, say=lambda s: print(s, file=sys.stderr), root=None,
+                 config=None, keep=KEEP):
         self.path, self.jsonl, self.load_days, self.host_days, self.say = path, jsonl, load_days, host_days, say
+        self.root, self.config, self.keep = root, config, keep   # what is read in once (read_in); History's rows a queue
         self.db, self.inode = None, None
         self.lock = threading.RLock()     # the connection's: held while it is read or written
         self.held, self.closed = None, False   # the lock file, which says that this Bosun writes
@@ -166,6 +286,7 @@ class Store:
         self.jobs = {}                    # (job, run) -> the newest of it: {'late', 'buckets', 'line', 'ended'}
         self.samples = []                 # ((job, run), when, cores, bytes)
         self.host_rows = []
+        self.done = {}                    # (queue, id, start, label) -> (ended, the job as its queue listed it)
 
     # ---- the file ----
     def open(self):
@@ -236,27 +357,34 @@ class Store:
         for q in SCHEMA:
             db.execute(q)
         made = {q for q, in db.execute("SELECT sql FROM sqlite_master WHERE type = 'table'")}
-        if not {q.replace('IF NOT EXISTS ', '') for q in SCHEMA} <= made:   # a name in the schema is a value too
+        if not TABLES <= made:   # a name in the schema is a value too
             raise Corrupt('its tables are damaged') if version else sqlite3.NotSupportedError("it is not Bosun's")
-        self._read_in(db)
+        gone = self._read_in(db)
+        said, more = read_in(db, self.root, self.config)
         db.execute(f'PRAGMA user_version = {VERSION}')
         db.execute('COMMIT')
+        remove(gone + more)
         self.fresh = True
         if not st.st_size and not self.told:
             self.say(f'bosun web: the load is kept in {self.path}, a new database')
+        if said:
+            self.say(f"bosun web: read into {self.path}: {'; '.join(said)}; those files are removed")
 
     def _read_in(self, db):
         """Read samples.jsonl in, once into each database: its rows and that it was done are one transaction, so a crash half way leaves none of
-        it. The file is left as it is."""
-        if self.jsonl is None or db.execute("SELECT 1 FROM meta WHERE key = 'samples.jsonl'").fetchone():
-            return
+        it. The file is removed once that is written (#187), and so is one a database has read in before: what to remove."""
+        if self.jsonl is None:
+            return []
+        if db.execute("SELECT 1 FROM meta WHERE key = 'samples.jsonl'").fetchone():
+            return [self.jsonl] if os.path.exists(self.jsonl) else []
         try:
             rows = [(int(s['t']), dumps(s)) for s in self.file()]
         except OSError as e:   # asked again at the next start
             self.say(f'bosun web: {e}; its samples are not read in')
-            return
+            return []
         db.executemany('INSERT OR IGNORE INTO host (t, data) VALUES (?, ?)', rows)
         db.execute("INSERT INTO meta VALUES ('samples.jsonl', ?)", (f'read in, {len(rows)} samples, at {int(time.time())}',))
+        return [self.jsonl] if os.path.exists(self.jsonl) else []
 
     def file(self, since=0):
         """The samples of samples.jsonl; none where there is no such file."""
@@ -346,6 +474,11 @@ class Store:
         with self.waits:
             self.host_rows.append(s)
 
+    def finished(self, queue, job):
+        """Keep a finished job for History, as its queue listed it, with its start and end (server.read_queue)."""
+        with self.waits:
+            self.done[(queue, job['id'], job.get('start') or 0, job.get('label') or '')] = (job.get('end'), dumps(job))
+
     def flush(self):
         """Write what waits, as one transaction: whether that is done. What could not be written waits on."""
         with self.lock:
@@ -353,15 +486,16 @@ class Store:
                 self._drop()
                 self._say(f'{self.path} is gone; a new one is begun')
             with self.waits:
-                jobs, samples, hosts = dict(self.jobs), list(self.samples), list(self.host_rows)
+                jobs, samples, hosts, done_ = dict(self.jobs), list(self.samples), list(self.host_rows), dict(self.done)
 
             left = {}
 
             def write(db):
-                if jobs or samples or hosts:
+                if jobs or samples or hosts or done_:
                     db.execute('BEGIN IMMEDIATE')
                     left.update(self._fuller(db, jobs))
                     self._write(db, {k: p for k, p in jobs.items() if k not in left}, samples, hosts)
+                    self._write_done(db, done_)
                     db.execute('COMMIT')
                 return True
             done = self._do(write, False)
@@ -371,8 +505,13 @@ class Store:
                         if k not in left and self.jobs.get(k) is v:
                             del self.jobs[k]
                     del self.samples[:len(samples)], self.host_rows[:len(hosts)]
+                    for k, v in done_.items():
+                        if self.done.get(k) is v:
+                            del self.done[k]
                 else:   # the oldest go
                     del self.samples[:-WAITING], self.host_rows[:-WAITING]
+                    for k in list(self.done)[:-WAITING]:
+                        del self.done[k]
                     for k in list(self.jobs)[:-WAITING]:
                         del self.jobs[k]
             if done:
@@ -430,6 +569,16 @@ class Store:
             ids[key] = row and row[0]
         db.executemany('INSERT OR IGNORE INTO samples VALUES (?, ?, ?, ?)', [(ids[k], *s) for k, *s in samples if ids[k] is not None])
         db.executemany('INSERT OR REPLACE INTO host (t, data) VALUES (?, ?)', [(int(s['t']), dumps(s)) for s in hosts])
+
+    def _write_done(self, db, done_):
+        """History's rows, and of each queue the newest keep of them alone, by their end."""
+        if not done_:
+            return
+        db.executemany('INSERT OR REPLACE INTO finished VALUES (?, ?, ?, ?, ?, ?)',
+                       [(*k, ended, data) for k, (ended, data) in done_.items()])
+        for q in {k[0] for k in done_}:
+            db.execute('DELETE FROM finished WHERE queue = ? AND rowid NOT IN (SELECT rowid FROM finished WHERE queue = ? '
+                       'ORDER BY ended DESC, id DESC LIMIT ?)', (q, q, self.keep))
 
     # ---- what is read back ----
     def unfinished(self):
@@ -510,5 +659,165 @@ class Store:
                     one = merged(rows)
                     db.execute('INSERT INTO host VALUES (?, ?, 1)', (int(one['t']), dumps(one)))
             db.execute('COMMIT')
+        def builds(db):   # the logs of the builds that History holds, the newest keep
+            db.execute('DELETE FROM builds WHERE rowid NOT IN (SELECT rowid FROM builds ORDER BY ended DESC LIMIT ?)', (self.keep,))
         self._do(jobs, None)   # each a transaction of its own: one that fails is not in the way of the other
         self._do(host, None)
+        self._do(builds, None)
+
+
+# ---- every writer but the server's batch ----
+
+class Unavailable(Exception):
+    """The database cannot be read or written now: why, in words that name the file."""
+
+
+class Kept:
+    """The database for every program but the server's batch: bosun through history.py, push.py, the server's reads and
+    its own acts. A row or two at a time, each act a transaction of its own, waiting WAIT seconds for another's lock. It
+    makes the database where there is none, and reads in once what root and config held before (read_in), but never
+    moves a file aside: a file that is corrupt, of a later Bosun, or that cannot be read or written is Unavailable, which
+    its caller says, and the server's Store deals with. Its connection is opened at the first act and kept."""
+
+    def __init__(self, path=None, root=None, config=None, say=lambda s: print(s, file=sys.stderr), wait=None):
+        self.path = path or default_path()
+        self.root, self.config, self.say = root, config, say
+        self.wait = wait if wait is not None else days('BOSUN_DB_WAIT', WAIT)
+        self.db = None
+        self.lock = threading.RLock()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+    def close(self):
+        with self.lock:
+            db, self.db = self.db, None
+            if db is not None:
+                try:
+                    db.close()
+                except sqlite3.Error:
+                    pass
+
+    def _open(self):
+        if self.db is not None:
+            return self.db
+        if not os.path.exists(self.path):
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))   # for its user alone
+        db = sqlite3.connect(self.path, timeout=self.wait, isolation_level=None, check_same_thread=False)
+        try:
+            db.text_factory = text
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            if version > VERSION:
+                raise sqlite3.NotSupportedError(f'it is of a later Bosun (schema {version})')
+            sources = ({'watch', 'logs'} if self.root is not None else set()) | \
+                ({'push-subscriptions.json'} if self.config is not None else set())
+            todo = version < VERSION or bool(sources - {k for k, in db.execute(
+                "SELECT key FROM meta WHERE key IN ('watch', 'logs', 'push-subscriptions.json')")})
+            if todo:
+                if version < VERSION:
+                    db.execute('PRAGMA journal_mode = WAL')
+                db.execute('BEGIN IMMEDIATE')
+                for q in SCHEMA:
+                    db.execute(q)
+                if not TABLES <= {q for q, in db.execute("SELECT sql FROM sqlite_master WHERE type = 'table'")}:
+                    raise sqlite3.NotSupportedError("its tables are not Bosun's")
+                said, gone = read_in(db, self.root, self.config)
+                if version < VERSION:
+                    db.execute(f'PRAGMA user_version = {VERSION}')
+                db.execute('COMMIT')
+                remove(gone)
+                if said:
+                    self.say(f"bosun: read into {self.path}: {'; '.join(said)}; those files are removed")
+            db.execute('PRAGMA synchronous = NORMAL')
+        except BaseException:
+            db.close()
+            raise
+        self.db = db
+        return db
+
+    def run(self, act):
+        """What act gives of the database, opened where it is not; Unavailable where it cannot be read or written."""
+        with self.lock:
+            try:
+                return act(self._open())
+            except (sqlite3.Error, OSError, UnicodeDecodeError) as e:
+                self.close()   # a transaction half done is undone
+                raise Unavailable(f'{self.path}: {e}') from None
+
+    def transaction(self, act):
+        """act(db) in one transaction of its own, which is written where it returns, and undone where it raises."""
+        def go(db):
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                out = act(db)
+            except BaseException:
+                db.execute('ROLLBACK')
+                raise
+            db.execute('COMMIT')
+            return out
+        return self.run(go)
+
+    # the watcher's log
+    def append(self, line):
+        self.run(lambda db: db.execute('INSERT INTO log (line) VALUES (?)', (line,)))
+
+    def since(self, n=0):
+        """The lines of the log after the n-th: [(n, line)], the oldest first."""
+        return self.run(lambda db: db.execute('SELECT n, line FROM log WHERE n > ? ORDER BY n', (n,)).fetchall())
+
+    def lines(self):
+        return [x if isinstance(x, str) else '' for _, x in self.since()]
+
+    # the records, by name
+    def get(self, key):
+        row = self.run(lambda db: db.execute('SELECT value FROM records WHERE key = ?', (key,)).fetchone())
+        return row[0] if row and isinstance(row[0], str) else None
+
+    def set(self, key, value):
+        self.run(lambda db: db.execute('INSERT OR REPLACE INTO records VALUES (?, ?)', (key, value)))
+
+    def delete(self, *keys):
+        self.run(lambda db: db.executemany('DELETE FROM records WHERE key = ?', [(k,) for k in keys]))
+
+    def items(self, prefix=''):
+        """The records whose name begins so, by name: [(name, value)]."""
+        return [(k, v) for k, v in self.run(lambda db: db.execute(
+            'SELECT key, value FROM records WHERE substr(key, 1, ?) = ? ORDER BY key', (len(prefix), prefix)).fetchall())
+            if isinstance(k, str) and isinstance(v, str)]
+
+    # the builds' logs
+    def put_build(self, ident, start, label, ended, data):
+        self.run(lambda db: db.execute('INSERT OR REPLACE INTO builds VALUES (?, ?, ?, ?, ?)', (ident, start, label, ended, data)))
+
+    def build(self, ident, near=None):
+        """The log of build <ident>, as bytes: of the builds of that id (a queue begun anew gives its ids again), the one that
+        started nearest to near, within a day of it, else the newest; None where there is none."""
+        rows = self.run(lambda db: db.execute('SELECT start, ended, log FROM builds WHERE id = ?', (ident,)).fetchall())
+        if near is not None:
+            rows = [r for r in rows if number(r[0]) and abs(r[0] - near) <= 86400]
+        if not rows:
+            return None
+        if near is None:
+            row = max(rows, key=lambda r: r[1] if number(r[1]) else 0)
+        else:
+            row = min(rows, key=lambda r: abs(r[0] - near))
+        data = row[2]
+        return data if isinstance(data, bytes) else data.encode() if isinstance(data, str) else None
+
+    # History's rows
+    def finished(self):
+        """The finished jobs History holds, as their queues listed them, the newest first."""
+        out = []
+        for q, data in self.run(lambda db: db.execute('SELECT queue, data FROM finished ORDER BY ended DESC').fetchall()):
+            j = loads(data)
+            if isinstance(j, dict) and j.get('queue') == q and isinstance(j.get('id'), int) and isinstance(j.get('label'), str):
+                out.append(j)
+        return out
+
+    def forget(self):
+        """bosun clear: the finished jobs and the builds' logs."""
+        self.transaction(lambda db: (db.execute('DELETE FROM finished'), db.execute('DELETE FROM builds')))

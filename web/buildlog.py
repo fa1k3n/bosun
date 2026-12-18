@@ -1,8 +1,9 @@
 """A build's log, as the dashboard shows it (#59): where it may be read from, what failed (first), and its sections.
 
-A build's log is /var/tmp/bosun/logs/b<id>.log, which `bosun run-build` writes as the build runs; where there is none (a
-build queued before bosun kept logs), task-spooler's output file of the job, in bosun's folder. Nothing else is read: a
-path is resolved, links and all, and must be a file of that folder. Python's standard library only.
+A build's log is /var/tmp/bosun/logs/b<id>.log, which `bosun run-build` writes as the build runs, and puts into Bosun's
+database as it ends (#187: the server reads it there, store.Kept.build); where there is neither (a build queued before
+bosun kept logs), task-spooler's output file of the job, in bosun's folder. No other file is read: a path is resolved, links
+and all, and must be a file of that folder. Python's standard library only.
 """
 import os
 import re

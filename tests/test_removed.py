@@ -29,6 +29,10 @@ NOT_REMOVED = (f'{T} issue-543: fa1k3n-bot is no longer assigned to example/repo
                f'{T} plan-21: p4 stopped by the owner, from the command line: taken out of the queue\n')
 # s51 issue-13 is queued in the samples: a line of a removal that did not happen (a watcher before #91 logged first)
 STILL_QUEUED = f'{T} issue-13: taken out of the queue (s51): example/repo#13 is closed\n'
+# a removal line, then the same session started and finished (#91 review, f1)
+STARTED_AFTER = ('2026-12-09T09:50:00+00:00 issue-600: taken out of the queue (s95): example/repo#600 is closed\n'
+                 '2026-12-09T09:50:01+00:00 issue-600: started as s95; said [started] on #600\n'
+                 '2026-12-09T10:20:00+00:00 issue-600: finished; closed its window\n')
 REASONS = {83: 'removed: fa1k3n-bot is no longer assigned to example/repo#539',
            84: 'removed: example/repo#540 is closed',
            85: 'removed: stopped by the owner, from the page at 10.0.0.5',
@@ -130,6 +134,25 @@ class Page(unittest.TestCase):
     def test_a_session_logged_twice_is_one_row(self):
         with mock.patch.object(server.LOG, 'get', lambda: eta.parse_log(CLOSED + CLOSED)):
             self.assertEqual([x['id'] for x in server.removed_sessions(server.LOG.get())], [84])
+
+    def test_a_removal_logged_before_a_session_that_then_started_is_no_removal(self):
+        # a watcher before #91 logged before tsp -r, which fails where the job has just started: the session ran, and
+        # once the queue no longer keeps it (past BOSUN_KEEP) it is one row, finished, never also removed
+        log = eta.parse_log(STARTED_AFTER)
+        back = on_samples()
+        try:
+            with mock.patch.object(server.LOG, 'get', lambda: log), mock.patch('time.time', return_value=NOW):
+                server._info_cache.clear()
+                rows = [r for r in server.collect()['history'] if (r['queue'], r['id']) == ('sessions', 95)]
+                started = server.detail('sessions', 95)
+            with mock.patch.object(server.LOG, 'get', lambda: log[:2]), mock.patch('time.time', return_value=NOW):
+                unfinished = server.detail('sessions', 95)   # it started, and the log has not seen it end
+        finally:
+            back()
+        self.assertEqual([(r['outcome'], r.get('state')) for r in rows], [(None, None)])
+        self.assertEqual(server.removed_only([], log), [])
+        self.assertEqual((started['state'], started['outcome']), ('finished', None))
+        self.assertIsNone(unfinished)   # the log says it started: it was not taken out
 
     def test_a_removed_session_never_waits_for_you(self):
         self.assertIsNone(self.rows[('sessions', 83)].get('waits'))

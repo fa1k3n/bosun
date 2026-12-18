@@ -1509,6 +1509,8 @@ function resourceBody(r) {
       ['A job needs', `${r.need.memory_gb} GiB, ${r.need.cores} core${r.need.cores === 1 ? '' : 's'}`]];
     const outs = (r.outside || []).length;
     if (outs && r.name === 'builds') facts.push(['Outside the queue', `${outs} heavy build${outs === 1 ? '' : 's'} run${outs === 1 ? 's' : ''} on the host that the builds queue did not start; each takes a slot, and a build of the queue waits for room beside ${outs === 1 ? 'it' : 'them'}.`]);
+    // the cores the sessions outside use are taken from the host before the builds' and plans' slots are fitted too
+    if (r.name !== 'sessions' && outsideCores(state.resources || [])) facts.push(['Sessions outside', `${esc(outsideHolds(state.resources || []))}, taken from the host before the slots are fitted: they may leave this queue fewer slots (bosun says which).`]);
     else if (outs) facts.push(['Outside the queue', `${r.outside.length} session${r.outside.length === 1 ? '' : 's'} run on the host that no queue started; each is shown in a slot, and holds what it uses, its memory and, but a suspended one, the cores it uses now, taken from the host before the slots are fitted: ${esc(outsideHolds(state.resources || []))}. ${r.room != null ? `Room beside them: ${r.room} slot${r.room === 1 ? '' : 's'}.` : ''}`]);
   } else facts = [['Capacity', '1 job at a time']];
   if (r.warning) facts.unshift(['Warning', `${badge(r.warning)} <span class="whitespace-pre-line ${r.warning.level === 'over' ? 'text-red-300' : 'text-yellow-200'}">${esc(r.warning.text)}</span>`]);
@@ -1520,12 +1522,17 @@ function resourceBody(r) {
     h3(`Waiting (${r.waiters.length})`) + table(['Kind', 'Activity', 'Needs', ''], r.waiters.map((h) => holderRow(h, needCol(h))), 'Nothing waits for it.') +
     `<div class="mb-1.5 mt-5 flex items-center justify-between"><span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Use over time</span><span class="flex gap-1">${rangeButtons()}</span></div>` + useChart(r);
 }
-// What the sessions outside hold, from the needs of their rows in the memory and cores resources (#150): what each
-// uses; the cores together as the fit counts them, whole, half up; the memory as they use it.
+// The cores the sessions outside hold as the fit counts them: each one's whole cores, half up, added.
+function outsideCores(rs) {
+  return ((rs.find((r) => r.name === 'cores') || {}).holders || []).filter((h) => h.queue === 'outside' && h.need != null)
+    .reduce((a, h) => a + Math.round(h.need), 0);
+}
+// What the sessions outside hold, from the needs of their rows in the memory and cores resources: the cores as the fit
+// counts them, the memory as they use it.
 function outsideHolds(rs) {
-  const outs = (name) => ((rs.find((r) => r.name === name) || {}).holders || []).filter((h) => h.queue === 'outside' && h.need != null);
-  const n = outs('memory').length, k = Math.round(outs('cores').reduce((a, h) => a + h.need, 0));
-  const m = outs('memory').reduce((a, h) => a + h.need, 0);
+  const mem = ((rs.find((r) => r.name === 'memory') || {}).holders || []).filter((h) => h.queue === 'outside' && h.need != null);
+  const n = mem.length, k = outsideCores(rs);
+  const m = mem.reduce((a, h) => a + h.need, 0);
   return `${n} session${n === 1 ? '' : 's'} outside the queues hold${n === 1 ? 's' : ''} ${k} core${k === 1 ? '' : 's'} and ${m.toFixed(1)} GiB`;
 }
 function renderResourcePane() {

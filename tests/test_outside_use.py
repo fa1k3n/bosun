@@ -92,8 +92,10 @@ class Fit(unittest.TestCase):
         # still fits beside them: no slot is given up, never four
         c = res.parse('sessions_cores=0.25\nsessions_slots=4\n')
         self.assertEqual(res.fits(c, *NUC, [(0.3, 0.5)])['sessions'], 4)
-        self.assertEqual(res.fits(c, *NUC, [(0.3, 1.6)])['sessions'], 4)   # two cores: 4 + 1 + 1 + 2 = 8, one past
-        self.assertEqual(res.fits(c, *NUC, [(0.3, 2.0), (0.3, 0.6)])['sessions'], 0)
+        self.assertEqual(res.fits(c, *NUC, [(0.3, 1.2)])['sessions'], 4)   # still one core
+        # two cores: 4 + 1 + 1 + 2 = 8, one past the 7; the four quarter-core sessions make that core
+        self.assertEqual(res.fits(c, *NUC, [(0.3, 1.6)])['sessions'], 0)
+        self.assertEqual(res.fits(c, *NUC, [(0.3, 1.6), (0.3, 0.1)])['sessions'], 0)
 
 
 class Held(unittest.TestCase):

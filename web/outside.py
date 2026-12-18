@@ -34,7 +34,10 @@ with its memory, and takes no slot: it is a model's server, used by a session, n
 The cores used now are the CPU time a tree added over a while, a rate, so one read of the table does not tell them.
 resources.py's slots, room and why, and backends.py, run once and end: they read the table twice, SAMPLE seconds apart
 (sample), and only where a session runs outside, so the watcher's pass and bosun's commands wait that second only then.
-A second shows a compile or a test run at work; the slots then hold for the watcher's next pass. Nothing is kept
+A second shows a compile or a test run at work; the slots then hold for the watcher's next pass. A second is noisy
+(a session streaming an answer uses a quarter of a core): resources.py rounds each session's cores on its own, so only
+one that uses half a core or more of its own takes a core. A build placed on this machine alone, beside no heavy build
+outside, is not sampled: the watcher set its slots. Nothing is kept
 between runs. The server, which runs on, takes the rate between its own passes instead, at least RATE_GAP seconds
 apart (Tracker), and before its second pass of a session the average of the session's life.
 

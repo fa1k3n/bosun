@@ -250,22 +250,27 @@ runs of a role there is no bar and no ETA. Other outside commands (a `claude`, a
 
 They are counted by what they use (#150), not by a session's need. Each session outside is shown in a slot of the
 sessions queue ("outside") in the resource boxes, and what it uses is taken from the host before the slots are fitted:
-the resident memory of its tree, and the cores its tree uses now, the CPU time it added over a second (the watcher's
-pass, `bosun`, `room` and the placing of a session read `/proc` twice, a second apart, and only where a session runs
-outside; the dashboard takes it between its own passes). A suspended one holds its memory but not its cores. What they
-use together is rounded to whole GiB and whole cores, half up: an idle Claude session, waiting on its model, uses a few
-per cent of a core and a few hundred MiB, and two of them leave the slots as they are with none outside, where the
-defaults fill the cores exactly (on 8 threads, a build's 4, two sessions' and a planner round's fill the 7 left). One
-that builds on its own, outside the builds queue, lowers the slots by the cores it uses. Where the queues' one slot each
-no longer fits beside them, the sessions queue gives its slots up, down to none; a count set by hand gives up a slot for
-each session's cores they use. `bosun` says, under "outside the queues", which queue has fewer slots than with none of
-them and what they hold ("sessions: 1 slot, not 2: 2 sessions outside the queues hold 3 cores and 0.4 GiB"), as `room`
-does when a session must wait and the dashboard in the sessions' slots; there each one's need, in memory and cores, is
-what it uses. As task-spooler keeps one slot at least, a session of the queue that starts while there is no room waits
-before its window opens, and says so once in the watcher's log (`resources.py room`). An Ollama runner is shown with its
-memory and takes no slot: it is a model's server, not a session. The sessions queue warns of a session outside that has
-run longer than the longest session or planner round of the queues' history, that has been suspended over 10 minutes, or
-that has added no CPU time for an hour (the last two from what the dashboard has seen since it started).
+the resident memory of its tree, and the cores its tree uses now, the CPU time it added over a second. `/proc` is read
+twice, a second apart, and only where a session runs outside, by the watcher's pass, `bosun` (its listing of all or of
+the running jobs, under "outside the queues"), `bosun backend list`, `resources.py room` and the placing of a session,
+and of a build where there is a file of backends or a heavy build outside; each then waits that second. The dashboard
+takes it between its own passes. A suspended one holds its memory but not its cores. Each one's cores are rounded to
+whole cores, half up, and their memory together to whole GiB: an idle Claude session, waiting on its model, uses a few
+per cent of a core and a few hundred MiB, a quarter of a core while it streams an answer, and two of them leave the
+slots as they are with none outside, where the defaults fill the cores exactly (on 8 threads, a build's 4, two sessions'
+and a planner round's fill the 7 left); rounded together, two streaming sessions would flap the slots from one second's
+sample to the next. One that builds on its own, outside the builds queue, lowers the slots by the cores it uses. Where
+the slots no longer fit beside them, the sessions queue gives its slots up, down to none, a count set by hand too; where
+they were past the host with none outside already (the one slot each on a small host, a count set by hand), only for
+what the sessions outside use past that. `bosun` says, under "outside the queues", which queue has fewer slots than with
+none of them and what they hold ("sessions: 1 slot, not 2: 2 sessions outside the queues hold 3 cores and 0.4 GiB"), as
+`room` and the placing of a session do where they cost it its room; the dashboard says what they hold in the slots'
+facts, and each one's need, in memory and cores, is what it uses. As task-spooler keeps one slot at least, a session of
+the queue that starts while there is no room waits before its window opens, and says so once in the watcher's log
+(`resources.py room`). An Ollama runner is shown with its memory and takes no slot: it is a model's server, not a
+session. The sessions queue warns of a session outside that has run longer than the longest session or planner round of
+the queues' history, that has been suspended over 10 minutes, or that has added no CPU time for an hour (the last two
+from what the dashboard has seen since it started).
 
 **Heavy builds outside the queue** (#153). A heavy build that runs on this machine counts in "builds", whoever started
 it: a session of the queue, a session outside, a long-running job, or a person in a terminal. It is found in the process

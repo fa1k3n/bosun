@@ -35,16 +35,18 @@ interval (#143), is ignored.
 What fits: each queue has one slot, or its count set by hand; then a slot more is given to each queue in turn (builds,
 sessions, plans) while every slot's need still fits in the host less its reserve, in memory and in cores. A queue is
 never left with none, but the sessions queue by the sessions running outside the queues (#66): what they use is taken
-from the host first, and where the slots no longer fit beside them, sessions give theirs up.
+from the host first, and where the slots no longer fit beside them, sessions give theirs up, a count set by hand too.
 
 A session outside counts by what it uses (#150), not by a session's need: the resident memory of its tree, and the
 cores its tree uses now, the CPU time it added between two reads of the process table (outside.py's sample); a
-suspended one its memory alone. What they use together is rounded to whole GiB and whole cores, half up: a Claude
-session waits on its model nearly all its time, and uses a few per cent of a core and a few hundred MiB; counted as it
-is, idle sessions would knock off a slot that their use does not take, on a host whose slots fill its cores exactly
-(4 + 2 + 1 of 7 by default). Half a core or more is a core: a session that builds on its own lowers the slots by what
-it uses. Where the queues' one slot each does not fit the host even with none outside, the sessions give up a slot only
-for what the sessions outside use past that.
+suspended one its memory alone. Each one's cores are rounded to whole cores, half up, and their memory together to
+whole GiB: a Claude session waits on its model nearly all its time, and uses a few per cent of a core and a few hundred
+MiB, a quarter of a core while it streams an answer; counted as it is, idle sessions would knock off a slot that their
+use does not take, on a host whose slots fill its cores exactly (4 + 1 + 1 + 1 of 7 by default), and a sample of one
+second would flap the slots from pass to pass. Half a core or more of one session is a core: a session that builds on
+its own lowers the slots by what it uses. Where the slots were past the host with none outside already (the one slot
+each on a small host, a count set by hand), the sessions give up a slot only for what the sessions outside use past
+that.
 
 Run as a program:
   resources.py slots                 the slots of each queue, "<queue> <n>" a line, from this host's memory and cores,
@@ -203,17 +205,20 @@ def whole(x):
 
 
 def held_whole(held):
-    """What the sessions outside hold together, as fits counts it: (whole GiB, whole cores), each rounded half up."""
-    return whole(sum(m for m, _ in held)), whole(sum(k for _, k in held))
+    """What the sessions outside hold together, as fits counts it: (whole GiB, whole cores). The memory is their sum,
+    rounded half up; the cores are each session's, rounded half up, then added: a session counts a core only where it
+    uses half of one on its own, so sessions that stream an answer at a quarter of a core each do not, together, flap
+    the slots from one second's sample to the next."""
+    return whole(sum(m for m, _ in held)), sum(whole(k) for _, k in held)
 
 
 def fits(c, mem_total, cores, held=()):
     """The slots of each queue: those set by hand, and for the others what fits the host (see the rule above).
     held: what the sessions outside the queues use, (memory GiB, cores) each (outside.py's held), taken from the host
-    first, their sum rounded to whole GiB and whole cores (held_whole): so idle ones take nothing. Where the queues' one
-    slot each no longer fits beside them, the sessions queue gives its up, down to none; where it did not fit the host
-    with none outside either, only for what they use past that. A count of sessions set by hand gives up as many slots
-    as a session's cores go into the cores they use."""
+    first, rounded to whole GiB and whole cores (held_whole): so idle ones take nothing. Where the slots no longer fit
+    beside them, the sessions queue gives its up, down to none, a count set by hand as well as one that fits; where the
+    slots were past the host with none outside already (the one slot each on a small host, a count set by hand), only
+    for what they use past that."""
     hm, hc = held_whole(held)
     mem0 = mem_total / GIB - c['reserve_memory_gb']
     cpu0 = cores - c['reserve_cores']
@@ -234,12 +239,8 @@ def fits(c, mem_total, cores, held=()):
             if m + need[q][0] <= mem + EPS and k + need[q][1] <= cpu + EPS and n[q] < MAX_SLOTS:
                 n[q] += 1
                 grew = True
-    if hm or hc:
-        if 'sessions' in free:
-            while n['sessions'] > 0 and (used()[0] > mem + over[0] + EPS or used()[1] > cpu + over[1] + EPS):
-                n['sessions'] -= 1
-        elif hc:
-            n['sessions'] = max(0, n['sessions'] - math.ceil(hc / c['sessions_cores'] - EPS))
+    while n['sessions'] > 0 and (used()[0] > mem + over[0] + EPS or used()[1] > cpu + over[1] + EPS):
+        n['sessions'] -= 1
     return n
 
 
@@ -490,6 +491,15 @@ def fewer(c, mem_total, cores, held):
             for q in QUEUES if now[q] < none[q]]
 
 
+def no_room(c, mem_total, cores, held):
+    """Why a session of the queue has no room, in words: what the sessions outside hold, where they cost the sessions
+    queue a slot; else that its slots are taken."""
+    if fits(c, mem_total, cores, held)['sessions'] < fits(c, mem_total, cores)['sessions']:
+        return holding(held)
+    n = fits(c, mem_total, cores, held)['sessions']
+    return f'its {n} session slot{"" if n == 1 else "s"} {"is" if n == 1 else "are"} taken'
+
+
 def outside_held(c=None):
     """What the sessions outside the queues use now, (memory GiB, cores) each (outside.py, beside this file): the process
     table is read twice, outside.SAMPLE seconds apart, where one runs outside (outside.sample). Where they cannot be
@@ -516,7 +526,7 @@ def main(argv):
         h = outside_held(c)
         if room(int(argv[1]), c, mem, cores, h):
             return 0
-        print(f'the host has no room for another session: {holding(h)}')
+        print(f'the host has no room for another session: {no_room(c, mem, cores, h)}')
         return 1
     if argv == ['why']:
         mem, cores = host()

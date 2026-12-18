@@ -17,7 +17,7 @@ from helpers import NO_PROC, REPO, WEB
 BOSUN = os.path.join(REPO, 'bosun')
 HEAD = 'ID   State      Output               E-Level  Times(r/u/s)   Command [run=0/2]\n'
 FAKES = {
-    # tsp: -l lists $BOSUN_ROOT/tsp/<queue>-l.txt; -L <label> <command> appends a queued job to it and says its id
+    # tsp: -l lists $BOSUN_ROOT/tsp/<queue>-l.txt; -L <label> <command> appends a queued job to it and says its id; -r fails where $BOSUN_ROOT/tsp-r-fails is there
     'tsp': '''#!/bin/sh
 q=$(basename "$TS_SOCKET" .sock); s=$BOSUN_ROOT/tsp; mkdir -p "$s"
 case $1 in
@@ -31,6 +31,7 @@ case $1 in
       l=$2; shift 2
       printf '%s   queued     (file)                                       [%s]%s\\n' "$id" "$l" "$*" >> "$s/$q-l.txt"
       echo "$id" ;;
+  -r) echo "tsp $q $*" >> "$BOSUN_ROOT/acts"; [ ! -e "$BOSUN_ROOT/tsp-r-fails" ] ;;
   *) echo "tsp $q $*" >> "$BOSUN_ROOT/acts" ;;
 esac
 ''',

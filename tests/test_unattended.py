@@ -8,11 +8,13 @@ Queued has stand-ins of task-spooler, wb and gh, as test_plan.py; Rounds runs ag
 tmux, each the test's own, as test_planner_round_ends.py, with a stand-in of wb that says what it was asked and with
 which config of git. Nothing real is asked."""
 import os
+import subprocess
 import time
 import unittest
 
-from helpers import server
+from helpers import WEB, server
 import test_plan
+import test_planner_round_ends
 import test_session_window
 from test_backends_bosun import Base
 
@@ -61,11 +63,28 @@ class Queued(Base):
                          (0, f'would: queue in plans: window plan-796, wb start planner person-wait, in {self.checkout}\n',
                           ''))
 
-    def test_with_the_key_the_round_is_queued_with_it(self):
+    def test_with_the_key_the_round_is_queued_and_its_plan_stays_its_last_word(self):
         rc, out, err = self.run_('plan', '796')
         self.assertEqual((rc, err), (0, ''))
-        self.assertEqual(self.queued()[-4:], ['run-plan', 'plan-796', 'person-wait', KEY])
+        # the job's words are a person's round's: the key is read when the round runs, and the plan is the last word,
+        # where the page (plan_of) and the watcher (rounds_running) read it
+        self.assertEqual(self.queued()[-3:], ['run-plan', 'plan-796', 'person-wait'])
+        self.assertNotIn(KEY, self.queued())
+        self.assertEqual(server.plan_of({'queue': 'plans', 'cmd': ' '.join(self.queued())}), 'person-wait')
         self.assertIn('queued in plans as p9: window plan-796, wb start planner person-wait --unattended', out)
+
+    def test_the_setting_is_read_from_bosuns_settings_file_too(self):
+        self.write(os.path.join(self.config, 'bosun.env'), f'# the host\'s key\nBOSUN_UNATTENDED_KEY="{KEY}"\n')
+        self.assertEqual(self.run_('plan', '-n', '796', key=None),
+                         (0, f'would: queue in plans: window plan-796, wb start planner person-wait --unattended, with '
+                             f'the key {KEY}, in {self.checkout}\n', ''))
+        rc, out, _ = self.run_('role', '-n', 'coder', '796', key=None)
+        self.assertEqual(rc, 0)
+        self.assertIn(f'wb start coder person-wait --unattended, with the key {KEY}', out)
+
+    def test_a_key_under_home_is_read_with_home(self):
+        self.write(os.path.join(self.config, 'bosun.env'), 'BOSUN_UNATTENDED_KEY=~/.ssh/wb-unattended.pub\n')
+        self.assertIn(f'with the key {self.root}/.ssh/wb-unattended.pub,', self.run_('plan', '-n', '796', key=None)[1])
 
     def test_without_it_the_round_is_queued_as_before(self):
         self.assertEqual(self.run_('plan', '796', key=None)[0], 0)
@@ -138,6 +157,7 @@ case "$1 $2" in
   "plan show") printf 'plan abc\\njob 1: %040d  from github %s  kept  level public\\n\\n' 0 "${3%%-*}"; exit 0 ;;
 esac
 env | grep '^GIT_CONFIG' | sort > "$BOSUN_ROOT/git-config.part"; mv "$BOSUN_ROOT/git-config.part" "$BOSUN_ROOT/git-config"
+echo "a line of the runner's, as it starts" >&2
 echo "wb $*" > "$BOSUN_ROOT/wb-ran"
 until [ -s "$BOSUN_ROOT/round-ends" ]; do sleep 0.1; done
 [ ! -e "$BOSUN_ROOT/round-says" ] || cat "$BOSUN_ROOT/round-says" >&2
@@ -147,29 +167,22 @@ REFUSAL = 'wb start {}: limit: 20-some-plan waits for you: q1 asks to change the
 
 
 @unittest.skipUnless(test_session_window.TMUX, 'tmux is not installed')
-class Rounds(test_session_window.Real):
+class Rounds(test_planner_round_ends.Watched, test_session_window.Real):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        p = os.path.join(cls.bin, 'wb')
-        with open(p, 'w') as f:
-            f.write(WB)
-        os.chmod(p, 0o755)
+        test_planner_round_ends.stand_in(cls, wb=WB, git=test_planner_round_ends.GIT, gh=test_planner_round_ends.GH)
 
     def setUp(self):
         super().setUp()
         self.env['BOSUN_UNATTENDED_KEY'] = KEY
+        self.boot('a')
 
-    def put(self, name, text):
-        with open(os.path.join(self.root, name), 'w') as f:
-            f.write(text)
-
-    def read(self, name):
-        try:
-            with open(os.path.join(self.root, name)) as f:
-                return f.read()
-        except OSError:
-            return ''
+    def boot(self, which):
+        """The host's boot, by its id, in a process table of the test's own."""
+        self.put('proc/stat', 'btime 1796700000\n')
+        self.put('proc/sys/kernel/random/boot_id', f'boot-{which}\n')
+        self.env['BOSUN_PROC'] = os.path.join(self.root, 'proc')
 
     def queue(self, *words, letter):
         r = self.bosun(*words)
@@ -201,6 +214,13 @@ class Rounds(test_session_window.Real):
         self.put('round-ends', '0\n')
         self.assertEqual(self.exit_of(job, 'plans'), '0')
 
+    def booted(self):
+        """The watcher's pass in this boot, then its first pass after a boot: a job it would queue again is queued."""
+        self.watch()
+        self.boot('b')
+        self.watch()
+        self.assertIn('host: booted', self.read('watch/watch.log'))
+
     def test_a_planner_wb_refuses_has_its_first_line_as_the_outcome(self):
         job = self.queue('plan', '20', letter='p')
         self.ran('wb-ran', job, 'plans')
@@ -211,8 +231,50 @@ class Rounds(test_session_window.Real):
         [line] = [x for x in self.read('watch/watch.log').splitlines() if 'wb ended' in x]
         self.assertTrue(line.endswith(f' plan-20: p{job} wb ended with 1: '
                                       f'{REFUSAL.format("planner").splitlines()[0]}'), line)
+        # its window is closed with it: nobody is to read it, and the next round of the issue is not held by it
+        self.until(lambda: 'plan-20' not in self.windows())
+        self.assertEqual(self.bosun('plan', '-n', '20').returncode, 0)
+        self.booted()
         time.sleep(1)
-        self.assertEqual(list(self.listing('plans')), [job])   # never queued again
+        self.assertEqual(list(self.listing('plans')), [job])   # never queued again, after a boot neither
+
+    def test_what_wb_says_shows_in_the_window_as_the_round_runs(self):
+        job = self.queue('plan', '20', letter='p')
+        self.ran('wb-ran', job, 'plans')
+        self.until(lambda: "a line of the runner's" in self.tmux('capture-pane', '-p', '-t', '=watchbill:=plan-20').stdout)
+        self.assertEqual(self.listing('plans')[job][0], 'running')
+
+    def test_the_setting_of_bosuns_file_runs_a_round_unattended(self):
+        del self.env['BOSUN_UNATTENDED_KEY']
+        self.write('config/bosun.env', f'BOSUN_UNATTENDED_KEY={KEY}\n')
+        job = self.queue('plan', '20', letter='p')
+        self.assertEqual(self.ran('wb-ran', job, 'plans'), 'wb start planner 20-some-plan --unattended\n')
+        self.assertEqual(self.git_config(), [x for x in GIT_CONFIG[1:]])
+
+    def test_a_planner_round_queued_again_after_a_boot_stays_unattended(self):
+        # the watcher's environment has no key: the setting is Bosun's file
+        del self.env['BOSUN_UNATTENDED_KEY']
+        self.write('config/bosun.env', f'BOSUN_UNATTENDED_KEY={KEY}\n')
+        self.watch()   # this boot's first pass
+        r = subprocess.run(['python3', os.path.join(WEB, 'boot.py'), 'record', 'plans', '41', 'plan-20', '20-some-plan'],
+                           env=self.env, capture_output=True, text=True)   # a round queued in that boot, then lost
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.boot('b')
+        self.watch()
+        self.assertIn('plan-20: requeued after boot', self.read('watch/watch.log'))
+        [job] = list(self.listing('plans'))
+        self.assertEqual(self.ran('wb-ran', job, 'plans'), 'wb start planner 20-some-plan --unattended\n')
+
+    def test_the_watcher_closes_an_unattended_rounds_window_after_its_end_and_says_planned(self):
+        job = self.queue('plan', '20', letter='p')
+        self.ran('wb-ran', job, 'plans')
+        self.put('ref', test_planner_round_ends.end(time.time() + 1))
+        time.sleep(1.5)
+        self.assertEqual(self.listing('plans')[job][0], 'running')
+        self.watch()   # while its job runs: the round is found by its plan, the job's last word
+        self.assertNotIn('plan-20', self.windows())
+        self.assertEqual(len(self.said()), 1, self.said())
+        self.assertIn('--body [planned] 20-some-plan round 3: ended cancelled', self.said()[0])
 
     def test_a_coder_round_runs_unattended_and_its_job_ends_with_it(self):
         job = self.queue('role', 'coder', '20', letter='s')
@@ -233,8 +295,9 @@ class Rounds(test_session_window.Real):
         [line] = [x for x in self.read('watch/watch.log').splitlines() if 'wb ended' in x]
         self.assertTrue(line.endswith(f' coder-20: s{job} wb ended with 1: '
                                       f'{REFUSAL.format("coder").splitlines()[0]}'), line)
+        self.booted()
         time.sleep(1)
-        self.assertEqual(list(self.listing()), [job])   # never queued again
+        self.assertEqual(list(self.listing()), [job])   # never queued again, after a boot neither
 
 
 class Outcome(unittest.TestCase):

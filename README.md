@@ -97,27 +97,33 @@ holds the issue, where more than one does and none is named, and where `wb` coul
 planner queued or running already, or whose last round's window is still open (#173): close it, or wait for the watcher to. It never accepts a plan: `wb accept` is the owner's.
 
 **Unattended rounds** (#181). The setting `BOSUN_UNATTENDED_KEY` names the host's own key, one that `.watchbill/signers`
-holds with the role `unattended` alone (fa1k3n/watchbill#889), e.g. `~/.ssh/wb-unattended.pub`. Where it is set, Bosun
+holds with the role `unattended` alone (fa1k3n/watchbill#889), e.g. `~/.ssh/wb-unattended.pub`. It is one of Bosun's
+settings, kept in `~/.config/bosun/bosun.env` (`BOSUN_CONFIG`), a line `BOSUN_UNATTENDED_KEY=~/.ssh/wb-unattended.pub`
+(a leading `~/` is the home), which the command line, the queues' jobs and the watcher all read; the environment's, where
+it has one, comes first (set empty, it turns the setting off). Where it is set, Bosun
 runs a round of `wb` as `wb start <role> <plan> --unattended`, with git's config for that command alone saying the key:
 `env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=watchbill.signingkey GIT_CONFIG_VALUE_0=<key> wb start …`. Nothing is written to
 git's config, so a person's own starts on the host keep their key. `wb` decides what may start unattended, and its stamp
 says `started: unattended`; Bosun only passes `--unattended`.
 
 - `bosun plan` runs the planner so; the round ends by itself, and the job with it, and the next plan starts. `-n` says
-  `wb start planner <plan> --unattended, with the key <key>`. The key is the job's last word (`bosun -v` shows it).
+  `wb start planner <plan> --unattended, with the key <key>`. The job's words are those of a person's round, the plan
+  the last, and the key is read as the round runs.
 - `bosun role [-n] coder|reviewer|fixer <issue> [<plan>]` queues one round of the role in the sessions queue, pinned to
   this machine's backend (the key is this host's), in a window `<role>-<issue>`, on the plan that holds the issue as
   `bosun plan` finds it, or on the plan given; it takes nothing in (`bosun plan <issue>` does). Its window runs the round
   with `exec`, so the window and the job end with it, with its exit status. The tester is refused: it is a person's gate
   (#758), and `wb` refuses it unattended. Without the key every role is refused, as `wb start` with no terminal is
   (#65): start it at a terminal, or through `bosun run`.
+- What `wb` and its runner say on standard error shows in the round's window as it comes, and is kept for the outcome.
 - **A round that does not end well** (a refusal of `wb` at a gate, as an open question of the plan) ends its job with
-  `wb`'s exit status, and the first line `wb` said on standard error is its outcome: a line of the watcher's log,
-  `<name>: <p|s><id> wb ended with <status>: <line>`, which the page's History shows as the row's outcome. What `wb` said is
-  shown in the window after the round, too. Bosun never queues it again.
+  `wb`'s exit status, and `wb`'s own first line (one that begins `wb `, as `wb start coder: limit: …`; else the last line
+  said) is its outcome: a line of the watcher's log, `<name>: <p|s><id> wb ended with <status>: <line>`, which the page's
+  History shows as the row's outcome. A planner's window is closed with it, so the issue's next round is not held by it.
+  Bosun never queues it again, after a boot neither.
 
-Without the key, nothing changes. A round keeps the key it was queued with (a role's is in its command, after a boot
-too); a planner round the watcher queues again after a boot takes the watcher's own environment.
+Without the key, nothing changes. A planner round the watcher queues again after a boot stays unattended, as the
+watcher reads the same settings file; a role's round has its key in its command, which its record keeps.
 
 **Every build keeps its own log** (#59). `bosun build` and `buildwait` queue the command under `bosun run-build`, which
 keeps its output, standard output and error, in `/var/tmp/bosun/logs/b<id>.log` as it runs (and in task-spooler's output

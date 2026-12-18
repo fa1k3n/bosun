@@ -6,6 +6,7 @@ tests' own; nothing is reached."""
 import contextlib
 import io
 import os
+import sys
 import shutil
 import tempfile
 import unittest
@@ -200,6 +201,76 @@ class Settings(Config):
         self.assertIn('reserve_memory_gb=4', self.lines('resources'))
         self.assertEqual(self.lines('backends'), ['nuc.host=local', 'nuc.reserve_memory_gb=8'])
         self.assertEqual(a['values']['reserve_memory_gb'], 4)
+
+
+class NoBackendsFile(Config):
+    """An install with no backends file keeps this machine's own in the resources file: a change of one creates no
+    backends file, which would turn on placement by backends (f2 of the review of #192)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write('resources', 'builds_slots=1\nsessions_slots=2\nreserve_memory_gb=5\nlong_total=3\n')
+        p = mock.patch.object(bk, 'this_host', return_value='nuc')
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_change_of_this_machines_own_goes_to_the_resources(self):
+        rc, out, err = self.main('set', 'nuc', 'reserve_memory_gb=8', 'warn_load_pct=120', 'plans=2', 'sessions=')
+        self.assertEqual((rc, err), (0, ''))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'backends')))
+        self.assertEqual(out, f'set nuc reserve_memory_gb=8 warn_load_pct=120 plans=2 sessions= (what fits) in {self.dir}/resources\n')
+        r = res.read_file()
+        self.assertEqual((r['reserve_memory_gb'], r['warn_load_pct'], r['plans_slots'], r['sessions_slots'], r['builds_slots'],
+                          r['long_total']), (8, 120, 2, None, 1, 3))
+
+    def test_a_key_of_the_backends_alone_writes_the_file_as_before(self):
+        rc, _, _ = self.main('set', 'nuc', 'has=gpu')
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.lines('backends'), ['nuc.host=local', 'nuc.has=gpu'])
+
+    def test_a_bad_value_is_refused_and_nothing_written(self):
+        self.assertEqual(self.main('set', 'nuc', 'warn_available_pct=101')[0], 2)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'backends')))
+        self.assertEqual(res.read_file()['reserve_memory_gb'], 5)
+
+
+class Path(Config):
+    def test_read_adds_its_folder_to_the_path_once(self):
+        self.write('backends', 'nuc.host=local\nnuc.reserve_memory_gb=8\n')
+        res.read()
+        n = len(sys.path)
+        for _ in range(5):
+            res.read()
+        self.assertEqual(len(sys.path), n)   # f4 of the review of #192: the server reads it for each state
+
+
+class SettingsOfAMachine(Config):
+    """POST /api/settings with a key of this machine's own (f5 of the review of #192): where its backend keeps it, it is
+    refused, naming where it is set; with no backends file it is saved in the resources file, where it lives."""
+
+    def setUp(self):
+        super().setUp()
+        self.write('resources', 'reserve_memory_gb=4\n')
+        self.write('web.env', 'BOSUN_WEB_TOKEN=sekret\n')
+
+    def test_refused_where_this_machine_has_a_backend(self):
+        self.write('backends', 'nuc.host=local\nlaptop.host=me@laptop\n')
+        for body in (b'{"reserve_memory_gb": 8}', b'{"sessions_slots": 2, "warn_wait_min": 45}', b'{"warn_swapin_per_s": 5}'):
+            code, a = server.change_settings('Bearer sekret', body)
+            self.assertEqual(code, 400, body)
+            self.assertIn('/api/backend/set', a['error'])
+            self.assertIn('nuc', a['error'])
+        self.assertEqual(self.lines('resources'), ['reserve_memory_gb=4'])   # nothing written, the rest neither
+
+    def test_saved_in_the_resources_with_no_backends_file(self):
+        code, a = server.change_settings('Bearer sekret', b'{"reserve_memory_gb": 8}')
+        self.assertEqual(code, 200, a)
+        self.assertEqual(res.read()['reserve_memory_gb'], 8)
+
+    def test_saved_where_no_backend_is_this_machine(self):
+        self.write('backends', 'laptop.host=me@laptop\n')
+        self.assertEqual(server.change_settings('Bearer sekret', b'{"reserve_cores": 2}')[0], 200)
+        self.assertEqual(res.read()['reserve_cores'], 2)
 
 
 if __name__ == '__main__':

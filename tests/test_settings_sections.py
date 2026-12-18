@@ -73,14 +73,14 @@ class Text(unittest.TestCase):
 
 
 SETTINGS = r'''
-let settingsData = null, view = 'settings', pushAt = { here: true, secure: true, phone: false, standalone: false };
+let settingsData = null, view = 'settings', pushAt = { here: true, secure: true, phone: false, standalone: false, touch: false };
 const pushHere = () => pushAt;
 const tok = (n) => n >= 1e6 ? (n / 1e6) + 'M' : String(n);
 let notifyPair = null, notifyTimer = 0, notifyGen = 0;
 '''
 PARTS = ('forgetToken', 'keepToken', 'loginPage', 'loginOver', 'ask', 'pairCodeOf', 'pairForOf', 'pairedPush',
          'takePairing', 'usePairing', 'farHost', 'pairQr', 'renderPair', 'closePair', 'settingRange', 'switchHtml', 'settingField',
-         'loadNotifyPair', 'renderNotifyPair')
+         'loadNotifyPair', 'renderNotifyPair', 'pastePair')
 CONSTS = ('TOKEN_KEY', 'storedToken', 'RANGE', 'WARN_LABEL', 'SETTING_LABEL', 'SETTING_GROUPS', 'MODEL_GROUPS')
 
 
@@ -165,11 +165,60 @@ class Run(unittest.TestCase):
         got = self.run_js('await loadNotifyPair(); const a = [did.length, els["notify-pair"].innerHTML]; store["bosun-web.token"] = "tok";'
                           'location.hostname = "localhost"; location.origin = "http://localhost:8642"; await loadNotifyPair();'
                           'const b = [did.length, els["notify-pair"].innerHTML]; location.hostname = "bosun.example.com";'
-                          'pushAt = { ...pushAt, phone: true }; await loadNotifyPair(); return [a, b, [did.length, els["notify-pair"].innerHTML]];')
-        self.assertEqual([g[0] for g in got], [0, 0, 0])
+                          'pushAt = { ...pushAt, phone: true, standalone: true }; await loadNotifyPair(); const c = [did.length, els["notify-pair"].innerHTML];'
+                          'pushAt = { ...pushAt, phone: false, standalone: false, touch: true }; await loadNotifyPair();'
+                          'return [a, b, c, [did.length, els["notify-pair"].innerHTML]];')
+        self.assertEqual([g[0] for g in got], [0, 0, 0, 0])
         self.assertIn('token', got[0][1])
         self.assertIn('another device cannot', got[1][1])
-        self.assertNotIn('<svg', got[2][1])
+        self.assertNotIn('<svg', got[2][1])   # the app on an iPhone's Home Screen, paired
+        self.assertNotIn('<svg', got[3][1])   # an Android phone, or any with a touch screen alone (f3 of the review)
+
+    # ---- an iPhone: Safari paired gives the app on the Home Screen a code to paste (f1 of the review) ----
+    def test_safari_on_an_iphone_paired_shows_a_code_for_the_app(self):
+        got = self.run_js(f'pushAt = {{ here: false, secure: true, phone: true, standalone: false, touch: true }}; store["bosun-web.token"] = "tok";'
+                          f'answers = [page(200, {{ code: "{LINK}", seconds: 300 }})]; await loadNotifyPair(); const a = els["notify-pair"].innerHTML;'
+                          'clock = 300000; renderNotifyPair(); return [did, a, els["notify-pair"].innerHTML];')
+        self.assertEqual(len(got[0]), 1)
+        self.assertEqual(got[0][0][:2], ['POST', '/api/pair/new'])
+        self.assertEqual(got[0][0][2]['Authorization'], 'Bearer tok')
+        self.assertIn(LINK, got[1])
+        self.assertIn('data-pair-copy', got[1])
+        self.assertIn('Home Screen', got[1])
+        self.assertIn('5:00', got[1])
+        self.assertNotIn('<svg', got[1])
+        self.assertNotIn('#pair=', got[1])   # a code to paste, never a link
+        self.assertNotIn(LINK, got[2])        # out of time
+        self.assertIn('data-notify-pair', got[2])
+
+    def test_the_app_without_the_token_offers_to_paste_the_code(self):
+        got = self.run_js('pushAt = { here: true, secure: true, phone: true, standalone: true, touch: true }; await loadNotifyPair();'
+                          'const a = els["notify-pair"].innerHTML; store["bosun-web.token"] = "tok"; await loadNotifyPair(); return [did.length, a, els["notify-pair"].innerHTML];')
+        self.assertEqual(got[0], 0)
+        self.assertIn('Paste the pairing code', got[1])
+        self.assertIn('id="pair-code"', got[1])
+        self.assertIn('data-pair-paste', got[1])
+        self.assertNotIn('pair-code', got[2])   # paired already: nothing to paste
+
+    def test_a_pasted_code_gives_the_app_the_token(self):
+        got = self.run_js(f'pushAt = {{ here: true, secure: true, phone: true, standalone: true, touch: true }}; els["pair-code"] = {{ value: " {LINK} " }};'
+                          'answers = [page(200, { token: "sekret" })]; await pastePair(); return [did, store, els["notify-pair"].innerHTML];')
+        self.assertEqual(got[0][0][:2], ['POST', '/api/pair'])
+        self.assertEqual(json.loads(got[0][0][4]), {'code': LINK})
+        self.assertNotIn('Authorization', got[0][0][2])
+        self.assertEqual(got[1], {'bosun-web.token': 'sekret'})
+        self.assertIn('Turn on notifications', got[2])
+        self.assertNotIn(LINK, got[2])
+
+    def test_a_pasted_code_not_whole_or_used_is_said(self):
+        got = self.run_js('els["pair-code"] = { value: "abc" }; await pastePair(); const a = [did.length, els["notify-pair"].innerHTML];'
+                          f'els["pair-code"] = {{ value: "{LINK}" }}; answers = [page(410, {{ error: "the code is used, or out of time" }})]; await pastePair();'
+                          'return [a, did.length, store, els["notify-pair"].innerHTML];')
+        self.assertEqual(got[0][0], 0)
+        self.assertIn('not whole', got[0][1])
+        self.assertIn('Paste the pairing code', got[0][1])   # the field stays, to try again
+        self.assertEqual((got[1], got[2]), (1, {}))
+        self.assertIn('used, or out of time', got[3])
 
     def test_the_link_opens_the_notifications_paired_and_offers_to_turn_them_on(self):
         got = self.run_js(f'location.hash = "#pair={LINK}&notifications"; answers = [page(200, {{ token: "sekret" }})]; takePairing(); const first = did[0];'

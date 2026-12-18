@@ -61,8 +61,8 @@ model {
 
     marks = record "The watcher's marks" {
       #changed
-      technology '/var/tmp/bosun/watch/: assigned-<n>, blocked-<n>, started-<id>, told-<pr>-<head>, uplift-<pr>-<head>, <label>-s<id>.hash, .stalled, .question, .unwanted, <label>-p<id>.planned, since, cleaned'
-      description 'What the watcher has done or seen, so that it acts once: some written once, some changed or removed (.hash, .stalled, .question, blocked-, assigned-), cleaned appended'
+      technology '/var/tmp/bosun/watch/: assigned-<n>, blocked-<n>, started-<id>, told-<pr>-<head>, uplift-<pr>-<head>, <label>-s<id>.hash, .stalled, .question, .unwanted, <label>-p<id>.planned, <label>-<n>.review, boot, since, cleaned'
+      description 'What the watcher has done or seen, so that it acts once: some written once, some changed or removed (.hash, .stalled, .question, blocked-, assigned-, .review till its session starts, boot the id of the boot of the last pass, started- at a boot), cleaned appended'
     }
 
     checks = record 'Backend checks' {
@@ -79,8 +79,14 @@ model {
 
     longRecords = record "Long-running jobs' records" {
       #once
-      technology '/var/tmp/bosun/long/<ns>-start-<pid>.json, <ns>-pin-<pid>.json, <ns>-unpin-<pid>.json'
-      description "Each start of a person's long-running job (#143): its user, label, command, folder, start, backend and unit; and each pin and unpin. The newest start is the job; it is pinned where the newest pin or unpin since then is a pin. Whether it runs, its memory and CPU time, are read from /proc each time"
+      technology '/var/tmp/bosun/long/<ns>-start-<pid>.json, <ns>-pin-<pid>.json, <ns>-unpin-<pid>.json, <ns>-restart-<pid>.json, <ns>-stop-<pid>.json'
+      description "Each start of a person's long-running job (#143): its user, label, command, folder, start, backend and unit; and each pin and unpin; a mark to restart after a boot, with its PATH, and a stop by bosun stop (#151). The newest start is the job; it is pinned where the newest pin or unpin since then is a pin. Whether it runs, its memory and CPU time, are read from /proc each time"
+    }
+
+    bootRecords = record 'What a boot must not lose' {
+      #once
+      technology '/var/tmp/bosun/boot/<ns>-queued-<pid>.json, <ns>-end-<pid>.json, <ns>-back-<pid>.json'
+      description "Each session and planner round queued (#151): its queue, id, label, the boot's id, when, and the words it was queued with; its end, where its queue no longer holds it, it was stopped, or it was queued again after a boot; and each job that came back after a boot. One of an earlier boot with no end was lost to a boot. A job ended over a week ago is forgotten"
     }
 
     longLogs = record "Long-running jobs' output" {
@@ -236,7 +242,8 @@ model {
   bosun.server.backendRules -> bosun.placements 'writes once'
   bosun.server.backendRules -> bosun.backendsFile 'changes (bosun backend)'
   bosun.server.runs -> bosun.runRecords 'writes the record once'
-  bosun.server.longRules -> bosun.longRecords 'writes once: a start (run --detach), a pin, an unpin'
+  bosun.server.longRules -> bosun.longRecords 'writes once: a start (run --detach), a pin, an unpin, a mark to restart, a stop'
+  bosun.server.bootRules -> bosun.bootRecords 'writes once: a job queued, its end, what came back; removes what ended a week ago'
   systemd -> bosun.longLogs "appends a long-running job's output"
   bosun.server.trackerRules -> bosun.trackersFile 'changes (bosun tracker, the page)'
   bosun.server.acts -> bosun.trackersFile "writes a tracker's brief (the page)"
@@ -279,6 +286,7 @@ model {
   bosun.server.backendRules -> bosun.backendsFile 'reads'
   bosun.server.runs -> bosun.runRecords 'reads'
   bosun.server.longRules -> bosun.longRecords 'reads'
+  bosun.server.bootRules -> bosun.bootRecords 'reads'
   bosun.server.trackerRules -> bosun.trackersFile 'reads'
   bosun.server.hub -> bosun.claudeLimits 'reads'
   bosun.server.resources -> bosun.resourcesFile 'reads'

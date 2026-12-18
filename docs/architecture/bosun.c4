@@ -194,7 +194,15 @@ model {
         description "A person's long-running jobs (#143): the pool's check, their records written once (start, pin, unpin), and what runs now, its memory and CPU time, read from /proc by each process's cgroup"
         metadata {
           paths ['web/longjobs.py']
-          words ['check', 'record', 'state', 'list', 'mine']
+          words ['check', 'record', 'state', 'list', 'mine', 'boot']
+        }
+      }
+
+      bootRules = component 'After a boot' {
+        description "What comes back after a boot (#151): the boot's id and since when the host is up, from /proc; each session and planner round queued, recorded once, its end, and those an earlier boot lost; a session lost queued again with its words; what came back, for bosun and the page"
+        metadata {
+          paths ['web/boot.py']
+          words ['id', 'since', 'record', 'end', 'settle', 'lost', 'again', 'ended', 'show']
         }
       }
 
@@ -302,6 +310,7 @@ model {
   bosun.command -> bosun.server.runs 'runs runs.py'
   bosun.command -> bosun.server.outside 'runs outside.py list'
   bosun.command -> bosun.server.longRules 'runs longjobs.py'
+  bosun.command -> bosun.server.bootRules 'runs boot.py'
   bosun.command -> bosun.server.trackerRules 'runs trackers.py'
   bosun.command -> bosun.server.waits 'runs waits.py head'
   bosun.command -> bosun.server 'bosun web: execs server.py'
@@ -335,6 +344,8 @@ model {
   bosun.watcher -> bosun.server.waits 'runs waits.py fetch'
   bosun.watcher -> bosun.server.notify 'runs notify.py pass'
   bosun.watcher -> bosun.server.question 'runs question.py line'
+  bosun.watcher -> bosun.server.bootRules 'runs boot.py: after a boot, what was lost is queued again'
+  bosun.watcher -> bosun.server.longRules 'runs longjobs.py boot: after a boot, the jobs marked --restart'
   bosun.server.notify -> bosun.server.webPush 'a push to each browser subscribed'
   bosun.server.webPush -> pushService 'one push for each row of Waits for you and each notice, with no word of it' {
     technology 'HTTPS POST, signed (VAPID, ES256)'

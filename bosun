@@ -18,7 +18,9 @@
 #                                       on the host that no queue started: its command, running or suspended, since when,
 #                                       its memory, its terminal (a tmux session:window, an ssh terminal) and its pid.
 #                                       Under "long-running jobs", each person's (#143): running or not, since when, its
-#                                       backend, and while it runs its memory and CPU time; pinned where it is
+#                                       backend, and while it runs its memory and CPU time; pinned where it is, restart
+#                                       where it restarts after a boot. Last, since when the host is up, and which jobs
+#                                       came back after its boot (#151)
 # bosun -v ...                          the same, with each job's command and the medians the ETA comes from
 # bosun -f ...                          the same, kept up to date every 5 seconds (Ctrl-c to stop)
 # bosun out [-f] <b|s|p><id>            the last lines of a job's output (b3 = build 3, s7 = session 7, p2 = plan 2):
@@ -73,7 +75,7 @@
 #                                       machine; on a backend over ssh, ssh -t <host> in <checkouts>/watchbill. Ctrl-c
 #                                       while it waits takes it out of the queue (exit 130; SIGTERM 143, SIGHUP 129).
 #                                       bosun stop sends its command SIGTERM; it has no window
-# bosun run --detach --label <label> [--pin] -- <command...>
+# bosun run --detach --label <label> [--pin] [--restart] -- <command...>
 #                                       start a long-running job of yours (#143), which runs until stopped, outside the work
 #                                       slots: never through a queue, on this host (--on and --needs are refused), as a
 #                                       systemd user service bosun-long-<user>:<label>, with MemoryMax the pool's cap
@@ -81,7 +83,9 @@
 #                                       $BOSUN_ROOT/logs/<unit>.log. It returns at once. The label is [A-Za-z0-9_-]+, no dot.
 #                                       Two starts at once take turns. Refused (exit 1) where you run that label already, or the pool
 #                                       is full: long_per_person for you, long_total in all. --pin shows it in the page's
-#                                       header (the page's Pin and Unpin do the same). bosun stop l:<label> stops it
+#                                       header (the page's Pin and Unpin do the same). --restart starts it again after a
+#                                       boot (#151), as the watcher's first pass after it, under the pool's limits, with
+#                                       its pin; one not marked stays stopped. bosun stop l:<label> stops it
 # bosun queue --mine [--format json]    your run jobs, queued and running, with their place among the jobs waiting for
 #                                       their backend (every user's counted), their backend and the ETA, then your
 #                                       long-running jobs under a heading; --format json:
@@ -138,7 +142,11 @@
 #                                       and comment [planned], mark a planner's job idle where its window has shown no wb start
 #                                       planner and no claude for 10 minutes (Waits for you has it; it is left running), list a merged piece's leftovers (it removes nothing; it never
 #                                       runs wb accept), keep the figures of the dashboard's charts of quality, send the owner's phone one
-#                                       notification for each row coming into Waits for you (to the browsers that turned notifications on, on the page); -n only says what it would do. A systemd user timer runs it every 2 minutes (bosun-watch.timer)
+#                                       notification for each row coming into Waits for you (to the browsers that turned notifications on, on the page); -n only says what it would do. A systemd user timer runs it every 2 minutes (bosun-watch.timer).
+#                                       After a boot (#151): queue again each session and planner round that was queued or
+#                                       running and has no report and no end, once each ("requeued after boot", and
+#                                       [requeued] where it said [enqueued]); start again your long-running jobs marked
+#                                       --restart. A review request is taken off once its session has started
 # bosun statusline                      a status line command for Claude Code, to put in your own Claude Code settings
 #                                       ("statusLine": {"type": "command", "command": "bosun statusline"}): it keeps the
 #                                       plan's usage Claude Code gives it (the 5-hour and 7-day windows), for the dashboard
@@ -425,6 +433,11 @@ show() {
     o=$(python3 "$WEB/longjobs.py" list ${word:+"$word"})
     [ -n "$o" ] && { echo; echo "long-running jobs:"; printf '%s\n' "$o"; }
   fi
+  # Since when the host is up, and what came back after its boot (#151): web/boot.py has the rule.
+  if [ "$queues" = "builds sessions plans" ] && [ -z "$states" ] && [ -z "$word" ]; then
+    o=$(python3 "$WEB/boot.py" show)
+    [ -n "$o" ] && { echo; printf '%s\n' "$o"; }
+  fi
   [ "$queues" != builds ] && [ -z "$states" ] && [ -z "$word" ] && {
     echo; echo "windows:"; tmux list-windows -t watchbill -F "  #{window_name}" 2>/dev/null; }
   return 0
@@ -601,11 +614,14 @@ stop() {
     q "$sock" -r "$id" > /dev/null || { echo "bosun stop: $j $name could not be taken out of the queue (has it just started?)" >&2; return 1; }
     log "$name: $j stopped $who: taken out of the queue"
     echo "stopped $j $name: taken out of the queue"
+    case $j in s*|p*) python3 "$WEB/boot.py" end "$(word_of "$sock")" "$id" stopped ;; esac   # not queued again after a boot
     case $j in s*) ;; *) return 0 ;; esac
     # A queued issue's session: its tracker's bot is unassigned, so that the watcher does not queue it again, and says
-    # so on the issue, in the issue's own tracker (#132).
+    # so on the issue, in the issue's own tracker (#132). A review requested from the bot is taken off (#151).
     load_trackers
     tracker_of "$job_label" && tracked || return 0
+    review_off "$job_label" stopped ||
+      echo "bosun stop: the review request of $job_label could not be taken off; the watcher may queue it again" >&2
     gh issue edit "$t_n" -R "$t_repo" --remove-assignee "$t_bot" > /dev/null && echo "unassigned $t_bot from $t_repo#$t_n" ||
       echo "bosun stop: $t_bot could not be unassigned from $t_repo#$t_n; the watcher may queue it again" >&2
     as_bot "$t_bot" issue comment "$t_n" -R "$t_repo" --body "[dequeued] $job_label was taken out of the queue on $(hostname -s), session s$id: stopped by the owner." > /dev/null ||
@@ -675,6 +691,8 @@ stop_long() {
   unit=${st##* }
   case $st in running*) ;; *) echo "bosun stop: l:$u:$l is not running" >&2; return 1 ;; esac
   systemctl --user stop "$unit.service" || { echo "bosun stop: l:$u:$l: systemctl --user stop $unit.service failed" >&2; return 1; }
+  # stopped by its owner: not started again after a boot (#151)
+  python3 "$WEB/longjobs.py" record stop "$u" "$l" || echo "bosun stop: its stop could not be recorded; a boot may start it again" >&2
   log "$l: l:$u:$l stopped $who: systemctl --user stop $unit.service"
   echo "stopped l:$u:$l: $unit"
 }
@@ -693,7 +711,7 @@ run_job() {
     case $a in
       --) break ;;
       --detach) long_start "$@"; return ;;
-      --label|--pin) echo "bosun run: $a goes with --detach; bosun run --detach --label <label> [--pin] -- <command...>" >&2; return 2 ;;
+      --label|--pin|--restart) echo "bosun run: $a goes with --detach; bosun run --detach --label <label> [--pin] [--restart] -- <command...>" >&2; return 2 ;;
     esac
   done
   placement_opts run "$@" || return; shift "$nopts"
@@ -760,12 +778,13 @@ run_job() {
 # (long_per_person, long_total) refuses it where it is full, naming the limit and what holds it. Its start, and its pin,
 # are records written once (web/longjobs.py keeps the rules); what runs now is read from the process table each time.
 long_start() {
-  usage='bosun run --detach --label <label> [--pin] -- <command...>'
-  label=""; pin=""
+  usage='bosun run --detach --label <label> [--pin] [--restart] -- <command...>'
+  label=""; pin=""; restart=""
   while [ $# -gt 0 ]; do
     case $1 in
       --detach) shift ;;
       --pin) pin=1; shift ;;
+      --restart) restart=1; shift ;;
       --label) [ $# -ge 2 ] || { echo "$usage" >&2; return 2; }; label=$2; shift 2 ;;
       --on|--needs) echo "bosun run: long-running jobs run on this host for now; $1 does not go with --detach" >&2; return 2 ;;
       --) shift; break ;;
@@ -802,7 +821,10 @@ long_locked() {
   python3 "$WEB/longjobs.py" record start "$user" "$label" "$on" -- "$@" ||
     echo "bosun run: its record could not be written; it runs, and bosun does not list it" >&2
   [ -z "$pin" ] || python3 "$WEB/longjobs.py" record pin "$user" "$label" || echo "bosun run: its pin could not be written" >&2
-  echo "started $label on $on: $unit${pin:+, pinned}, its output in $log"
+  # Marked to restart (#151): the watcher's first pass after a boot starts it again, with the PATH it has now.
+  [ -z "$restart" ] || python3 "$WEB/longjobs.py" record restart "$user" "$label" ||
+    echo "bosun run: its mark to restart could not be written; it is not started again after a boot" >&2
+  echo "started $label on $on: $unit${pin:+, pinned}${restart:+, restarts after a boot}, its output in $log"
 }
 # The placeholder of a run, run by tsp. A caller already gone gives the slot back at once.
 run_hold() {
@@ -889,10 +911,18 @@ plan() {
     echo "would: queue in plans: window plan-$n, wb start planner $p, in $CHECKOUT"; return 0
   fi
   if [ $mk = 1 ]; then (cd "$CHECKOUT" && wb plan -b "$p" --from github "$n") || return 1; fi
-  id=$(q "$P" -L "plan-$n" "$0" run-plan "plan-$n" "$p") || return 1
+  id=$(queue_plan "plan-$n" "$p") || return 1
   echo "queued in plans as p$id: window plan-$n, wb start planner $p"
 }
 
+# A planner round in the plans queue, $1 its window's name, $2 the plan: its id. Its record is written once (#151), so
+# that the watcher's first pass after a boot queues it again.
+queue_plan() {
+  qp_=$(q "$P" -L "$1" "$0" run-plan "$1" "$2") || return 1
+  case $qp_ in ''|*[!0-9]*) ;; *) python3 "$WEB/boot.py" record plans "$qp_" "$1" "$2" ||
+    echo "bosun plan: its record could not be written; a boot would lose it" >&2 ;; esac
+  echo "$qp_"
+}
 # The job of a planner round (#173): it ends with the round, as the round's wb start planner did, and not with its window,
 # which may stay for the person to read. The window's shell is of any kind, and an interrupt may drop the rest of a line
 # typed into it, so the line is one command: a sh that runs the round, outlives an interrupt that the round gets too, and
@@ -1030,7 +1060,9 @@ watch_issues() {
   done
 }
 # The reviews of the tracker in t_* (#132): a review requested from its bot on a pull request of a repository its work
-# is built in, whose branch is issue-<n>-..., starts a round of <label>-<n>, once.
+# is built in, whose branch is issue-<n>-..., starts a round of <label>-<n>, once. The request is taken off only once
+# its session has started (#151), so that a session lost before its start, to a boot, leaves it for the next pass: till
+# then $W/<label>-<n>.review holds the pull request, "<owner/name> <pr>".
 watch_reviews() {
   for repo_ in $t_builds; do
     gh pr list -R "$repo_" --search "review-requested:$t_bot is:open" --json number,headRefName -q '.[]|"\(.number) \(.headRefName)"' |
@@ -1040,8 +1072,71 @@ watch_reviews() {
       active "$t_label-$n" && continue
       log "$repo_ PR #$pr: review requested from $t_bot; queued $t_label-$n"
       [ "$dry" = 1 ] && continue
-      "$0" enqueue "$t_name#$n" > /dev/null && gh api -X DELETE "repos/$repo_/pulls/$pr/requested_reviewers" -f "reviewers[]=$t_bot" > /dev/null
+      "$0" enqueue "$t_name#$n" > /dev/null && printf '%s %s\n' "$repo_" "$pr" > "$W/$t_label-$n.review"
     done
+  done
+}
+# The review request of the session $1 (#151), of the tracker in t_*, taken off its pull request: once the session has
+# started, or is stopped while it waits, or taken out of the queue; $2 says which, in the log. False where gh failed:
+# it is tried again.
+review_off() {
+  rv_=$W/$1.review; [ -f "$rv_" ] || return 0
+  read -r rv_repo rv_pr < "$rv_" || return 0
+  if [ "$dry" = 1 ]; then log "$1: $2; took the review request of $rv_repo PR #$rv_pr off $t_bot"; return 0; fi
+  gh api -X DELETE "repos/$rv_repo/pulls/$rv_pr/requested_reviewers" -f "reviewers[]=$t_bot" > /dev/null < /dev/null || return 1
+  rm -f "$rv_"; log "$1: $2; took the review request of $rv_repo PR #$rv_pr off $t_bot"
+}
+# After a boot (#151): task-spooler's queues were in memory, and are empty. Each session and planner round queued in an
+# earlier boot that has no end (web/boot.py has the rule) is queued again, once, with the words it was queued with,
+# oldest first: "requeued after boot" in the log, and [requeued] on its issue where a tracker's bot said [enqueued]. A
+# session whose report was written after it was queued, or a round whose record says it ended, is done, and is not. On
+# the first pass of a boot, the marks of the last boot's job ids go (a queue started anew gives its ids again), and the
+# caller's long-running jobs marked --restart are started again (web/longjobs.py). Then each job of this boot that its
+# queue no longer holds has ended.
+after_boot() {
+  b_=$(python3 "$WEB/boot.py" id) || return 0
+  last_=$(cat "$W/boot" 2>/dev/null)
+  if [ -n "$last_" ] && [ "$last_" != "$b_" ]; then
+    up_=$(python3 "$WEB/boot.py" since) || up_=""
+    log "host: booted; up since $(date -d "@${up_:-0}" -Is)"
+    [ "$dry" = 1 ] || rm -f "$W"/started-*
+    if [ -n "$up_" ]; then
+      if [ "$dry" = 1 ]; then python3 "$WEB/longjobs.py" boot "$up_" "$(me_user)" "$0" -n
+      else python3 "$WEB/longjobs.py" boot "$up_" "$(me_user)" "$0" < /dev/null; fi | while IFS= read -r line; do log "$line"; done
+    fi
+  fi
+  lost_=$(python3 "$WEB/boot.py" lost) || lost_=""
+  while IFS="$TAB" read -r qu_ old_ name_ at_ rec_ plan_ <&3; do
+    [ -n "$rec_" ] || continue
+    ql_=$(id_of "$(sock_of "$qu_")")
+    if [ "$qu_" = sessions ] && r_=$(report_of "$name_") && [ -f "$r_" ] && [ "$(stat -c %Y "$r_")" -ge "$at_" ]; then
+      [ "$dry" = 1 ] || python3 "$WEB/boot.py" ended "$rec_" "its report is written"; continue
+    fi
+    if [ "$qu_" = plans ] && round_of "$W/$name_-p$old_.round" && [ -n "$r_end" ] && [ "$r_start" -ge "$at_" ]; then
+      [ "$dry" = 1 ] || python3 "$WEB/boot.py" ended "$rec_" "its round ended"; continue
+    fi
+    if [ "$dry" = 1 ]; then log "$name_: requeued after boot (was $ql_$old_)"; continue; fi
+    if [ "$qu_" = sessions ]; then
+      if ! id_=$(python3 "$WEB/boot.py" again "$rec_" "$0" < /dev/null); then
+        log "$name_: lost to a boot (was s$old_), and not queued again: $id_"; continue
+      fi
+    elif id_=$(queue_plan "$name_" "$plan_" < /dev/null); then python3 "$WEB/boot.py" ended "$rec_" requeued "$id_"
+    else python3 "$WEB/boot.py" ended "$rec_" "not queued again"; log "$name_: lost to a boot (was p$old_), and not queued again"; continue
+    fi
+    log "$name_: requeued after boot as $ql_$id_ (was $ql_$old_)"
+    if [ "$qu_" = sessions ] && tracker_of "$name_" && tracked; then
+      as_bot "$t_bot" issue comment "$t_n" -R "$t_repo" --body "[requeued] $name_ is queued again on $(hostname -s) as session s$id_, after a boot. Where it stands in the queue: \`bosun $name_\`." > /dev/null < /dev/null
+    fi
+  done 3<<EOF
+$lost_
+EOF
+  [ "$dry" = 1 ] && return 0
+  echo "$b_" > "$W/boot"
+  for qu_ in sessions plans; do
+    ns_=$(date +%s%N); jl_=$(jobs "$(sock_of "$qu_")") || continue
+    printf '%s\n' "$jl_" | while read -r id state rest; do
+      case $state in running|queued) echo "$id $(label_of "$state" "$rest")" ;; esac
+    done | python3 "$WEB/boot.py" settle "$qu_" "$ns_"
   done
 }
 # The running rounds of the plans queue, from its listing in $pl_: "<id> <name> <plan>" a line.
@@ -1161,6 +1256,8 @@ watch() {
     [ -z "$why" ] || printf '%s\n' "$why" | while IFS= read -r line; do log "$line"; done
     [ "$dry" = 1 ] || { if [ -n "$why" ]; then printf '%s\n' "$why" > "$W/trackers-why"; else rm -f "$W/trackers-why"; fi; }
   fi
+  # What a boot lost comes back (#151), before anything is queued from GitHub: what is queued again is not queued twice.
+  after_boot
   # The issues' labels and assignees, for the ETA of bosun, which asks no network itself: of the tracker labelled issue.
   if [ -n "$R" ]; then
     gh issue list -R "$R" --state all --limit 1000 --json number,state,assignees,labels \
@@ -1222,7 +1319,9 @@ EOF
     esac
     if [ "$state" = queued ]; then
       log "$name: taken out of the queue (s$id): $gone"
-      [ "$dry" = 1 ] || { q "$S" -r "$id" && as_bot "$t_bot" issue comment "$n" -R "$t_repo" --body "[dequeued] $name was taken out of the queue on $(hostname -s), session s$id: $gone." > /dev/null; }
+      [ "$dry" = 1 ] || { q "$S" -r "$id" && python3 "$WEB/boot.py" end sessions "$id" dequeued &&
+        as_bot "$t_bot" issue comment "$n" -R "$t_repo" --body "[dequeued] $name was taken out of the queue on $(hostname -s), session s$id: $gone." > /dev/null; }
+      review_off "$name" "taken out of the queue"
     elif [ ! -e "$W/$name-s$id.unwanted" ]; then
       log "$name: $gone, but it is running (s$id); left running"
       [ "$dry" = 1 ] || : > "$W/$name-s$id.unwanted"
@@ -1239,6 +1338,8 @@ EOF
       log "$name: started as s$id; said [started] on $t_repo#$t_n"
       [ "$dry" = 1 ] || { as_bot "$t_bot" issue comment "$t_n" -R "$t_repo" --body "[started] $name has a slot on ${job_on:-$(hostname -s)}, session s$id. Watch it with \`bosun attach $name\`." > /dev/null && : > "$W/started-$id"; }
     fi
+    # its review request, taken off now it has started (#151); tried again on each pass where gh fails
+    if [ -n "$name" ] && [ -f "$W/$name.review" ] && tracker_of "$name" && tracked; then review_off "$name" started; fi
     if [ -n "$name" ] && finished "$name" "$st" "$job_host"; then
       log "$name: finished ($why)$waits; closed its window"
       [ "$dry" = 1 ] || { on_host "$job_host" tmux kill-window -t "watchbill:$name" 2>/dev/null; rm -f "$W/$name-s$id.hash" "$W/$name-s$id.stalled" "$W/$name-s$id.question"; }
@@ -1340,7 +1441,11 @@ case "${1:-show}" in
     # One session a name, so one an issue (#132): a name queued or running is refused, naming its job.
     h=$(holder "$n") || { echo "bosun session: the sessions queue did not answer; nothing was queued" >&2; exit 1; }
     [ -z "$h" ] || { echo "bosun session: $n is already $h" >&2; exit 1; }
-    q "$S" -L "$n" "$0" run-session ${o_on:+--on "$o_on"} ${o_needs:+--needs "$o_needs"} "$n" -- "$@" ;;
+    id=$(q "$S" -L "$n" "$0" run-session ${o_on:+--on "$o_on"} ${o_needs:+--needs "$o_needs"} "$n" -- "$@") || exit 1
+    echo "$id"
+    # Its record, written once (#151): the queue is in memory, and the watcher's first pass after a boot queues it again.
+    case $id in ''|*[!0-9]*) ;; *) python3 "$WEB/boot.py" record sessions "$id" "$n" "${o_on:--}" "${o_needs:--}" -- "$@" ||
+      echo "bosun session: its record could not be written; a boot would lose it" >&2 ;; esac ;;
   run-session) # the job of a session, run by tsp: its window is held by its server and id, never by name
     shift; on=-; needs=-
     while :; do case ${1:-} in --on) on=$2; shift 2 ;; --needs) needs=$2; shift 2 ;; *) break ;; esac; done

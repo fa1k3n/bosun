@@ -79,7 +79,8 @@ bosun session x --on laptop -- my-agent /var/tmp/x-brief.md
 bosun run -- wb start coder ring-clear   run it in this terminal once a session slot is free
 bosun queue --mine           your run jobs, with their place in the queue, and your long-running jobs (--format json for a script)
 bosun run --detach --label feed -- my-watcher --every 5
-                             a long-running job of yours, outside the slots, until stopped (--pin: in the page's header)
+                             a long-running job of yours, outside the slots, until stopped (--pin: in the page's header;
+                             --restart: started again after a boot)
 bosun stop l:feed            stop your long-running job feed (l:<user>:<label> another person's)
 ```
 
@@ -149,8 +150,8 @@ A long-running job is a person's command that runs until it is stopped (#143): a
 of theirs such as the First Mate. Bosun knows nothing of what it does. It runs outside the work slots: it never goes
 through a queue, and never takes a session or build slot.
 
-`bosun run --detach --label <label> [--pin] -- <command…>` starts one and returns at once, saying in one line what it
-started. It is the caller's (`BOSUN_USER`, else `id -un`). The label is `[A-Za-z0-9_-]+`, with no dot, so that it never
+`bosun run --detach --label <label> [--pin] [--restart] -- <command…>` starts one and returns at once, saying in one
+line what it started. It is the caller's (`BOSUN_USER`, else `id -un`). The label is `[A-Za-z0-9_-]+`, with no dot, so that it never
 ends in a unit's suffix such as `.service`. Two starts at once take turns: the pool's check, the start and its record
 are one step, under a lock (`/var/tmp/bosun/long/lock`). It runs on this host, for now: `--on` and `--needs` are refused (exit 2). It runs as a transient systemd user service,
 `bosun-long-<user>:<label>`, in the caller's folder, with the caller's `PATH`, under the pool's memory cap and no swap
@@ -168,19 +169,28 @@ out each time from the process table: a process whose cgroup is the job's unit i
 time are the sum over them. The newest start is the job; a new start is not pinned until it is pinned again.
 
 **Stop.** `bosun stop l:<label>` stops the caller's job, `bosun stop l:<user>:<label>` another person's
-(`systemctl --user stop`, so the user's own systemd). The record stays: the job shows as not running. Each stop is a line
-in the watcher's log.
+(`systemctl --user stop`, so the user's own systemd). The record stays: the job shows as not running. The stop is a
+record of its own, so a boot does not start it again. Each stop is a line in the watcher's log.
+
+**After a boot** (#151). A job started with `--restart` (a record of its own, with the `PATH` it was started with) is
+started again by the watcher's first pass after a boot, where it was started before the boot, does not run, and was not
+stopped with `bosun stop`: as `bosun run --detach --restart`, in its folder, with that `PATH`, so under the pool's
+limits, and with `--pin` where it was pinned. The log says `l:<user>:<label>: started again after the boot`, or, where the
+pool refuses it, `not started again after the boot:` and why; it is tried once. The watcher runs as one person: another
+person's job marked `--restart` is left to them, and the log says so. A job not marked stays stopped, and the log says
+`l:<user>:<label>: not running after the boot, and not marked --restart; it stays stopped`; it lists as not running.
 
 **Pin.** Any long-running job may be pinned: `--pin` at its start, or the page's Pin, which writes a pin record; Unpin
 writes an unpin record, and the newest wins. A pinned job is an icon in the page's header, green while it runs and grey
 when not, its title the label and the state; a click opens its pane. No tool is a case of its own.
 
 **Where it shows.** Plain `bosun` lists them under `long-running jobs:`, each person's together: running or not, since
-when, the backend, and while it runs its memory and CPU time. `bosun queue --mine` lists the caller's own. On the page,
+when, the backend, and while it runs its memory and CPU time; `pinned` and `restart` where they are. `bosun queue --mine` lists the caller's own. On the page,
 they are under Running, each with its label, person, since when, backend, memory, CPU, state, Stop and Pin or Unpin (with
-the token); the Resources page lists what runs on this host outside the slots, with its memory, and so does this
+the token), and its pane says whether it is started again after a boot; the Resources page lists what runs on this host outside the slots, with its memory, and so does this
 machine's card in Settings → Backends, found by each job's `backend`. The state the page reads has `long`, each job's
-fields, and `long_pool`.
+fields (`restart` among them), `long_pool`, and `boot` (#151): `since`, when the host booted, and `back`, what came back
+after it.
 `POST /api/stop/long/<user>/<label>` runs `bosun stop l:<user>:<label>`, and `POST /api/long/pin` or `/api/long/unpin`,
 with `{"user": …, "label": …}`, writes the record; each needs the token, as Stop does.
 
@@ -514,7 +524,24 @@ command, queues nothing, and the log says so once:
   `<label>-<n>`, once for each assignment; the assignment stays. An issue blocked by an open issue waits, and is queued
   when the blocker closes.
 - **A review requested from the bot**, of a tracker with `reviews=on`, on an open pull request of a repository its work
-  is built in, whose branch is `issue-<n>-…`, queues `<label>-<n>`, once, and clears the request.
+  is built in, whose branch is `issue-<n>-…`, queues `<label>-<n>`, once. The request is taken off only once that
+  session has started (#151): `<label>-<n>: started; took the review request of <owner/name> PR #<pr> off <bot>`, tried
+  again on each pass where it fails. So a session lost before its start, to a boot, leaves the request, and the next
+  pass queues it again. `bosun stop` of the queued session, and the watcher taking it out of the queue, take the request
+  off too, so that it is not queued again.
+- **After a boot** (#151). task-spooler's queues are in memory, so a boot empties them. Each session and planner round
+  is recorded when it is queued, a record written once in `/var/tmp/bosun/boot/` (its queue, id, label, the boot's id,
+  when, and the words it was queued with), and its end when its queue no longer holds it, when it is stopped, or taken
+  out of the queue. A boot is told by its id (`/proc/sys/kernel/random/boot_id`, else `btime` of `/proc/stat`), which the
+  watcher keeps in `watch/boot`. A job queued in an earlier boot with no end was queued or running when the host went
+  down: the watcher's first pass after the boot queues it again, once, oldest first, with the words it was queued with,
+  before anything is queued from GitHub. The log says `<label>: requeued after boot as s<id> (was s<id>)`, and the
+  tracker's bot comments `[requeued]` on the issue where it commented `[enqueued]`. A session whose report was written
+  after it was queued is done, and is not queued again; nor is a planner round whose record says its round ended. The
+  first pass of a boot logs `host: booted; up since <time>`, forgets the `started-<id>` marks of the last boot (a queue
+  started anew gives its ids again), and starts again the long-running jobs marked `--restart` (see Long-running jobs).
+  A record ended over a week ago is removed. Plain `bosun` ends with `host up since <time>; came back after the boot:
+  issue-12 as s1, mate · alice`, and the page's header says `up since <time> · 2 came back`, their names in its title.
 - **A ready pull request that no longer merges with `main`** (GitHub says `CONFLICTING`), of a repository the work of a
   tracker with `issues=on` is built in, queues `<label>-<n>` for its issue, once for each head, so the session brings
   `main` in and has the merge looked at. A draft that no longer merges, whose `<label>-<n>` session is running, has one
@@ -600,7 +627,8 @@ command, queues nothing, and the log says so once:
 
 On the issue, in its own tracker, its tracker's bot says where the piece is: **`[enqueued]`** when it is queued (with
 the host and the session's id; its place in the queue is `bosun`'s to show, as it changes), and **`[started]`** when it
-has a slot (with `bosun attach <label>-<n>` to watch it). `bosun enqueue <n>` (or `<name>#<n>`, `<owner/name>#<n>`) by hand
+has a slot (with `bosun attach <label>-<n>` to watch it); **`[requeued]`** when a boot lost it and the watcher queued it
+again. `bosun enqueue <n>` (or `<name>#<n>`, `<owner/name>#<n>`) by hand
 assigns the bot and says `[enqueued]` too, so every issue in the queue carries the bot. `bosun stop` of a queued one
 unassigns that bot and says `[dequeued]` there.
 

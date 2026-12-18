@@ -87,6 +87,13 @@ class Fit(unittest.TestCase):
         # 4 + 3 + 1 = 8 declared of 7, one past the host already: two cores used outside leave room for one session
         self.assertEqual(res.fits(c, *NUC, [(0.5, 2.0)])['sessions'], 1)
 
+    def test_a_count_set_by_hand_holds_over_the_memory_they_use(self):
+        # CI, review 1: a host of 16 GiB, where 6 + 2 + 2 + 2 of 12 GiB is past it already; 1.6 GiB used outside, two
+        # counted, cost a count set by hand no slot, as before #150: only cores do
+        c = res.parse('sessions_slots=2\n')
+        self.assertEqual(res.fits(c, 16 * GIB, 8, [(1.5, 0.0), (0.1, 0)])['sessions'], 2)
+        self.assertEqual(res.fits(c, 16 * GIB, 8, [(1.5, 1.0)])['sessions'], 1)
+
     def test_a_count_set_by_hand_gives_up_only_what_no_longer_fits(self):
         # review 1, f1: quarter-core sessions, 4 + 1 + 1 = 6 declared of 7; half a core used outside is one core, which
         # still fits beside them: no slot is given up, never four

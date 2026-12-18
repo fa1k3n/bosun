@@ -104,7 +104,6 @@ class Text(unittest.TestCase):
 
     def test_the_rows_draw_the_bar_cell(self):
         self.assertIn('barCell(j), etaCell(j)', function(self.js, 'runningCells'))
-        self.assertIn('barCell(o), etaCell(o)', function(self.js, 'outsideTable'))
 
     def test_the_panel_slides_over_on_a_phone_in_either_orientation(self):
         c = classes(self.html, 'id="charts"')

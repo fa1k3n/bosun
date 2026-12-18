@@ -72,7 +72,7 @@ class Text(unittest.TestCase):
         cls.js, cls.css = read('app.js'), read('app.css')
 
     def test_it_is_in_the_activity_cell_and_no_longer_under_stop(self):
-        self.assertRegex(function(self.js, 'runningCells'), r"const head = \[kindTag\(j\.queue\), activity\(x\).*doingNote\(j\.doing\), icons\(j\)")
+        self.assertRegex(function(self.js, 'runningCells'), r"const head = \[kindTag\(j\.queue, j\), activity\(x\).*doingNote\(j\.doing\), icons\(j\)")
         self.assertIn('tr(x.key, withStop(runningCells(x), x), x.parent, rn)', function(self.js, 'drawTables'))
         for gone in ('waitNote', 'withWait', '.wait)'):
             self.assertNotIn(gone, self.js)

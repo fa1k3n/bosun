@@ -201,11 +201,12 @@ class Row(unittest.TestCase):
     def test_none_without_a_median(self):
         self.assertEqual(self.run_js('[progress({start: 1}), etaCell({start: 1})]'), ['', ''])
 
-    def test_the_table_of_the_outside_has_them(self):
+    def test_the_row_of_the_outside_has_them(self):
+        # a session outside is a row of Running (#179), whose cells are a session's: the bar, or on a phone the time
+        # where there is none (#111), and the ETA
         from test_motion import function
-        f = function(self.js, 'outsideTable')
-        self.assertIn("'Of its median', 'ETA'", f)
-        self.assertIn('barCell(o), etaCell(o)', f)   # the bar, or on a phone the time where there is none (#111)
+        self.assertIn('barCell(j), etaCell(j)', function(self.js, 'runningCells'))
+        self.assertNotIn('function outsideTable', self.js)
 
 
 if __name__ == '__main__':

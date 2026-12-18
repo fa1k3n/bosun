@@ -235,15 +235,22 @@ for a `wb start planner`, `session` for another role, a `claude` or an Ollama ru
 no queue holds it; its activity, the plan's name and the role (`821-status-says-what · planner`), else its command, and
 `pid <pid>`; its model and tokens; its time, against its median, and its ETA (below); and its load line (#159, #162),
 sampled from its pid as a build's is from task-spooler's. Its model and tokens are those of its transcript, matched as a
-job's are (#170, Tokens below) in the folder its `claude` runs in, which `outside.py` reads in the process table
-(`/proc/<pid>/cwd`; `outside.py` reads no transcript itself, the server does). There is no Stop for it: it is not
+job's are (#170, Tokens below) in the folder its `claude` runs in alone, and from that claude's start (a `wb start` may
+take minutes before it starts one): `outside.py` reads both in the process table (`/proc/<pid>/cwd` of the first `claude`
+of its tree; before there is one, the `wb start`'s own folder and start; `outside.py` reads no transcript itself, the
+server does). A run whose folder cannot be read has no tokens, rather than another session's. There is no Stop for it: it is not
 Bosun's to stop, and the cell says **outside**, and **suspended** before it (state `T`, as after Ctrl-Z), with since
 when where the dashboard saw it stop, and its warnings (below). A click opens its pane, as a session's: its state, its
 command, its terminal (its tmux `session:window`, "an ssh terminal", or the terminal), its pid, its folder, its memory
 (the resident memory of its tree), its load and its tokens by model. The filter takes it by its kind and by the word
-`outside`. An outside `wb start` that ended goes into **History**, marked outside as in Running, from the watcher's log
-of it (below): from its start to the watcher's pass that no longer saw it, so up to a pass late; its exit is not known,
-and its outcome is "ended". Its load line is kept as a session's is (#166). A `claude` or an Ollama runner run by hand is
+`outside`. An outside `wb start` that ended goes into **History**, marked outside as in Running, with the same activity,
+from the watcher's log of it (below): from its start to the watcher's pass that no longer saw it, so up to a pass late;
+its exit is not known, and its outcome is "ended". Its tokens are those of the transcript in the folder and from the
+start of its claude that the log kept; a run logged before the log kept them has none. Its load line is kept as a
+session's is (#166). A run is its pid and its start: its row and its pane are `outside/<pid>@<start>`
+(`/api/job/outside/<pid>@<start>`), so a pid used again is another row. Of the runs that ended, only those History can
+still hold (the newest 300) are matched and sent. A row outside the queues gives no notice (Notices below): no queue
+started it, and an Ollama runner comes and goes at each load of a model. A `claude` or an Ollama runner run by hand is
 not logged, and leaves no entry. The resource boxes show each as taken ("outside"), and a click on one opens its pane.
 
 A `claude` in a window named `delegate`, or with `BOSUN_SESSION=delegate`, is outside the queues as any other: the First
@@ -252,8 +259,10 @@ cgroup, `/proc/<pid>/cgroup`) is that job's, and not outside the queues (see Lon
 
 An outside `wb start <role> …` has the bar "of its median" and an ETA, as a session has (#109), from the median length
 of that role's earlier runs as Bosun has seen them. The watcher's pass logs a line when it first sees one, `outside: wb
-start planner <plan> (pid <pid> from <start>): seen`, and one when it no longer sees it, `…: ended; planner ran
-<seconds>s`, the time from its first sight; a run under 5 minutes did no work and is left out of the median (History
+start planner <plan> (pid <pid> from <start>): seen`, once it sees its `claude`, `…: its claude from <start> in
+<folder>` (#179, for its tokens in History), and one when it no longer sees it, `…: ended; planner ran
+<seconds>s`, the time from its first sight. The command is the `wb start` up to its plan, options before its role and
+all, as it is read again for History's activity; a run under 5 minutes did no work and is left out of the median (History
 has it). With fewer than three
 runs of a role there is no bar and no ETA. Other outside commands (a `claude`, an Ollama runner) have none.
 
@@ -950,7 +959,7 @@ the corner (bottom right; along the bottom on a phone): `issue-771 queued`, `b11
 corner only where a fault of the machine ended it (killed, out of memory, timed out, could not run, or ended abnormally,
 as with `ssh`'s 255 where it loses a backend), and is else in the bell alone, queued, stopped, done or `failed (exit
 101)`. A notice closes by itself after 5 seconds (a failure 10), or on its ×, and waits while the pointer is over it; a
-click on its words opens the row's pane. Red is a failure (a build's fault of the machine, or in the bell its exit other
+click on its words opens the row's pane. A session outside the queues gives none, as it starts or ends (#179). Red is a failure (a build's fault of the machine, or in the bell its exit other
 than 0, a session's or planner round's exit other than 0) and a session that ends waiting for you, amber a job the owner
 stopped, neutral the rest; the words say the same. At most three show at once; more in one moment become one per queue
 and outcome (`4 sessions done`). The first load gives none; after the stream was lost, what came meanwhile is one notice
@@ -1135,8 +1144,8 @@ reads, output). It never keeps, logs or serves the content of a message, a tool'
 transcript is a job's when it began within 2 minutes after the job's start (of a session known from the watcher's log
 alone, whose start there is late, 2 minutes before it too), in the folder the job works in: the one its command begins
 by going to (`cd <folder> && …`, as a tracker's command does), the checkout for a planner round, and for a session
-outside the queues the folder its `claude` runs in, as the process table says it (one that ended is looked for in every
-folder, #179). A command with no
+outside the queues the folder its `claude` runs in, from that claude's start, as the process table says them, and once it
+ended as the watcher's log kept them (one whose folder is not known has none, #179). A command with no
 `cd` has the checkout's transcripts first, then any other's; where the folder cannot be told (a `cd` to a variable, a
 second `cd` or `pushd`, a session known from the log alone), every folder is looked in. Of two jobs started together in
 one folder, the first has the transcript that began first. A session on a backend over SSH has its transcript there, so

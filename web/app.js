@@ -732,7 +732,7 @@ function outsideTitle(o) {
 // A box of a session outside, or of a heavy build outside (#153): taken, dashed, its command; a suspended one dimmed.
 function outsideBox(o) {
   const session = (state.outside || []).find((x) => x.pid === o.id), full = session || { ...o, cmd: o.label };
-  return `<div data-key="outside/${o.id}"${session ? ` data-job="outside/${o.id}"` : ''} title="${esc(outsideTitle(full))}" class="anim-in flex h-9 min-w-0 items-center gap-1.5 overflow-hidden rounded border border-dashed px-2 text-xs text-slate-300${o.state === 'suspended' ? ' opacity-60' : ''}" style="border-color:${OUTSIDE};background:${OUTSIDE}1a"><span class="inline-flex">${icons(o)}</span><span class="min-w-0 truncate">outside${o.state === 'suspended' ? ', suspended' : ''} · ${esc(o.label)}</span></div>`;
+  return `<div data-key="outside/${o.id}"${session ? ` data-job="outside/${o.id}@${session.start}"` : ''} title="${esc(outsideTitle(full))}" class="anim-in flex h-9 min-w-0 items-center gap-1.5 overflow-hidden rounded border border-dashed px-2 text-xs text-slate-300${o.state === 'suspended' ? ' opacity-60' : ''}" style="border-color:${OUTSIDE};background:${OUTSIDE}1a"><span class="inline-flex">${icons(o)}</span><span class="min-w-0 truncate">outside${o.state === 'suspended' ? ', suspended' : ''} · ${esc(o.label)}</span></div>`;
 }
 // A session outside the queues is a row of Running (#179), in a session's cells: runningCells. Its last cell has no Stop,
 // as it is not Bosun's to stop (#66), but says "outside"; a suspended one says so, with since when, and its warnings
@@ -827,9 +827,11 @@ function tr(key, cells, sub, n) {
   return `<tr data-job="${esc(key)}"${sub ? ` data-parent="${esc(sub)}"` : ''} class="anim-in cursor-pointer hover:bg-slate-800/60${sel}${n ? ' max-md:h-11' : ''}${n && sub ? ' phone:hidden' : ''}">${cells.map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`;
 }
 const ID = { builds: 'b', sessions: 's', plans: 'p', outside: 'pid ', long: 'l:' };
+// A job's id as a row says it: a session outside the queues (#179) by its pid, as its id is its run, <pid>@<start>.
+const idOf = (j) => j.queue === 'outside' && j.pid != null ? `pid ${j.pid}` : `${ID[j.queue] || ''}${j.id}`;
 // A job's name and id, and the issue it is of in its own tracker (#132), as fa1k3n/bosun#12: the page says where each
 // job came from.
-const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>${issueRef(j) ? ` <span class="whitespace-nowrap text-[11px] text-slate-500">${esc(issueRef(j))}</span>` : ''}`;
+const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${esc(idOf(j))}</span>${issueRef(j) ? ` <span class="whitespace-nowrap text-[11px] text-slate-500">${esc(issueRef(j))}</span>` : ''}`;
 // The issue a job is of, owner/name#n: its tracker (the server's, from its label) and the number of its label,
 // <label>-<n> or a build of it; '' where it is of none.
 function issueRef(j) {
@@ -917,7 +919,9 @@ const LOADS_ASK = 100;
 const LOADS_KEPT = 1000;
 let loadsOpen = true;   // whether the server's database answers
 // A run of a job: its id is used again, so its start too.
-const runKey = (j) => (j.start ? `${j.queue}/${j.id}@${j.start}` : null);
+const runKey = (j) => (j.start ? (j.queue === 'outside' ? `outside/${j.pid}@${j.start}` : `${j.queue}/${j.id}@${j.start}`) : null);
+// The job its samples are sent by: a session outside the queues (#179) by its pid alone, whose id is its run.
+const loadKey = (j) => j.queue === 'outside' ? `outside/${j.pid}` : `${j.queue}/${j.id}`;
 function missingLoads(rows, t) {
   const out = [];
   for (const j of rows) {
@@ -951,7 +955,7 @@ async function askLoads() {
 }
 // The samples of a job: those of its own run, not of another that had its id before or after.
 function loadsFor(d) {
-  const k = `${d.queue}/${d.id}`, first = (ps) => (ps.find((p) => p[2] != null) || ps[0])[0];
+  const k = loadKey(d), first = (ps) => (ps.find((p) => p[2] != null) || ps[0])[0];
   return keptLoads.get(runKey(d)) ||
     [loads[k], goneLoads.get(k)].find((ps) => ps && ps.length && ps[ps.length - 1][0] >= (d.start || 0) && (!d.end || first(ps) <= d.end));
 }
@@ -1016,11 +1020,11 @@ function loadPane(d) {
 }
 // A row's load: live of a job that runs; of one that ended its whole line, as it was at its end.
 const loadCell = (j, ended) => ended ? `<span class="block w-24">${sparkline(loadsFor(j), j) || (keptLoads.has(runKey(j)) && !loadsFor(j) ? `<span title="${NOT_KEPT}" class="text-xs text-slate-500">–</span>` : '')}</span>`
-  : `<span data-load="${esc(`${j.queue}/${j.id}`)}" class="block w-24">${sparkline(loads[`${j.queue}/${j.id}`])}</span>`;
+  : `<span data-load="${esc(loadKey(j))}" class="block w-24">${sparkline(loads[loadKey(j)])}</span>`;
 function drawLoads() {
   document.querySelectorAll('[data-load]').forEach((e) => morph(e, sparkline(loads[e.dataset.load])));
   const p = document.querySelector('[data-load-pane]');
-  if (p && lastDetail && p.dataset.loadPane === `${lastDetail.queue}/${lastDetail.id}`) morph(p, loadPane(lastDetail));
+  if (p && lastDetail && p.dataset.loadPane === loadKey(lastDetail)) morph(p, loadPane(lastDetail));
   askLoads();
 }
 const prLink = (pr) => pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${pr.number}</a> <span class="text-[11px] text-slate-500">${esc(pr.state.toLowerCase())}</span>` : '';
@@ -1411,7 +1415,7 @@ function picks(j) { return !filter.kinds.size || filter.kinds.has(kindOf(j)); }
 // Every word of the text is found in the row: its label, issue (#n), id, command, the issue's labels or the outcome.
 function matches(j, finished) {
   if (filter.q) {
-    const hay = [j.label, j.issue ? '#' + j.issue : '', (ID[j.queue] || '') + j.id, j.cmd, ...(j.labels || []), j.outcome, j.fault, kindOf(j), j.outside ? 'outside' : '', j.terminal, j.waits != null ? (j.waits_aged ? 'left after 7 days' : 'waits for you') : '']
+    const hay = [j.label, j.issue ? '#' + j.issue : '', idOf(j), j.cmd, ...(j.labels || []), j.outcome, j.fault, kindOf(j), j.outside ? 'outside' : '', j.terminal, j.waits != null ? (j.waits_aged ? 'left after 7 days' : 'waits for you') : '']
       .join(' ').toLowerCase();
     if (!filter.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w))) return false;
   }
@@ -2311,7 +2315,7 @@ function renderDetail(d) {
   lastDetail = d && !d.error ? d : null;
   if (!d || d.error) { morph($('pane'), closeBar('') + `<p class="text-slate-500">This job is no longer in its queue.</p>`); syncLog(null); return; }
   const stop = stopButton(`${d.queue}/${d.id}`, d.queue, d.state === 'queued' ? 'queued' : ['running', 'stalled'].includes(d.state) ? 'running' : '');
-  let html = closeBar(`${icons(d)} <span class="text-base font-semibold text-slate-100">${esc(d.label)}</span> <span class="text-slate-500">${esc(d.queue)} ${d.queue === 'held' ? '' : (ID[d.queue] || '') + d.id}</span>${stop ? ' <span class="ml-2 inline-block align-middle">' + stop + '</span>' : ''}`);
+  let html = closeBar(`${icons(d)} <span class="text-base font-semibold text-slate-100">${esc(d.label)}</span> <span class="text-slate-500">${esc(d.queue)} ${d.queue === 'held' ? '' : esc(idOf(d))}</span>${stop ? ' <span class="ml-2 inline-block align-middle">' + stop + '</span>' : ''}`);
   const len = d.end && d.start ? d.end - d.start : d.start ? now() - d.start : null;
   if (d.state === 'queued' && state && state.stop) html += paneMoves(`${d.queue}/${d.id}`, dragItems('rows', d.queue).map(itemId));
   html += dl([
@@ -2324,7 +2328,7 @@ function renderDetail(d) {
     ['Window', d.window ? `<code class="text-xs">${esc(d.window)}</code>${d.backend ? ` on ${esc(d.backend)}` : ''} ${d.window_open ? pill('open', 'bg-emerald-950 text-emerald-300') : pill('closed', 'bg-slate-800 text-slate-400')}` : ''],
     ['Terminal', d.attach ? `<code class="select-all break-all text-xs">${esc(d.attach)}</code>`   // on a backend over ssh (#126)
       : d.terminal ? esc(d.terminal) : ''],   // a session outside the queues' (#179): its tmux session:window, an ssh terminal, …
-    ['Pid', d.outside ? String(d.id) : ''], ['Folder', d.folder ? `<code class="break-all text-xs">${esc(d.folder)}</code>` : ''],
+    ['Pid', d.outside ? String(d.pid) : ''], ['Folder', d.folder ? `<code class="break-all text-xs">${esc(d.folder)}</code>` : ''],
     ['Memory', d.outside && d.rss != null ? memText(d.rss) : ''],
     ['Blocked by', d.blockers ? d.blockers.map((b) => '#' + b).join(', ') : ''],
     ['Queued', at(d.enqueued)], ['Started', at(d.start)], ['Ended', at(d.end)],
@@ -2335,7 +2339,7 @@ function renderDetail(d) {
     ['Plan', d.plan ? `<code class="text-xs">${esc(d.plan)}</code>` : ''],
     ['Command', d.cmd ? `<code class="break-all text-xs text-slate-400">${esc(d.cmd)}</code>` : ''],
   ]);
-  html += `<div data-key="load-${esc(d.queue)}/${d.id}" data-load-pane="${esc(d.queue)}/${d.id}">${loadPane(d)}</div>`;   // each sample patches it (drawLoads)
+  html += `<div data-key="load-${esc(d.queue)}/${esc(d.id)}" data-load-pane="${esc(loadKey(d))}">${loadPane(d)}</div>`;   // each sample patches it (drawLoads)
   // its log (a build's) or its window's last lines (a session's, a planner round's), drawn by the log's own code
   if (d.queue !== 'held' && d.queue !== 'outside') html += `<div data-key="log-${esc(d.queue)}/${d.id}" data-own="log-${esc(d.queue)}/${d.id}"></div>`;
   if (d.tokens) {
@@ -2728,7 +2732,7 @@ function fromHash() {
   view = VIEWS.includes(v0) ? v0 : 'main';
   settingsSection = view === 'settings' && ['backends', 'trackers', 'notifications'].includes(sub) ? sub : 'general';   // #settings/backends (#126), #settings/trackers (#132), #settings/notifications (#158)
   const pane = parts.find((p) => /^(job|resource|kpi|long)\//.test(p)) || '';
-  const m = pane.match(/^job\/((?:builds|sessions|plans|held|outside)\/\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
+  const m = pane.match(/^job\/((?:builds|sessions|plans|held)\/\d+|outside\/\d+@\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
   detailKey = m ? m[1] : null;
   resourceKey = r ? r[1] : null;
   const kk = pane.match(/^kpi\/((?:defects|stops)\/[^/]+\/[a-z]+|pieces\/[^/]+)$/);
@@ -2945,6 +2949,7 @@ function noticesOf(prev, next) {
     fault: j.queue === 'builds' && kind === 'failed' ? j.fault || null : null });
   for (const g of ['queued', 'running', 'history']) {
     for (const j of next[g] || []) {
+      if (j.queue === 'outside') continue;   // no queue started it, and its row comes and goes with no notice (#179)
       const before = was.get(key(j));
       if (g !== 'history') {
         if (before === undefined) out.push(note(j, 'added', 'neutral', 'queued', g === 'running' ? 'started' : 'queued'));
@@ -2953,8 +2958,7 @@ function noticesOf(prev, next) {
       if (before === 'history') continue;
       if (before === undefined) {
         if (!(j.end != null && prev.now != null && j.end >= prev.now - 60)) continue;
-        // a session outside the queues (#179) was never queued: it comes into History at the watcher's pass after its row left
-        if (j.queue !== 'outside') out.push(note(j, 'added', 'neutral', 'queued', 'queued'));
+        out.push(note(j, 'added', 'neutral', 'queued', 'queued'));
       }
       const e = endingOf(j);
       out.push(note(j, e.kind, e.tone, e.verb, e.word));

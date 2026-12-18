@@ -293,8 +293,9 @@ class Cost(unittest.TestCase):
     built into rows: the log holds every one since it began (#179's review, f5)."""
 
     def test_only_the_newest_that_history_can_hold(self):
-        lines = [(EARLIER + i * 4000 + 900, f'outside: wb start coder p{i} (pid {800 + i} from {EARLIER + i * 4000}): ended; coder ran 890s')
-                 for i in range(5)]
+        lines = [line for i in range(5) for line in (
+            (EARLIER + i * 4000 + 10, f'outside: wb start coder p{i} (pid {800 + i} from {EARLIER + i * 4000}): its claude from {EARLIER + i * 4000 + 2} in {ELSEWHERE}'),
+            (EARLIER + i * 4000 + 900, f'outside: wb start coder p{i} (pid {800 + i} from {EARLIER + i * 4000}): ended; coder ran 890s'))]
         asked = []
         match = server.match_sessions
         back = on_samples()
@@ -329,7 +330,7 @@ class Row(unittest.TestCase):
                 return ''
         cls.lib = '\n'.join(
             [ESC, 'let skew = 0, state = { stop: true };', stubs] +
-            [part(const, n) for n in ('now', 'QUEUE', 'OUTSIDE', 'KIND', 'kindOf', 'pill', 'rowStop', 'ID', 'filter', 'runKey', 'loadKey')] +
+            [part(const, n) for n in ('now', 'QUEUE', 'OUTSIDE', 'KIND', 'kindOf', 'pill', 'rowStop', 'ID', 'idOf', 'filter', 'runKey', 'loadKey')] +
             [part(function, n) for n in ('kindTag', 'outsideState', 'outsideMark', 'stopButton', 'withStop', 'runningCells', 'historyCells',
                                          'picks', 'matches', 'narrowing')])
 

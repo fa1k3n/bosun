@@ -437,7 +437,8 @@ def outside_now(now):
     e = outside.scan(PROC, tsp=lambda *a: tsp(*a), panes=lambda: tmux_panes())
     with _outside_lock:
         OUTSIDE.observe(e, now)
-        return OUTSIDE.add(e)
+        OUTSIDE.last = OUTSIDE.add(e)   # for the load and a pane, with what is known over time, and the warnings collect adds
+        return OUTSIDE.last
 
 
 def doing_now(jobs, now):
@@ -806,17 +807,20 @@ def transcripts_of(sessions_, plans, logged, sessions, outs=()):
         if j['state'] in ('running', 'finished') and (j['queue'], j['id']) not in away:
             path, sure = started_in(j)
             jobs.append(((j['queue'], j['id']), j.get('start'), folder_of(path) if path else None, sure, late))
-    # a session outside: in the folder its claude runs in, where the process table says it (outside.py); one that has
-    # ended, whose folder is no longer seen, in any
-    jobs += [(key, at, folder_of(path) if path else None, bool(path), False) for key, at, path in outs]
+    # a session outside: in the folder its claude runs in, alone, from its claude's start (outside_jobs)
+    jobs += [(key, at, folder_of(path), True, False) for key, at, path in outs if path]
     return match_sessions(jobs, sessions)
 
 
 def outside_jobs(outs, gone):
-    """The sessions outside the queues as transcripts_of takes them (#179): (key, start, folder) each, of those that run
-    (outs, outside.py's) and those that ended (gone, outside.ended's). An Ollama runner has none."""
-    return [(('outside', o['pid'], o['start']), o['start'], o.get('folder')) for o in outs if o['kind'] != 'ollama'] + \
-        [(('outside', g['pid'], g['start']), g['start'], None) for g in gone]
+    """The sessions outside the queues as transcripts_of takes them (#179): (key, from when, folder) each, of those that
+    run (outs, outside.py's) and those that ended (gone, outside.ended's). Its transcript begins after its claude, and is
+    in the folder its claude runs in: from the process table while it runs (before its claude is seen, the wb's own start
+    and folder), from the watcher's log once it ended. A run whose folder is not known (an Ollama runner, a run logged
+    before the folder was) is matched to none: no tokens rather than another's."""
+    return [(('outside', o['pid'], o['start']), o.get('claude') or o['start'], o.get('folder')) for o in outs
+            if o['kind'] != 'ollama'] + \
+        [(('outside', g['pid'], g['start']), g.get('claude') or g['start'], g.get('folder')) for g in gone]
 
 
 def outside_job(e, matched, sessions):
@@ -826,7 +830,7 @@ def outside_job(e, matched, sessions):
     kind, label = outside.activity(e)
     key = ('outside', e['pid'], e['start'])
     ms = sessions[matched[key]]['models'] if key in matched else None
-    j = {'queue': 'outside', 'id': e['pid'], 'kind': kind, 'outside': True, 'label': label, 'cmd': e['cmd'], 'issue': None,
+    j = {'queue': 'outside', 'id': f"{e['pid']}@{e['start']}", 'pid': e['pid'], 'kind': kind, 'outside': True, 'label': label, 'cmd': e['cmd'], 'issue': None,
          'tracker': None, 'labels': [], 'start': e['start'], 'icons': ['ollama'] if e['kind'] == 'ollama' else ['claude'],
          'models': by_use(ms or {})}
     if ms is not None:
@@ -1653,8 +1657,11 @@ def collect():
     logged = logged_only(queues['sessions'], log)
     # The sessions outside the queues (#66): rows of Running and, once ended, of History (#179), their transcripts
     # matched with the queues' jobs'
-    outs, gone = outside_now(now), outside.ended(log)
+    # of the runs that ended, only those History can still hold (the log keeps every one, f5 of #180's review)
+    outs, gone = outside_now(now), sorted(outside.ended(log), key=lambda g: g['end'])[-HISTORY_ROWS:]
     matched = transcripts_of(queues['sessions'], queues['plans'], logged, sessions, outside_jobs(outs, gone))
+    with _outside_lock:   # for a pane, which takes them as they are (outside_detail)
+        OUTSIDE.matched = {k: v for k, v in matched.items() if k[0] == 'outside'}
     wins = windows()
 
     def base(j):
@@ -1810,20 +1817,26 @@ def collect():
     }
 
 
-def outside_detail(pid):
-    """The pane of a session outside the queues (#179): its row, running (the newest of that pid) or ended, with its
-    tokens by model; None where there is none."""
-    now, log = time.time(), LOG.get()
-    outs, gone = outside_now(now), outside.ended(log)
-    o = next((o for o in outs if o['pid'] == pid), None)
-    g = next((g for g in reversed(gone) if g['pid'] == pid), None)
+def outside_detail(pid, start):
+    """The pane of a run of a session outside the queues (#179), its pid and its start: its row, running or ended, with
+    its tokens by model; None where there is none. It takes what the page's last pass found (the process table, the
+    transcripts matched), and works them out only where there was none yet."""
+    log = LOG.get()
+    with _outside_lock:
+        outs, cached = list(OUTSIDE.last), getattr(OUTSIDE, 'matched', None)
+    o = next((o for o in outs if (o['pid'], o['start']) == (pid, start)), None)
+    g = None if o else next((g for g in outside.ended(log) if (g['pid'], g['start']) == (pid, start)), None)
     if o is None and g is None:
         return None
     _, sessions = TOKENS.summary()
-    held = read_queue('sessions')
-    matched = transcripts_of(held, read_queue('plans'), logged_only(held, log), sessions, outside_jobs(outs, gone))
+    matched = cached
+    if matched is None:
+        held = read_queue('sessions')
+        matched = transcripts_of(held, read_queue('plans'), logged_only(held, log), sessions,
+                                 outside_jobs(outs, [g] if g else []))
+    matched = {k: v for k, v in matched.items() if v in sessions}
     job = outside_running(o, matched, sessions) if o else outside_ended(g, matched, sessions)
-    sid = matched.get(('outside', pid, job['start']))
+    sid = matched.get(('outside', pid, start))
     if sid:
         job['tokens'] = {mo: {'input': v[0], 'cache_write': v[1], 'cache_read': v[2], 'output': v[3]}
                          for mo, v in sessions[sid]['models'].items()}
@@ -1832,8 +1845,6 @@ def outside_detail(pid):
 
 
 def detail(queue, ident):
-    if queue == 'outside':
-        return outside_detail(ident)
     log = LOG.get()
     if queue == 'held':
         n = ident
@@ -3025,7 +3036,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.log_events(q, ident, start)
             d = job_log(q, ident, start)
             return self.json(d) if d else self.json({'error': 'no such job'}, 404)
-        m = re.fullmatch(r'/api/job/(builds|sessions|plans|held|outside)/(\d+)', p)
+        m = re.fullmatch(r'/api/job/outside/(\d+)@(\d+)', p)   # a run of a session outside the queues (#179)
+        if m:
+            d = outside_detail(int(m.group(1)), int(m.group(2)))
+            return self.json(d) if d else self.json({'error': 'no such job'}, 404)
+        m = re.fullmatch(r'/api/job/(builds|sessions|plans|held)/(\d+)', p)
         if m:
             d = detail(m.group(1), int(m.group(2)))
             return self.json(d) if d else self.json({'error': 'no such job'}, 404)

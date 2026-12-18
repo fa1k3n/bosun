@@ -33,8 +33,9 @@ after Ctrl-Z) holds its memory but not its cores. An Ollama runner is shown with
 model's server, used by a session, not a session of its own.
 
 An outside `wb start <role> …` is watched for the length of its run (#109): the watcher's pass (outside.py pass) says in
-its log when it first sees one, "outside: <command> (pid <pid> from <start>): seen", and when it no longer sees it,
-"…: ended; <role> ran <seconds>s", from its first sight. The log is all that is kept; eta.py reads the lengths, and the
+its log when it first sees one, "outside: <command> (pid <pid> from <start>): seen", once its claude is seen, "…: its
+claude from <start> in <folder>" (#179: where its transcript is, and from when, for History once it ended), and when it
+no longer sees it, "…: ended; <role> ran <seconds>s", from its first sight. The log is all that is kept; eta.py reads the lengths, and the
 page gives the row of a role with three runs or more the bar of its median and an ETA. Other outside commands are not
 watched.
 
@@ -160,16 +161,36 @@ def kind_of(argv):
     return None
 
 
+# the options of wb start that take the next word as their value (wb start --help; --model and --effort, of the options
+# of prompt, too); --name=value is one word
+WB_VALUED = {'--runner', '--format', '--model', '--effort'}
+
+
+def start_words(argv):
+    """The words of a wb start that are no option, after start: its role, then its plan, as (index in argv, word)
+    each. The one parser of both, for the process table and for the command the watcher's log keeps (#179)."""
+    out, i = [], 2
+    while i < len(argv):
+        a = argv[i]
+        if a.startswith('-'):
+            i += 2 if a in WB_VALUED else 1
+            continue
+        out.append((i, a))
+        i += 1
+    return out
+
+
 def role_of(argv):
     """The role of a wb start: its first word after start that is no option (wb start --unattended reviewer x)."""
-    return next((a for a in argv[2:] if not a.startswith('-')), None)
+    w = start_words(argv)
+    return w[0][1] if w else None
 
 
 def plan_of(argv):
     """The plan of a wb start: its second word after start that is no option (wb start planner 821-x); None where it has
     none."""
-    words = [a for a in argv[2:] if not a.startswith('-')]
-    return words[1] if len(words) > 1 else None
+    w = start_words(argv)
+    return w[1][1] if len(w) > 1 else None
 
 
 def activity(e):
@@ -191,8 +212,9 @@ def folder(proc, pid):
 
 def command_of(argv, kind, width=120):
     """The command as it is shown: the program's name and its words, wb start's role and plan alone."""
-    if kind == 'wb':
-        words = ['wb'] + argv[1:4]
+    if kind == 'wb':   # up to its plan, options before it and all: what role_of and plan_of read again from the log
+        w = start_words(argv)
+        words = ['wb'] + argv[1:w[min(1, len(w) - 1)][0] + 1 if w else 2]
     elif kind == 'claude':
         words = ['claude'] + argv[2 if os.path.basename(argv[0]) in ('node', 'bun') else 1:]
     else:
@@ -214,9 +236,10 @@ def ancestors(procs, pid):
 
 def find(procs, queue_pids=(), queue_ttys=(), panes=None, proc=None):
     """The sessions outside the queues, the oldest first: each a dict of pid, kind, cmd, start, rss (of its tree), cpu
-    (of its tree), state (running or suspended), terminal, slot (whether it takes a session slot), folder (where its
-    claude runs, the first of its tree, else where it runs itself; None where proc, the table's folder, is not given or
-    does not say), and of a wb start its role and plan."""
+    (of its tree), state (running or suspended), terminal, slot (whether it takes a session slot), claude (the start of
+    the first claude of its tree, from which its transcript begins; None before there is one), folder (where that claude
+    runs, else where it runs itself; None where proc, the table's folder, is not given or does not say), and of a wb
+    start its role and plan."""
     panes = panes or {}
     queue_pids = {p for p in queue_pids if p and p > 1}   # never init: everything descends from it
     kids = {}
@@ -248,11 +271,12 @@ def find(procs, queue_pids=(), queue_ttys=(), panes=None, proc=None):
         else:
             term = p['tty'] or 'no terminal'
         claude = min((x for x in t if kind_of(procs[x]['argv']) == 'claude'), key=lambda x: (procs[x]['start'], x),
-                     default=p['pid'])
+                     default=None)
         found.append({'pid': p['pid'], 'kind': k, 'cmd': command_of(p['argv'], k), 'start': round(p['start']),
                       'rss': sum(procs[x]['rss'] for x in t), 'cpu': round(sum(procs[x]['cpu'] for x in t), 2),
                       'state': 'suspended' if p['state'] == 'T' else 'running', 'terminal': term, 'slot': k != 'ollama',
-                      'folder': folder(proc, claude) if proc else None,
+                      'claude': round(procs[claude]['start']) if claude else None,
+                      'folder': folder(proc, claude or p['pid']) if proc else None,
                       **({'role': role_of(p['argv']), 'plan': plan_of(p['argv'])} if k == 'wb' else {})})
     return sorted(found, key=lambda e: (e['start'], e['pid']))
 
@@ -687,14 +711,21 @@ def warnings(e, longest, now):
 # ---- the lengths of the outside wb starts, in the watcher's log (#109) ----
 
 WATCH_RE = re.compile(r'^outside: (.*) \(pid (\d+) from (\d+)\): (seen|ended)')
+# the start and folder of its claude, once it is seen (#179): where its transcript is, and from when, after it ended
+CLAUDE_RE = re.compile(r'^outside: .* \(pid (\d+) from (\d+)\): its claude from (\d+) in (.+)$')
 
 
 def watch_lines(entries, log, now):
     """The lines the watcher's pass logs of the outside wb starts: "seen" for each it has not seen before, and for each
-    it saw and no longer sees, "ended" with its role and how long it ran from the time of its "seen" line. log: the
+    it saw and no longer sees, "ended" with its role and how long it ran from the time of its "seen" line; and once, where
+    its claude is seen with its folder, "its claude from <start> in <folder>". log: the
     watcher's log, parsed (eta.parse_log). A run is its pid and its start: a pid used again is another run."""
-    open_ = {}
+    open_, told = {}, set()
     for ln in log:
+        c = CLAUDE_RE.match(ln['text'])
+        if c:
+            told.add((int(c.group(1)), int(c.group(2))))
+            continue
         m = WATCH_RE.match(ln['text'])
         if not m:
             continue
@@ -712,17 +743,25 @@ def watch_lines(entries, log, now):
     for (pid, start), e in now_.items():
         if (pid, start) not in open_:
             out.append(f"outside: {e['cmd']} (pid {pid} from {start}): seen")
+        if e.get('claude') and e.get('folder') and (pid, start) not in told:
+            out.append(f"outside: {e['cmd']} (pid {pid} from {start}): its claude from {e['claude']} in {e['folder']}")
     return out
 
 
 def ended(log):
     """The outside wb starts that ended, as the watcher's log says them (#179): each its pid, its start, when the line
-    said it ended (the watcher's pass after it), and its command, the oldest first."""
-    out = []
+    said it ended (the watcher's pass after it), and its command, the oldest first; and the start and folder of its
+    claude where a line said them (not of a run logged before they were)."""
+    out, claude = [], {}
     for ln in log:
+        c = CLAUDE_RE.match(ln['text'])
+        if c:
+            claude[(int(c.group(1)), int(c.group(2)))] = {'claude': int(c.group(3)), 'folder': c.group(4)}
+            continue
         m = WATCH_RE.match(ln['text'])
         if m and m.group(4) == 'ended':
-            out.append({'pid': int(m.group(2)), 'start': int(m.group(3)), 'end': int(ln['t']), 'cmd': m.group(1)})
+            key = (int(m.group(2)), int(m.group(3)))
+            out.append({'pid': key[0], 'start': key[1], 'end': int(ln['t']), 'cmd': m.group(1), **claude.pop(key, {})})
     return out
 
 

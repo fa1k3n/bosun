@@ -40,12 +40,17 @@ EARLIER_LOG = [(EARLIER + 10, f'outside: wb start planner {ROUND} (pid 700 from 
                (EARLIER + 3000, f'outside: wb start planner {ROUND} (pid 700 from {EARLIER}): ended; planner ran 2990s')]
 REUSED = EARLIER + 20000   # pid 103, the running planner's, was an earlier round's too
 NO_FOLDER = EARLIER + 30000   # a round logged before its folder was (#179's review): no tokens, rather than a guess
+TWO = EARLIER + 40000   # two rounds started from VS Code in two checkouts a second apart, the second slower to begin
 OPTS = '/home/user/src/opts'   # where a wb start with options runs its claude, five minutes after it began
 MORE_LOG = [(REUSED + 10, f'outside: wb start planner old-round (pid 103 from {REUSED}): seen'),
             (REUSED + 10, f'outside: wb start planner old-round (pid 103 from {REUSED}): its claude from {REUSED + 2} in {ELSEWHERE}'),
             (REUSED + 900, f'outside: wb start planner old-round (pid 103 from {REUSED}): ended; planner ran 890s'),
             (NO_FOLDER + 10, f'outside: wb start coder nf (pid 702 from {NO_FOLDER}): seen'),
             (NO_FOLDER + 900, f'outside: wb start coder nf (pid 702 from {NO_FOLDER}): ended; coder ran 890s'),
+            (TWO + 10, f'outside: wb start planner a (pid 720 from {TWO}): its claude from {TWO} in /home/user/src/a'),
+            (TWO + 10, f'outside: wb start planner b (pid 721 from {TWO + 1}): its claude from {TWO + 1} in /home/user/src/b'),
+            (TWO + 900, f'outside: wb start planner a (pid 720 from {TWO}): ended; planner ran 890s'),
+            (TWO + 900, f'outside: wb start planner b (pid 721 from {TWO + 1}): ended; planner ran 890s'),
             (NO_FOLDER + 2000, f'outside: wb start --runner local --unattended planner 822-opts (pid 710 from {NO_FOLDER + 1000}): ended; planner ran 900s')]
 
 
@@ -173,6 +178,8 @@ class Page(unittest.TestCase):
         transcript(cls.projects, OTHER, 'nearer-earlier', EARLIER + 5, 8)     # nearer, in another folder, once it ended
         transcript(cls.projects, ELSEWHERE, 'reused', REUSED + 4, 66)
         transcript(cls.projects, OTHER, 'no-folder', NO_FOLDER + 3, 5)       # near the round of no folder, which takes none
+        transcript(cls.projects, '/home/user/src/a', 'a', TWO + 3, 11)
+        transcript(cls.projects, '/home/user/src/b', 'b', TWO + 30, 22)    # b's own: further from its start than a's
         transcript(cls.projects, OPTS, 'opts', T + 352, 40)                  # its claude began five minutes after the wb
         back = on_samples()
         try:
@@ -235,6 +242,10 @@ class Page(unittest.TestCase):
         # not the nearer one of another folder, as while it ran
         self.assertEqual(self.hist[('outside', f'700@{EARLIER}')]['tokens'], 77)
         self.assertEqual(self.hist[('outside', f'103@{REUSED}')]['tokens'], 66)
+
+    def test_two_rounds_close_in_time_in_two_folders_keep_their_own(self):
+        self.assertEqual((self.hist[('outside', f'720@{TWO}')]['tokens'], self.hist[('outside', f'721@{TWO + 1}')]['tokens']),
+                         (11, 22))
 
     def test_one_whose_folder_was_not_logged_has_no_tokens(self):
         self.assertNotIn('tokens', self.hist[('outside', f'702@{NO_FOLDER}')])

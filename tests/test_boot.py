@@ -210,6 +210,42 @@ class Watcher(TrackerBase):
         self.bosun('watch')
         self.assertEqual(len(self.comments('[started]')), 2)
 
+    def finish(self, i):
+        """Session s<i> of the stand-in queue has finished, before any pass saw it run."""
+        p = os.path.join(self.root, 'tsp', 'sessions-l.txt')
+        lines = [re.sub(r'^(\d+)   (queued|running)    ? *\(file\) +', r'\1   finished   (file)  0  1.00/0.00/0.00  ', ln)
+                 if ln.startswith(f'{i}   ') else ln for ln in self.read(p).splitlines()]
+        self.write(p, '\n'.join(lines) + '\n')
+
+    def test_a_review_whose_session_finished_between_two_passes_is_not_queued_again(self):
+        # one that fails at once (no window) or is quick is never seen running: its request is taken off all the same
+        self.write(os.path.join(self.root, 'gh', 'reviews-example_bosun'), '41 issue-12-some-words\n')
+        off = 'gh api -X DELETE repos/example/bosun/pulls/41/requested_reviewers -f reviewers[]=the-bot'
+        # as GitHub: a request taken off is no longer listed
+        gh = os.path.join(self.root, 'bin', 'gh')
+        self.write(gh, '#!/bin/sh\ncase "$*" in "api -X DELETE "*) : > "$BOSUN_ROOT/gh/reviews-example_bosun" ;; esac\n'
+                       f'exec {os.path.join(self.bin, "gh")} "$@"\n')
+        os.chmod(gh, 0o755)
+        self.env['PATH'] = os.path.dirname(gh) + ':' + self.env['PATH']
+        self.bosun('watch')
+        self.finish(1)
+        self.bosun('watch')
+        self.assertEqual(self.lines('gh-asked').count(off), 1)
+        self.assertIn('bosun-12: finished; took the review request of example/bosun PR #41 off the-bot', self.logged())
+        self.bosun('watch')
+        self.assertEqual([q[0] for q in self.queued()], ['bosun-12'])
+        self.assertEqual(self.lines('gh-asked').count(off), 1)
+
+    def test_a_finished_session_of_the_same_name_does_not_take_off_the_request_of_one_queued(self):
+        self.write(os.path.join(self.root, 'gh', 'reviews-example_bosun'), '41 issue-12-some-words\n')
+        self.bosun('watch')
+        self.finish(1)
+        self.bosun('session', 'bosun-12', '--', 'echo', 'again')    # a new one of that name waits
+        self.write(os.path.join(self.root, 'watch', 'bosun-12.review'), 'example/bosun 41\n')
+        self.bosun('watch')
+        self.assertNotIn('gh api -X DELETE repos/example/bosun/pulls/41/requested_reviewers -f reviewers[]=the-bot',
+                         self.lines('gh-asked'))
+
     def test_a_review_request_is_taken_off_only_once_its_session_has_started(self):
         self.write(os.path.join(self.root, 'gh', 'reviews-example_bosun'), '41 issue-12-some-words\n')
         off = 'gh api -X DELETE repos/example/bosun/pulls/41/requested_reviewers -f reviewers[]=the-bot'

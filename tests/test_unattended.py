@@ -42,8 +42,8 @@ class Queued(Base):
         self.plans((test_plan.WAIT, 'person-wait', [796, 799]), (test_plan.VIEW, '827-view-builds', [827]))
 
     def run_(self, *args, key=KEY):
-        env = {'BOSUN_UNATTENDED_KEY': key} if key else {}
-        if not key:
+        env = {'BOSUN_UNATTENDED_KEY': key} if key is not None else {}
+        if key is None:
             self.env.pop('BOSUN_UNATTENDED_KEY', None)
         r = self.bosun(*args, env=env)
         return r.returncode, r.stdout, r.stderr
@@ -81,6 +81,20 @@ class Queued(Base):
         rc, out, _ = self.run_('role', '-n', 'coder', '796', key=None)
         self.assertEqual(rc, 0)
         self.assertIn(f'wb start coder person-wait --unattended, with the key {KEY}', out)
+
+    def test_trailing_spaces_a_carriage_return_and_a_comment_are_not_the_key(self):
+        for text in (f'BOSUN_UNATTENDED_KEY={KEY}  \r\n', f'BOSUN_UNATTENDED_KEY={KEY} # the host\'s\n',
+                     f'BOSUN_UNATTENDED_KEY="{KEY}"  \r\n'):
+            self.write(os.path.join(self.config, 'bosun.env'), text)
+            self.assertEqual(self.run_('plan', '-n', '796', key=None)[1],
+                             f'would: queue in plans: window plan-796, wb start planner person-wait --unattended, with '
+                             f'the key {KEY}, in {self.checkout}\n', repr(text))
+
+    def test_set_empty_in_the_environment_it_turns_the_file_off(self):
+        self.write(os.path.join(self.config, 'bosun.env'), f'BOSUN_UNATTENDED_KEY={KEY}\n')
+        self.assertEqual(self.run_('plan', '-n', '796', key='')[1],
+                         f'would: queue in plans: window plan-796, wb start planner person-wait, in {self.checkout}\n')
+        self.refused(1, 'BOSUN_UNATTENDED_KEY', 'role', 'coder', '796', key='')
 
     def test_a_key_under_home_is_read_with_home(self):
         self.write(os.path.join(self.config, 'bosun.env'), 'BOSUN_UNATTENDED_KEY=~/.ssh/wb-unattended.pub\n')
@@ -298,6 +312,40 @@ class Rounds(test_planner_round_ends.Watched, test_session_window.Real):
         self.booted()
         time.sleep(1)
         self.assertEqual(list(self.listing()), [job])   # never queued again, after a boot neither
+
+
+class Alone(unittest.TestCase):
+    """The line of an unattended round (ALONE of bosun): the round ends when wb ends, not when whatever holds its standard
+    error closes it; what wb said shows as it comes and is kept."""
+
+    def run_line(self, *words):
+        import re
+        import tempfile
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'bosun')).read()
+        line = re.search(r"^ALONE='(.*)'$", src, re.M).group(1)
+        d = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ['rm', '-rf', d])
+        t = time.time()
+        r = subprocess.run(['sh', '-c', line, os.path.join(d, 'st')] + list(words), capture_output=True, text=True,
+                           timeout=30)
+        took = time.time() - t
+        with open(os.path.join(d, 'st')) as f:
+            status = f.read()
+        err = ''
+        if os.path.exists(os.path.join(d, 'st.err')):
+            with open(os.path.join(d, 'st.err')) as f:
+                err = f.read()
+        return r, took, status, err
+
+    def test_the_status_and_what_wb_said_are_kept_and_shown(self):
+        r, _, status, err = self.run_line('sh', '-c', 'echo refused >&2; exit 3')
+        self.assertEqual((status, err), ('3\n', 'refused\n'))
+        self.assertIn('refused', r.stderr)
+
+    def test_a_process_left_holding_standard_error_does_not_hold_the_round(self):
+        r, took, status, err = self.run_line('sh', '-c', 'sleep 6 >/dev/null & echo refused >&2; exit 3')
+        self.assertEqual((status, err), ('3\n', 'refused\n'))
+        self.assertLess(took, 4)
 
 
 class Outcome(unittest.TestCase):

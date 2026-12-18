@@ -361,8 +361,11 @@ class Bosun(unittest.TestCase):
         with open(os.path.join(self.env['BOSUN_CONFIG'], 'resources'), 'w') as f:
             f.write('builds_slots=2\nsessions_slots=2\nplans_slots=1\n')
         r = self.run_bosun('watch', '-n')
-        # the running one uses no core, the suspended one holds none (#150): the two set by hand stay
-        self.assertNotIn('sessions: 1 slots', r.stdout)
+        # the running one uses no core, the suspended one holds none (#150): the counts set by hand stay, and no line
+        # of the slots is logged (review 1, f6: the pass itself is seen to run, its line of the outside wb start)
+        self.assertEqual([x for x in r.stdout.splitlines() if 'slots' in x], [])
+        self.assertNotIn('resources.py', r.stderr)   # the slots were read, not skipped for a fault
+        self.assertIn('would: outside: wb start coder demo-plan (pid 12 from ', r.stdout)
 
     def test_room(self):
         with open(os.path.join(self.env['BOSUN_CONFIG'], 'resources'), 'w') as f:

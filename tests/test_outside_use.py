@@ -56,7 +56,16 @@ class Fit(unittest.TestCase):
     def test_a_little_cpu_is_no_core_but_more_than_half_of_one_is(self):
         c = res.parse('builds_cores=2\n')
         self.assertEqual(res.fits(c, *NUC, [(0.2, 0.4), (0.2, 0.05)])['sessions'], 2)
-        self.assertEqual(res.fits(c, *NUC, [(0.2, 0.4), (0.2, 0.2)])['sessions'], 1)   # 0.6 rounds to a core
+        self.assertEqual(res.fits(c, *NUC, [(0.2, 0.6)])['sessions'], 1)   # 0.6 rounds to a core
+
+    def test_each_session_is_rounded_on_its_own(self):
+        # review 1, f2: two sessions streaming an answer, a quarter of a core each, are no core together; else the
+        # watcher's one-second sample flaps the slots from pass to pass
+        c = res.parse('builds_cores=2\n')
+        self.assertEqual(res.fits(c, *NUC, [(0.3, 0.25), (0.3, 0.25)]), res.fits(c, *NUC))
+        self.assertEqual(res.fits(c, *NUC, [(0.3, 0.45)] * 3), res.fits(c, *NUC))
+        self.assertEqual(res.held_whole([(0.3, 0.45)] * 3), (1, 0))
+        self.assertEqual(res.holding([(0.3, 0.25), (0.3, 0.25)]), '2 sessions outside the queues hold 0 cores and 0.6 GiB')
 
     def test_a_suspended_one_holds_its_memory_alone(self):
         c = res.parse('')
@@ -75,7 +84,16 @@ class Fit(unittest.TestCase):
     def test_a_count_set_by_hand_gives_up_slots_for_the_cores_used(self):
         c = res.parse('sessions_slots=3\n')
         self.assertEqual(res.fits(c, *NUC, IDLE)['sessions'], 3)
+        # 4 + 3 + 1 = 8 declared of 7, one past the host already: two cores used outside leave room for one session
         self.assertEqual(res.fits(c, *NUC, [(0.5, 2.0)])['sessions'], 1)
+
+    def test_a_count_set_by_hand_gives_up_only_what_no_longer_fits(self):
+        # review 1, f1: quarter-core sessions, 4 + 1 + 1 = 6 declared of 7; half a core used outside is one core, which
+        # still fits beside them: no slot is given up, never four
+        c = res.parse('sessions_cores=0.25\nsessions_slots=4\n')
+        self.assertEqual(res.fits(c, *NUC, [(0.3, 0.5)])['sessions'], 4)
+        self.assertEqual(res.fits(c, *NUC, [(0.3, 1.6)])['sessions'], 4)   # two cores: 4 + 1 + 1 + 2 = 8, one past
+        self.assertEqual(res.fits(c, *NUC, [(0.3, 2.0), (0.3, 0.6)])['sessions'], 0)
 
 
 class Held(unittest.TestCase):
@@ -225,6 +243,34 @@ class Said(unittest.TestCase):
         self.assertEqual(self.run_main(['slots'], BUSY), (0, 'builds 1\nsessions 1\nplans 1\n'))
         self.assertEqual(self.run_main(['slots'], IDLE), (0, 'builds 2\nsessions 2\nplans 1\n'))
 
+    def test_room_does_not_blame_sessions_outside_that_take_nothing(self):
+        # review 1, f3: the slots are full of the queue's own sessions; the idle ones outside are not the cause
+        self.assertEqual(self.run_main(['room', '3'], IDLE),
+                         (1, 'the host has no room for another session: its 2 session slots are taken\n'))
+
+    def test_place_does_not_blame_sessions_outside_that_take_nothing(self):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {'BOSUN_ROOT': d, 'BOSUN_CONFIG': d, 'BOSUN_RUNNING': 's3 s4'}), \
+                mock.patch.object(res, 'outside_held', return_value=IDLE), mock.patch.object(res, 'host', return_value=NUC), \
+                mock.patch.object(res, 'read', return_value=res.parse('builds_cores=2\n')), \
+                mock.patch.object(backends, 'outside_builds', return_value=[]), contextlib.redirect_stdout(out):
+            rc = backends.main(['place', 's5', '-', '-'])
+        self.assertEqual(rc, 1)
+        self.assertNotIn('outside the queues', out.getvalue())
+
+    def test_placing_a_build_on_this_machine_alone_reads_no_sample(self):
+        # review 1, f4: with no file of backends and no heavy build outside, a build goes where task-spooler runs it
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {'BOSUN_ROOT': d, 'BOSUN_CONFIG': d, 'BOSUN_RUNNING': ''}), \
+                mock.patch.object(res, 'outside_held', return_value=BUSY) as held, \
+                mock.patch.object(res, 'host', return_value=NUC), \
+                mock.patch.object(backends, 'outside_builds', return_value=[]), contextlib.redirect_stdout(out):
+            rc = backends.main(['place', 'b5', '-', '-'])
+        self.assertEqual(rc, 0)
+        held.assert_not_called()
+
     def test_room_says_what_they_hold(self):
         self.assertEqual(self.run_main(['room', '2'], IDLE), (0, ''))
         self.assertEqual(self.run_main(['room', '2'], BUSY),
@@ -242,6 +288,43 @@ class Said(unittest.TestCase):
         self.assertEqual((rc, out.getvalue()),
                          (1, 'the host has no room for another session: 2 sessions outside the queues hold 3 cores and '
                              '0.4 GiB\n'))
+
+
+class Watcher(unittest.TestCase):
+    """Review 1, f6: the watcher's own path, backends.py slots, on a process table whose CPU time grows between its two
+    reads: the real reads and finds, the table's stat files rewritten in place of the wait."""
+    def slots(self, cpu_added):
+        from test_outside import fake_proc
+        start = NOW - 3600
+        table = lambda cpu: [(1, 0, ['systemd'], 'S', NOW - 9000, 1, None, 0),
+                             (7, 1, ['claude', '--model', 'x'], 'S', start, 300, None, cpu)]
+        proc, later = fake_proc(table(100)), fake_proc(table(100 + cpu_added))
+        real = __import__('time').sleep
+
+        def wait(s):   # the table as it is a moment later
+            with open(os.path.join(later, '7', 'stat')) as f, open(os.path.join(proc, '7', 'stat'), 'w') as g:
+                g.write(f.read())
+            real(s)
+        out = io.StringIO()
+        try:
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch.dict(os.environ, {'BOSUN_PROC': proc, 'BOSUN_ROOT': d, 'BOSUN_CONFIG': d}), \
+                    mock.patch.object(outside, 'SAMPLE', 0.5), mock.patch.object(outside, 'panes_default', return_value=''), \
+                    mock.patch.object(res, 'host', return_value=NUC), \
+                    mock.patch.object(res, 'read', return_value=res.parse('builds_cores=2\n')), \
+                    mock.patch('time.sleep', side_effect=wait), contextlib.redirect_stdout(out):
+                self.assertEqual(backends.main(['slots']), 0)
+        finally:
+            for x in (proc, later):
+                shutil.rmtree(x)
+        return out.getvalue()
+
+    def test_an_idle_session_outside_leaves_the_slots(self):
+        self.assertEqual(self.slots(0.005), 'builds 2\nsessions 2\nplans 1\n')
+
+    def test_a_session_outside_that_builds_lowers_them(self):
+        # 1.5 s of CPU time in about half a second: about 3 cores
+        self.assertEqual(self.slots(1.5), 'builds 1\nsessions 1\nplans 1\n')
 
 
 class Bosun(unittest.TestCase):
@@ -276,7 +359,7 @@ class PageWords(unittest.TestCase):
     def setUpClass(cls):
         from test_motion import function, read
         js = read('app.js')
-        cls.lib = '\n'.join(function(js, f) for f in ('outsideHolds', 'settingMode'))
+        cls.lib = '\n'.join(function(js, f) for f in ('outsideCores', 'outsideHolds', 'settingMode'))
 
     def run_js(self, expr):
         out = subprocess.run([NODE, '-e', self.lib + f'\nprocess.stdout.write(JSON.stringify({expr}));'],
@@ -290,6 +373,12 @@ class PageWords(unittest.TestCase):
         self.assertEqual(self.run_js(f'outsideHolds({rs})'), '2 sessions outside the queues hold 3 cores and 0.4 GiB')
         one = '[{name: "memory", holders: [{queue: "outside", need: 1.5}]}, {name: "cores", holders: []}]'
         self.assertEqual(self.run_js(f'outsideHolds({one})'), '1 session outside the queues holds 0 cores and 1.5 GiB')
+
+    def test_each_session_is_rounded_on_its_own(self):
+        rs = ('[{name: "memory", holders: [{queue: "outside", need: 0.3}, {queue: "outside", need: 0.3}]}, '
+              '{name: "cores", holders: [{queue: "outside", need: 0.25}, {queue: "outside", need: 0.25}]}]')
+        self.assertEqual(self.run_js(f'outsideHolds({rs})'), '2 sessions outside the queues hold 0 cores and 0.6 GiB')
+        self.assertEqual(self.run_js(f'outsideCores({rs})'), 0)
 
     def test_the_fractions_are_typed_as_decimals(self):
         self.assertEqual(self.run_js('["sessions_cores", "plans_cores", "builds_cores", "sessions_slots"].map(settingMode)'),

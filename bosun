@@ -383,7 +383,8 @@ holder() { h_=$(jobs "$S") || return 1
 # by signal N", or an exit of 129 to 192 from bosun run-build's shell), timed out (124), not run (-1 with no signal), as
 # web/server.py's fault. $1 socket, $2 id, $3 label, $4 exit.
 build_end() {
-  if [ -n "$3" ] && kept lines 2>/dev/null | grep -qF " $3: b$2 stopped by the owner"; then echo stopped; return; fi
+  # $stops_: the lines of builds stopped by the owner, which list asks of the database once (#187)
+  if [ -n "$3" ] && printf '%s\n' "$stops_" | grep -qF " $3: b$2 stopped by the owner"; then echo stopped; return; fi
   case $4 in
     -1) s=$(info "$1" "$2" | sed -n 's/^Exit status: killed by signal \([0-9]*\).*/\1/p')
         if [ -n "$s" ]; then echo "signal $s"; else echo "not run"; fi ;;
@@ -395,11 +396,15 @@ build_end() {
 # One line a job: queue, id, state, exit, label, time running or waited, and after them, where a running one has its ETA,
 # why a failed one had no window (#152), or that a planner round's is left open (#173); the command with -v.
 list() { # $1 socket, $2 queue word, $3 verbose
+  stops_asked=""
   jobs "$1" | while read -r id state rest; do
     label=$(label_of "$state" "$rest")
     why=""; cmd=$(command_of "$state" "$rest" | sed 's/^\[[^]]*\]//; s|^[^ ]*/bosun run-build ||')
     case $state in
       finished) e=$(printf '%s\n' "$rest" | awk '{print $2}'); t=$(printf '%s\n' "$rest" | awk '{split($3,a,"/"); print int(a[1])}');
+                if [ "$2" = builds ] && [ -z "$stops_asked" ]; then   # once a listing, however many builds ended (#187)
+                  stops_=$(kept lines ' stopped by the owner' 2>/dev/null); stops_asked=1
+                fi
                 if [ "$2" = builds ]; then st=$(build_end "$1" "$id" "$label" "$e")
                 elif [ "$e" = 0 ]; then st="done"; else st="failed($e)"; why=$(no_window "${rest%%[[:space:]]*}"); fi
                 if [ "$2" = plans ] && left_open "$W/$label-p$id.round"; then why="ended, window left open"; fi ;;
@@ -1125,8 +1130,13 @@ finished() { # $1 a session's label, $2 its start (epoch): its report is written
 # once for each head (#87); a draft with no running session waits for its next one, which brings main in before it is
 # made ready. Each line of the log names the repository.
 watch_issues() {
-  if [ -n "$nob" ]; then :; else gh issue list -R "$t_repo" --assignee "$t_bot" --state open --limit 100 --json number -q '.[].number'; fi |
-  while read -r n; do
+  # a pass over a database begun anew ($quiet) has to hear every tracker, or it is done again ($lost_)
+  ns_=""
+  if [ -z "$nob" ] && ! ns_=$(gh issue list -R "$t_repo" --assignee "$t_bot" --state open --limit 100 --json number -q '.[].number'); then
+    lost_=1; ns_=""
+  fi
+  printf '%s\n' "$ns_" | while read -r n; do
+    [ -n "$n" ] || continue
     at=$(gh api "repos/$t_repo/issues/$n/events?per_page=100" \
       -q "[.[]|select(.event==\"assigned\" and .assignee.login==\"$t_bot\")|.created_at]|last // \"\"")
     af=$(state_of assigned "$n"); bf=$(state_of blocked "$n")
@@ -1143,19 +1153,25 @@ watch_issues() {
       continue
     fi
     if [ "$dry" = 1 ]; then log "$t_repo#$n: assigned to $t_bot; queued $t_label-$n"; continue; fi
+    # a database begun anew lost what was queued: it is recorded, and not queued (#187)
+    if [ -n "$quiet" ]; then kept set "$af" "$at"; continue; fi
     # the record first: an issue whose record could not be kept is not queued, and is asked again on the next pass
     kept set "$af" "$at" || { echo "bosun watch: $t_repo#$n: its record cannot be written; not queued" >&2; continue; }
     log "$t_repo#$n: assigned to $t_bot; queued $t_label-$n"
     if "$0" enqueue "$t_name#$n" > /dev/null; then kept del "$bf"; else kept del "$af"; fi
   done
   for repo_ in $t_builds; do
-    gh pr list -R "$repo_" --state open --json number,headRefName,headRefOid,isDraft,mergeable \
-      -q '.[]|select(.mergeable == "CONFLICTING")|"\(.number) \(.headRefName) \(.headRefOid) \(.isDraft)"' |
-    while read -r pr br head draft; do
+    if ! prs_=$(gh pr list -R "$repo_" --state open --json number,headRefName,headRefOid,isDraft,mergeable \
+      -q '.[]|select(.mergeable == "CONFLICTING")|"\(.number) \(.headRefName) \(.headRefOid) \(.isDraft)"'); then
+      lost_=1; prs_=""
+    fi
+    printf '%s\n' "$prs_" | while read -r pr br head draft; do
+      [ -n "$pr" ] || continue
       n=$(printf '%s\n' "$br" | sed -n 's/^issue-\([0-9]*\)-.*/\1/p'); [ -n "$n" ] || continue
       s_=$t_label-$n
       if [ "$draft" = true ]; then
         kept has "told-$pr-$head"; k_=$?; [ $k_ = 1 ] || continue   # told, or not known
+        if [ -n "$quiet" ]; then kept set "told-$pr-$head" ""; continue; fi
         running "$s_" || continue
         tmux list-windows -t watchbill -F '#{window_name}' 2>/dev/null | grep -qx "$s_" || continue
         log "$repo_ PR #$pr: no longer merges with main; told $s_"
@@ -1171,6 +1187,7 @@ watch_issues() {
       [ -z "$nob" ] || continue
       active "$s_" && continue
       if [ "$dry" = 1 ]; then log "$repo_ PR #$pr: no longer merges with main; queued $s_ to bring main in"; continue; fi
+      if [ -n "$quiet" ]; then kept set "uplift-$pr-$head" ""; continue; fi
       kept set "uplift-$pr-$head" "" || { echo "bosun watch: $repo_ PR #$pr: its record cannot be written; not queued" >&2; continue; }
       log "$repo_ PR #$pr: no longer merges with main; queued $s_ to bring main in"
       "$0" enqueue "$t_name#$n" > /dev/null || kept del "uplift-$pr-$head"
@@ -1406,6 +1423,10 @@ watch() {
   if [ "$dry" != 1 ] && ! kept ok; then
     nodb=1; echo "bosun watch: Bosun's database cannot be read or written; what is assigned or requested is not queued on this pass" >&2
   fi
+  # One begun anew where one was lost (store.py's anew: a corrupt file moved aside, or one removed) has none of the
+  # records: this pass records what is assigned and requested, and queues none of it; it is said once (#187).
+  quiet=""; lost_=""; anew_=""
+  if [ "$dry" != 1 ] && [ -z "$nodb" ] && anew_=$(kept anew); then quiet=1; fi
   # A review session that finished before any pass saw it run (it failed at once, or was quick) has its request taken off
   # too (#151), where no job of its name waits or runs: one that does holds it till it starts. A boot empties the listing.
   jobs "$S" | while read -r id state rest; do
@@ -1460,6 +1481,13 @@ watch() {
   done 3<<EOF
 $TL
 EOF
+  if [ -n "$quiet" ] && [ -n "$lost_" ]; then
+    echo "bosun watch: Bosun's database was $anew_; a tracker did not answer, so the next pass records again, and queues none of it" >&2
+  elif [ -n "$quiet" ]; then
+    m_="Bosun's database was $anew_: what is assigned and requested is recorded, and queued none of it on this pass"
+    log "$m_"; echo "bosun watch: $m_" >&2
+    kept anew-done || echo "bosun watch: the database could not keep that this pass was done; the next one records again" >&2
+  fi
   # A queued issue that is closed, or no longer assigned to the bot, leaves the queue before it starts.
   # A running one is left running: bosun never stops a session; it says so once in the log.
   jobs "$S" | while read -r id state rest; do
@@ -1682,10 +1710,14 @@ EOF
        case $j in
          b*) case $id in ''|*[!0-9]*) echo "bosun out: b<id>, s<id> or p<id>" >&2; exit 2 ;; esac
              f=$ROOT/logs/b$id.log
-             # a build that ended: its log is in the database (#187)
-             if [ ! -f "$f" ]; then
+             # a build that ended: its log is in the database (#187), that of this run of the id, which began near the
+             # queue's start of it (one that ends as this is asked is still running there); one the queue no longer lists,
+             # the newest of its id; one queued has none.
+             find_job "$B" "$id"; near_=""
+             case $job_state in finished|running) near_=$(epoch "$(info "$B" "$id" | sed -n 's/^Start time: //p')") ;; esac
+             if [ ! -f "$f" ] && [ "$job_state" != queued ] && [ "$near_" != 0 ]; then
                o_=$(mktemp "${TMPDIR:-/tmp}/bosun-out.XXXXXX") || exit 1
-               if kept build-out "$id" > "$o_"; then tail -n 30 "$o_"; rm -f "$o_"; exit 0; fi
+               if kept build-out "$id" ${near_:+"$near_"} > "$o_"; then tail -n 30 "$o_"; rm -f "$o_"; exit 0; fi
                rm -f "$o_"
              fi
              if [ ! -f "$f" ]; then   # a build queued before bosun kept logs: the file it wrote, else tsp's output file

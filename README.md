@@ -679,7 +679,10 @@ The record of a new assignment is written before its session is queued: where th
 (locked past 5 seconds, or `BOSUN_DB_WAIT`; corrupt; out of reach), nothing is queued from the trackers on that pass, and that is said on
 standard error (the journal of the watcher's service), so that an issue is never queued twice for want of its record.
 A line of the log the database cannot take is said there too. The watcher never moves the database aside; the server does
-that with a corrupt one (below). What else the watcher keeps in `/var/tmp/bosun/watch` is of this host's queues and
+that with a corrupt one (below). A database begun anew where there was one (a corrupt file the server moved aside, or a
+file removed; `bosun.db.made` beside it says that one was made there) has none of these records: the watcher's next pass
+records what is assigned and requested, queues none of it, and says so once in its log; one where a tracker did not
+answer is done again on the pass after. A first database, with no `bosun.db.made`, queues what is assigned, as before. What else the watcher keeps in `/var/tmp/bosun/watch` is of this host's queues and
 windows (a round's record, a stall, a question), or what it reads anew from GitHub on each pass (`issues`, `prs.tsv`,
 `kpi/`): not history.
 
@@ -945,7 +948,8 @@ running build's output as it is written are files of the host, and go with its q
 What was kept in files before #187 is read into the database once, by the first of bosun and the server to open it, said
 once (on standard error, or in the server's output), and the files are removed: the watcher's records and
 `/var/tmp/bosun/watch/watch.log`, the logs of the builds that had ended in `/var/tmp/bosun/logs`, and
-`~/.config/bosun/push-subscriptions.json`. A file that cannot be read is said, and left as it is.
+`~/.config/bosun/push-subscriptions.json`. Each file is read on its own: one that cannot be read is said, left as it
+is, and not asked again, and the rest is read in.
 
 How long, each in `~/.config/bosun/web.env`, read as the server starts; a value that is no number above 0 is the default:
 

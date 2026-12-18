@@ -31,7 +31,9 @@ What is to be written waits in memory, and goes in as one batch, one transaction
 server ends: a crash costs that much at most. Where the database cannot be written (it is locked, the disk is full, the
 folder is read-only) that is said once, and what waits is tried again, up to WAITING rows of each kind. A file that is
 corrupt, or no database, is moved aside with its -wal and -shm, never removed, and a new one begun, with one line in the
-log; so is one begun where the file was removed. One that another Bosun has open is not touched: a lock beside it says so.
+log; so is one begun where the file was removed. One begun anew where there was one (bosun.db.made beside it says so) is
+marked in meta (anew), as it has none of the watcher's records: the watcher's next pass records what is assigned and
+queues none of it (bosun's watch). Kept follows the file at its path: one moved aside or removed is never written to. One that another Bosun has open is not touched: a lock beside it says so.
 SQLite does not see damage inside a value, so each value read is looked at here: a row with one that cannot be read is left
 out, said once, and costs itself alone.
 
@@ -204,38 +206,73 @@ def _read(path, mode='r'):
         return f.read()
 
 
+def _listed(d, said):
+    """The names in folder d; none where there is no such folder, or it cannot be read, which is said."""
+    try:
+        return os.listdir(d) if os.path.isdir(d) else []
+    except OSError as e:
+        said.append(f'not {d}: {e.strerror or e}; it is left as it is')
+        return []
+
+
+def _each(path, said, mode='r'):
+    """The text of a file read in, or None where it cannot be read: said, and left as it is (#187 f2). One removed since
+    the folder was listed (bosun's prune_logs) is gone, and nothing is said of it."""
+    try:
+        return _read(path, mode), os.stat(path).st_mtime
+    except FileNotFoundError:
+        return None, None
+    except (OSError, UnicodeDecodeError) as e:
+        said.append(f'not {path}: {getattr(e, "strerror", None) or e}; it is left as it is')
+        return None, None
+
+
 def read_in(db, root=None, config=None):
     """Read in, once into each database, what Bosun kept in files before #187: of root, the watcher's records and log
     (root/watch) and the logs of the builds that ended (root/logs; one that runs has its mark .b<id>.start or .b<id>.waiting
     beside it, and is put in by bosun run-build at its end); of config, push-subscriptions.json. In the transaction the
     caller holds, with the marks in meta that each was done. Gives (what was read in, in words; the files to remove once
-    the transaction is written); a file that cannot be read is said, left as it is, and not asked again."""
+    the transaction is written). Each file is read on its own: one that cannot be read is said, left as it is, and not
+    asked again, and the rest is read in."""
     done = {k for k, in db.execute("SELECT key FROM meta WHERE key IN ('watch', 'logs', 'push-subscriptions.json')")}
     said, gone, now = [], [], int(time.time())
     if root is not None and 'watch' not in done:
         w = os.path.join(root, 'watch')
-        names = sorted(os.listdir(w)) if os.path.isdir(w) else []
-        recs = [n for n in names if RECORD_RE.fullmatch(n) and os.path.isfile(os.path.join(w, n))]
-        db.executemany('INSERT OR REPLACE INTO records VALUES (?, ?)',
-                       [(n, _read(os.path.join(w, n)).rstrip('\n')) for n in recs])
-        lines = _read(os.path.join(w, 'watch.log')).splitlines() if 'watch.log' in names else []
+        names = sorted(_listed(w, said))
+        recs = []
+        for name in names:
+            p = os.path.join(w, name)
+            if not RECORD_RE.fullmatch(name) or not os.path.isfile(p):
+                continue
+            text, _ = _each(p, said)
+            if text is not None:
+                db.execute('INSERT OR REPLACE INTO records VALUES (?, ?)', (name, text.rstrip('\n')))
+                recs.append(name)
+                gone.append(p)
+        lines = []
+        if 'watch.log' in names:
+            text, _ = _each(os.path.join(w, 'watch.log'), said)
+            if text is not None:
+                lines = text.splitlines()
+                gone.append(os.path.join(w, 'watch.log'))
         db.executemany('INSERT INTO log (line) VALUES (?)', [(x,) for x in lines if x.strip()])
         db.execute("INSERT INTO meta VALUES ('watch', ?)",
                    (f'read in from {w}: {len(recs)} records, {len(lines)} lines of the log, at {now}',))
-        gone += [os.path.join(w, n) for n in recs + (['watch.log'] if 'watch.log' in names else [])]
         if recs or lines:
-            said.append(f"{len(recs)} records of the watcher and {len(lines)} lines of its log from {w}")
+            said.insert(0, f"{len(recs)} records of the watcher and {len(lines)} lines of its log from {w}")
     if root is not None and 'logs' not in done:
         d = os.path.join(root, 'logs')
-        names = set(os.listdir(d)) if os.path.isdir(d) else set()
+        names = set(_listed(d, said))
         n = 0
         for name in sorted(names):
             m = BUILD_LOG_RE.fullmatch(name)
             p = os.path.join(d, name)
             if not m or f'.b{m.group(1)}.start' in names or f'.b{m.group(1)}.waiting' in names or not os.path.isfile(p):
                 continue
-            t = os.stat(p).st_mtime
-            db.execute('INSERT OR REPLACE INTO builds VALUES (?, ?, ?, ?, ?)', (int(m.group(1)), t, '', t, _read(p, 'rb')))
+            data, t = _each(p, said, 'rb')
+            if data is None:
+                continue
+            db.execute('INSERT OR REPLACE INTO builds VALUES (?, ?, ?, ?, ?)', (int(m.group(1)), t, '', t, data))
             gone.append(p)
             n += 1
         db.execute("INSERT INTO meta VALUES ('logs', ?)", (f'read in from {d}: {n} logs of builds, at {now}',))
@@ -258,6 +295,35 @@ def read_in(db, root=None, config=None):
                 said.append(f'not {p}: it cannot be read, and is left as it is')
         db.execute("INSERT INTO meta VALUES ('push-subscriptions.json', ?)", (f'read in: {how}, at {now}',))
     return said, gone
+
+
+MADE = '.made'   # beside the database, once one was made there: one begun anew where it is lost the watcher's records
+
+
+def anew(db, path, had):
+    """Mark a database begun anew where there was one before (the server moved a corrupt file aside, or the file was
+    removed): it has none of the watcher's records, so the watcher's next pass records what is assigned and queues none of
+    it (bosun's watch, #187 f1). A first database, with no mark beside it, or one whose records were read in, is not."""
+    if had or not os.path.exists(path + MADE):
+        return False
+    if db.execute('SELECT 1 FROM records WHERE key != ? LIMIT 1', (SUBSCRIPTIONS,)).fetchone():
+        return False
+    db.execute("INSERT OR REPLACE INTO meta VALUES ('anew', ?)",
+               (f"begun anew at {time.strftime('%Y-%m-%d %H:%M', time.localtime())}, as the one before was lost",))
+    return True
+
+
+def made(path):
+    """The mark beside the database that one was made there; one that cannot be made is passed over."""
+    if not os.path.exists(path + MADE):
+        try:
+            os.close(os.open(path + MADE, os.O_CREAT | os.O_WRONLY, 0o600))
+        except OSError:
+            pass
+
+
+def tables(db):
+    return db.execute("SELECT count(*) FROM sqlite_master WHERE type = 'table'").fetchone()[0]
 
 
 def remove(paths):
@@ -287,6 +353,7 @@ class Store:
         self.samples = []                 # ((job, run), when, cores, bytes)
         self.host_rows = []
         self.done = {}                    # (queue, id, start, label) -> (ended, the job as its queue listed it)
+        self.asided = False               # a corrupt file was moved aside, which was said, and a new one is to be begun
 
     # ---- the file ----
     def open(self):
@@ -354,21 +421,26 @@ class Store:
         db.execute('PRAGMA journal_mode = WAL')
         db.execute('PRAGMA synchronous = NORMAL')   # of a power cut, a batch may be lost, and the file is whole
         db.execute('BEGIN IMMEDIATE')
+        had = tables(db)
         for q in SCHEMA:
             db.execute(q)
-        made = {q for q, in db.execute("SELECT sql FROM sqlite_master WHERE type = 'table'")}
-        if not TABLES <= made:   # a name in the schema is a value too
+        there = {q for q, in db.execute("SELECT sql FROM sqlite_master WHERE type = 'table'")}
+        if not TABLES <= there:   # a name in the schema is a value too
             raise Corrupt('its tables are damaged') if version else sqlite3.NotSupportedError("it is not Bosun's")
         gone = self._read_in(db)
         said, more = read_in(db, self.root, self.config)
+        lost = anew(db, self.path, had)
         db.execute(f'PRAGMA user_version = {VERSION}')
         db.execute('COMMIT')
+        made(self.path)
         remove(gone + more)
-        self.fresh = True
+        self.fresh, asided, self.asided = True, self.asided, False
+        if lost and not asided:   # after a file moved aside, that line says it
+            self.say(f"bosun web: {self.path} is begun anew: the watcher's next pass records what is assigned, and queues none of it")
         if not st.st_size and not self.told:
             self.say(f'bosun web: the load is kept in {self.path}, a new database')
         if said:
-            self.say(f"bosun web: read into {self.path}: {'; '.join(said)}; those files are removed")
+            self.say(f"bosun web: read into {self.path}: {'; '.join(said)}; the files read in are removed")
 
     def _read_in(self, db):
         """Read samples.jsonl in, once into each database: its rows and that it was done are one transaction, so a crash half way leaves none of
@@ -408,7 +480,7 @@ class Store:
                     pass
         finally:
             self._drop()   # after they are moved: SQLite removes the -wal as it closes
-        self.told = None
+        self.told, self.asided = None, True
         self._say(f'{self.path} is corrupt ({e}); it is moved to {to}, and a new one is begun')
 
     def _drop(self):
@@ -683,7 +755,8 @@ class Kept:
         self.path = path or default_path()
         self.root, self.config, self.say = root, config, say
         self.wait = wait if wait is not None else days('BOSUN_DB_WAIT', WAIT)
-        self.db = None
+        self.db, self.inode = None, None
+        self.opens = 0   # how many times it was opened: a reader that counts on its file reads anew where this changed
         self.lock = threading.RLock()
 
     def __enter__(self):
@@ -701,9 +774,19 @@ class Kept:
                 except sqlite3.Error:
                     pass
 
+    def _moved(self):
+        """Whether the file it has open is no longer the one at its path: moved aside by the server's Store, or removed."""
+        try:
+            st = os.stat(self.path)
+        except FileNotFoundError:
+            return True
+        return (st.st_dev, st.st_ino) != self.inode
+
     def _open(self):
         if self.db is not None:
-            return self.db
+            if not self._moved():
+                return self.db
+            self.close()   # what it writes goes to the file at its path, never to one moved aside (#187 f1, f5)
         if not os.path.exists(self.path):
             os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
             os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))   # for its user alone
@@ -721,22 +804,29 @@ class Kept:
                 if version < VERSION:
                     db.execute('PRAGMA journal_mode = WAL')
                 db.execute('BEGIN IMMEDIATE')
+                had = tables(db)
                 for q in SCHEMA:
                     db.execute(q)
                 if not TABLES <= {q for q, in db.execute("SELECT sql FROM sqlite_master WHERE type = 'table'")}:
                     raise sqlite3.NotSupportedError("its tables are not Bosun's")
                 said, gone = read_in(db, self.root, self.config)
+                lost = anew(db, self.path, had)
                 if version < VERSION:
                     db.execute(f'PRAGMA user_version = {VERSION}')
                 db.execute('COMMIT')
                 remove(gone)
                 if said:
-                    self.say(f"bosun: read into {self.path}: {'; '.join(said)}; those files are removed")
+                    self.say(f"bosun: read into {self.path}: {'; '.join(said)}; the files read in are removed")
+                if lost:
+                    self.say(f"bosun: {self.path} is begun anew: the watcher's next pass records what is assigned, and queues none of it")
             db.execute('PRAGMA synchronous = NORMAL')
+            st = os.stat(self.path)
         except BaseException:
             db.close()
             raise
-        self.db = db
+        made(self.path)
+        self.db, self.inode = db, (st.st_dev, st.st_ino)
+        self.opens += 1
         return db
 
     def run(self, act):
@@ -769,8 +859,21 @@ class Kept:
         """The lines of the log after the n-th: [(n, line)], the oldest first."""
         return self.run(lambda db: db.execute('SELECT n, line FROM log WHERE n > ? ORDER BY n', (n,)).fetchall())
 
-    def lines(self):
-        return [x if isinstance(x, str) else '' for _, x in self.since()]
+    def lines(self, having=None):
+        """The log's lines, the oldest first; with having, those that hold it alone, as the database finds them."""
+        if having is None:
+            return [x if isinstance(x, str) else '' for _, x in self.since()]
+        return [x for x, in self.run(lambda db: db.execute(
+            'SELECT line FROM log WHERE instr(line, ?) > 0 ORDER BY n', (having,)).fetchall()) if isinstance(x, str)]
+
+    # a database begun anew where one was lost (anew)
+    def anew(self):
+        """Why the database was begun anew, until the watcher has recorded what is assigned (anew_done); else None."""
+        row = self.run(lambda db: db.execute("SELECT value FROM meta WHERE key = 'anew'").fetchone())
+        return (row[0] if isinstance(row[0], str) else 'begun anew') if row else None
+
+    def anew_done(self):
+        self.run(lambda db: db.execute("DELETE FROM meta WHERE key = 'anew'"))
 
     # the records, by name
     def get(self, key):

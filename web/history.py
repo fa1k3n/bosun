@@ -6,7 +6,7 @@ and says so once on standard error.
 
   history.py ok                           whether the database can be read and written
   history.py log <line>                   a line of the watcher's log, as written: "<ISO time> <name>: <words>"
-  history.py lines                        the watcher's log, a line each, the oldest first
+  history.py lines [<text>]               the watcher's log, a line each, the oldest first; with text, the lines that hold it
   history.py get <name>                   a record's value
   history.py has <name>                   whether there is such a record
   history.py set <name> <value>           a record, made or changed
@@ -14,8 +14,13 @@ and says so once on standard error.
   history.py items <prefix>               the records whose name begins so, "<name>\t<value>" a line
   history.py build-in <id> <label> <start> <file>
                                           the log of a build that ended, from its file, which is removed once it is in
-  history.py build-out <id>               the log of build <id> that ended, the newest of its id
+  history.py build-out <id> [<start>]     the log of build <id> that ended: of the builds of its id, the one that started
+                                          nearest to start (epoch seconds), within a day of it; without, the newest
   history.py clear                        forget the finished jobs and the builds' logs (bosun clear)
+  history.py anew                         why the database was begun anew where one was lost (exit 0), till anew-done;
+                                          exit 1 where it was not: the watcher's next pass then queues none of what is
+                                          assigned, and records it (#187)
+  history.py anew-done                    that pass is done
 
 It exits 0 where it did what was asked, 1 where there is no such record or log, and 2 where the database cannot be read or
 written now (it is locked past store.WAIT seconds, corrupt, of a later Bosun, or out of reach), which is said on standard
@@ -45,8 +50,8 @@ def main(argv):
             kept.transaction(lambda db: db.execute("INSERT OR REPLACE INTO meta VALUES ('written', ?)", (str(int(time.time())),)))
         elif word == 'log' and len(args) == 1:
             kept.append(args[0])
-        elif word == 'lines' and not args:
-            for line in kept.lines():
+        elif word == 'lines' and len(args) <= 1:
+            for line in kept.lines(*args):
                 out.write(line + '\n')
         elif word in ('get', 'has') and len(args) == 1:
             v = kept.get(args[0])
@@ -72,8 +77,15 @@ def main(argv):
                 return 1
             kept.put_build(int(ident), float(start), label, ended, data)
             store.remove([path])
-        elif word == 'build-out' and len(args) == 1:
-            data = kept.build(int(args[0]))
+        elif word == 'anew' and not args:
+            why = kept.anew()
+            if why is None:
+                return 1
+            out.write(why + '\n')
+        elif word == 'anew-done' and not args:
+            kept.anew_done()
+        elif word == 'build-out' and len(args) in (1, 2):
+            data = kept.build(int(args[0]), near=float(args[1]) if len(args) == 2 else None)
             if data is None:
                 return 1
             out.flush()

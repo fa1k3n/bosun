@@ -547,15 +547,17 @@ def parse_prs(text):
 
 class KeptLog:
     """The watcher's log, from the database (#187): what was added since the last read is read, and parsed. Where the
-    database does not answer, what was read before is given, and that is said once."""
+    database does not answer, what was read before is given, and that is said once. Where KEPT opened another file (one
+    begun anew, whose lines are numbered from 1 again), it is read from its start."""
     def __init__(self):
         self.lock, self.src, self.n, self.value, self.told = threading.Lock(), None, 0, [], False
 
     def get(self):
         with self.lock:
-            if self.src is not KEPT:   # another database (a test's): read anew
-                self.src, self.n, self.value = KEPT, 0, []
             try:
+                KEPT.run(lambda db: None)   # opened, on the file at its path
+                if (self.src, getattr(self, 'opens', None)) != (KEPT, KEPT.opens):   # another database, or file: anew
+                    self.src, self.opens, self.n, self.value = KEPT, KEPT.opens, 0, []
                 rows = KEPT.since(self.n)
                 self.told = False
             except store.Unavailable as e:
@@ -1413,13 +1415,18 @@ def with_kept(queues):
     for q in SOCKS:
         held = {j['id'] for j in queues[q]}
         room = KEEP - sum(1 for j in queues[q] if j['state'] == 'finished')
-        more = [j for j in kept if j['queue'] == q and j['id'] not in held]
+        more = []
+        for j in kept:   # the newest first: of two runs of one id, the newer alone, as the page's queue/id names one job
+            if j['queue'] == q and j['id'] not in held:
+                held.add(j['id'])
+                more.append(j)
         queues[q] = queues[q] + more[:max(0, room)]
     return queues
 
 
 def kept_job(queue, ident):
-    """A finished job of History that the database alone holds; None where there is none."""
+    """A finished job of History that the database alone holds, the newest of its id, as with_kept shows it; None where
+    there is none."""
     return next((j for j in kept_finished() if j['queue'] == queue and j['id'] == ident), None)
 
 

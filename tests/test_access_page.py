@@ -81,8 +81,8 @@ const setInterval = () => 1, clearInterval = () => {};
 const pairNow = () => clock;
 const settle = async () => { for (let i = 0; i < 60; i++) await null; };
 '''
-PARTS = ('forgetToken', 'keepToken', 'loginPage', 'loginOver', 'ask', 'loadWho', 'pairCodeOf', 'takePairing', 'usePairing', 'farHost', 'openPair',
-         'renderPair', 'closePair', 'tokenRow')
+PARTS = ('forgetToken', 'keepToken', 'loginPage', 'loginOver', 'ask', 'loadWho', 'pairCodeOf', 'pairForOf', 'pairedPush', 'takePairing', 'usePairing',
+         'farHost', 'openPair', 'pairQr', 'renderPair', 'closePair', 'tokenRow')
 
 
 @unittest.skipUnless(NODE, 'node is not installed')

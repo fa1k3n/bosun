@@ -28,6 +28,13 @@ load at or over the cores, memory under 5 % available, Claude's limit reached). 
 on zram it holds idle pages, harmless where they sit; what slows the host is pages swapped back in because they are
 needed now (pswpin of /proc/vmstat).
 
+This machine's own (#189), its slots, what it keeps back and its warnings (the load, the memory available, the
+swapping), are its backend's: the first backend of ~/.config/bosun/backends that is this machine, where it sets them
+(<name>.sessions, .builds, .plans, .reserve_memory_gb, .reserve_cores, .warn_load_pct, .warn_available_pct,
+.warn_swapin_per_s; backends.py). read() takes them over the keys of this file that held them before, which stay this
+machine's where its backend has none, so that an install of before keeps working; a change of one through bosun backend
+moves it there. The rest of this file is of the whole Bosun.
+
 A key the file has that is not one of these, as warn_memory_pct and warn_swap_gb of before, or the First Mate's
 interval (#143), is ignored.
 
@@ -134,12 +141,45 @@ def parse(text):
     return c
 
 
-def read(p=None):
+def read_file(p=None):
+    """The settings of the resources file alone, as the page's settings change it."""
     try:
         with open(p or path(), encoding='utf-8') as f:
             return parse(f.read())
     except OSError:
         return parse('')
+
+
+# A key of this machine's backend (#189), and the key of this file that held it before
+MACHINE = {'sessions': 'sessions_slots', 'builds': 'builds_slots', 'plans': 'plans_slots',
+           'reserve_memory_gb': 'reserve_memory_gb', 'reserve_cores': 'reserve_cores', 'warn_load_pct': 'warn_load_pct',
+           'warn_available_pct': 'warn_available_pct', 'warn_swapin_per_s': 'warn_swapin_per_s'}
+
+
+def this_machine(c):
+    """The settings with this machine's own over them, as its backend sets them (backends.py, beside this file); where
+    it sets none, or there is no file of backends, they are as they were."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import backends
+    try:
+        with open(backends.path(), encoding='utf-8') as f:
+            entries = backends.parse(f.read())
+    except OSError:
+        return c
+    raw = next((r for _, r in entries if backends.is_local(r)), {})
+    out = dict(c)
+    for k, old in MACHINE.items():
+        try:
+            if k in raw:
+                out[old] = value(old, raw[k])
+        except ValueError:
+            pass
+    return out
+
+
+def read(p=None):
+    """The settings: the resources file's, with this machine's own as its backend sets them."""
+    return this_machine(read_file(p))
 
 
 def change(c, new):

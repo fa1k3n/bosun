@@ -106,7 +106,7 @@ model {
       }
 
       resources = component 'Resources' {
-        description 'What each kind of job needs, what fits the host, the pool of long-running jobs, the warnings, Claude usage from the status line, the settings of web.env'
+        description "What each kind of job needs, what fits the host (with this machine's own as its backend sets them, #189), the pool of long-running jobs, the warnings, Claude usage from the status line, the settings of web.env"
         metadata {
           paths ['web/resources.py']
           words ['slots', 'room', 'get', 'check', 'statusline']

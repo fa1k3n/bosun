@@ -79,7 +79,7 @@ const tok = (n) => n >= 1e6 ? (n / 1e6) + 'M' : String(n);
 let notifyPair = null, notifyTimer = 0, notifyGen = 0;
 '''
 PARTS = ('forgetToken', 'keepToken', 'loginPage', 'loginOver', 'ask', 'pairCodeOf', 'pairForOf', 'pairedPush',
-         'takePairing', 'usePairing', 'farHost', 'pairQr', 'renderPair', 'closePair', 'settingRange', 'settingField',
+         'takePairing', 'usePairing', 'farHost', 'pairQr', 'renderPair', 'closePair', 'settingRange', 'switchHtml', 'settingField',
          'loadNotifyPair', 'renderNotifyPair')
 CONSTS = ('TOKEN_KEY', 'storedToken', 'RANGE', 'WARN_LABEL', 'SETTING_LABEL', 'SETTING_GROUPS', 'MODEL_GROUPS')
 

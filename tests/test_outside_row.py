@@ -34,8 +34,19 @@ def log(*lines):
     return eta.parse_log(''.join(f'{stamp(t)} {text}\n' for t, text in lines))
 
 
+ELSEWHERE = '/home/user/elsewhere'   # where the earlier round's claude ran
 EARLIER_LOG = [(EARLIER + 10, f'outside: wb start planner {ROUND} (pid 700 from {EARLIER}): seen'),
+               (EARLIER + 10, f'outside: wb start planner {ROUND} (pid 700 from {EARLIER}): its claude from {EARLIER + 3} in {ELSEWHERE}'),
                (EARLIER + 3000, f'outside: wb start planner {ROUND} (pid 700 from {EARLIER}): ended; planner ran 2990s')]
+REUSED = EARLIER + 20000   # pid 103, the running planner's, was an earlier round's too
+NO_FOLDER = EARLIER + 30000   # a round logged before its folder was (#179's review): no tokens, rather than a guess
+OPTS = '/home/user/src/opts'   # where a wb start with options runs its claude, five minutes after it began
+MORE_LOG = [(REUSED + 10, f'outside: wb start planner old-round (pid 103 from {REUSED}): seen'),
+            (REUSED + 10, f'outside: wb start planner old-round (pid 103 from {REUSED}): its claude from {REUSED + 2} in {ELSEWHERE}'),
+            (REUSED + 900, f'outside: wb start planner old-round (pid 103 from {REUSED}): ended; planner ran 890s'),
+            (NO_FOLDER + 10, f'outside: wb start coder nf (pid 702 from {NO_FOLDER}): seen'),
+            (NO_FOLDER + 900, f'outside: wb start coder nf (pid 702 from {NO_FOLDER}): ended; coder ran 890s'),
+            (NO_FOLDER + 2000, f'outside: wb start --runner local --unattended planner 822-opts (pid 710 from {NO_FOLDER + 1000}): ended; planner ran 900s')]
 
 
 def transcript(projects, path, sid, at, output):
@@ -49,11 +60,17 @@ def transcript(projects, path, sid, at, output):
                                 'output_tokens': output}}}) + '\n')
 
 
+# a wb start with options before its role, whose claude began five minutes after it (fetch, worktree, checks)
+WITH_OPTIONS = [(600, 1, ['wb', 'start', '--runner', 'local', '--unattended', 'planner', '822-opts', '--prompt'], 'S', T + 50, 10, None, 1),
+                (601, 600, ['claude', '--model', 'opus'], 'S', T + 350, 100, None, 1)]
+
+
 def host_proc():
-    """The tests' host, with the folders the outside planner and its claude run in."""
-    proc = fake_proc(HOST)
+    """The tests' host, with the folders the outside planners and their claudes run in."""
+    proc = fake_proc(HOST + WITH_OPTIONS)
     os.symlink('/home/user', os.path.join(proc, '103', 'cwd'))   # wb start, where it was typed
     os.symlink(CHECKOUT, os.path.join(proc, '104', 'cwd'))       # its claude, in the checkout
+    os.symlink(OPTS, os.path.join(proc, '601', 'cwd'))
     return proc
 
 
@@ -87,7 +104,46 @@ class Found(unittest.TestCase):
 
     def test_the_runs_that_ended_from_the_watchers_log(self):
         got = outside.ended(log(*EARLIER_LOG, (NOW - 60, f'outside: wb start coder x (pid 701 from {NOW - 900}): seen')))
-        self.assertEqual(got, [{'pid': 700, 'start': EARLIER, 'end': EARLIER + 3000, 'cmd': f'wb start planner {ROUND}'}])
+        self.assertEqual(got, [{'pid': 700, 'start': EARLIER, 'end': EARLIER + 3000, 'cmd': f'wb start planner {ROUND}',
+                                'claude': EARLIER + 3, 'folder': ELSEWHERE}])
+        # a run logged before the folder was has none
+        self.assertEqual(outside.ended(log(EARLIER_LOG[0], EARLIER_LOG[2])),
+                         [{'pid': 700, 'start': EARLIER, 'end': EARLIER + 3000, 'cmd': f'wb start planner {ROUND}'}])
+
+    def test_the_claude_and_its_start(self):
+        self.assertEqual((self.by[103]['claude'], self.by[600]['claude'], self.by[600]['folder']), (T + 5, T + 350, OPTS))
+        self.assertEqual(self.by[202]['claude'], T - 190)   # node with claude-code's script
+        self.assertEqual(self.by[401]['claude'], None)        # an Ollama runner has none
+
+    def test_options_before_the_role(self):
+        argv = ['wb', 'start', '--runner', 'local', '--unattended', 'planner', '822-opts', '--prompt']
+        self.assertEqual((outside.role_of(argv), outside.plan_of(argv)), ('planner', '822-opts'))
+        self.assertEqual(self.by[600]['cmd'], 'wb start --runner local --unattended planner 822-opts')   # as it is logged
+        self.assertEqual(outside.activity(self.by[600]), ('plan', '822-opts · planner'))
+        self.assertEqual(outside.role_of(['wb', 'start', '--format=json', 'coder', 'x']), 'coder')
+
+
+class Watched(unittest.TestCase):
+    """The watcher's lines keep the start and folder of a run's claude, once it is seen, for its transcript after it ended."""
+
+    def wb(self, claude=None, folder=None):
+        return {'pid': 103, 'kind': 'wb', 'role': 'planner', 'plan': '410-x', 'cmd': 'wb start planner 410-x', 'start': T,
+                'state': 'running', 'claude': claude, 'folder': folder}
+
+    def test_first_seen_with_its_claude(self):
+        self.assertEqual(outside.watch_lines([self.wb(T + 5, CHECKOUT)], [], NOW), [
+            f'outside: wb start planner 410-x (pid 103 from {T}): seen',
+            f'outside: wb start planner 410-x (pid 103 from {T}): its claude from {T + 5} in {CHECKOUT}'])
+
+    def test_its_claude_seen_later_and_once(self):
+        seen = log((NOW - 600, f'outside: wb start planner 410-x (pid 103 from {T}): seen'))
+        self.assertEqual(outside.watch_lines([self.wb(None, '/home/user')], seen, NOW), [])   # no claude yet
+        line = f'outside: wb start planner 410-x (pid 103 from {T}): its claude from {T + 400} in {CHECKOUT}'
+        self.assertEqual(outside.watch_lines([self.wb(T + 400, CHECKOUT)], seen, NOW), [line])
+        self.assertEqual(outside.watch_lines([self.wb(T + 400, CHECKOUT)], seen + log((NOW, line)), NOW + 120), [])
+        # the lines of before read as they did
+        self.assertEqual(eta.outside_runs(log((NOW, line), (NOW + 600, f'outside: wb start planner 410-x (pid 103 from {T}): ended; planner ran 4200s'))),
+                         {'planner': [4200]})
 
 
 def tried(f):
@@ -113,24 +169,31 @@ class Page(unittest.TestCase):
         cls.projects = tempfile.mkdtemp(prefix='bosun-test-projects-')
         transcript(cls.projects, CHECKOUT, 'round', T + 7, 500)       # the planner's claude began at T + 5
         transcript(cls.projects, OTHER, 'nearer', T + 2, 9)           # nearer its start, in another folder
-        transcript(cls.projects, '/home/user/elsewhere', 'earlier', EARLIER + 5, 77)
+        transcript(cls.projects, ELSEWHERE, 'earlier', EARLIER + 9, 77)      # its claude began at EARLIER + 3
+        transcript(cls.projects, OTHER, 'nearer-earlier', EARLIER + 5, 8)     # nearer, in another folder, once it ended
+        transcript(cls.projects, ELSEWHERE, 'reused', REUSED + 4, 66)
+        transcript(cls.projects, OTHER, 'no-folder', NO_FOLDER + 3, 5)       # near the round of no folder, which takes none
+        transcript(cls.projects, OPTS, 'opts', T + 352, 40)                  # its claude began five minutes after the wb
         back = on_samples()
         try:
             server.PROC = cls.proc
             server.tmux_panes = lambda: PANES
             server.TOKENS = server.Tokens(cls.projects, every=True)
             server.TOKENS.scan()
-            more = log(*EARLIER_LOG)
+            more = log(*EARLIER_LOG, *MORE_LOG)
             logged = server.LOG.get
             with mock.patch.object(server.LOG, 'get', lambda: logged() + more), mock.patch('time.time', return_value=NOW):
                 cls.s = server.collect()
-                cls.d, cls.h, cls.none, cls.wants = (tried(lambda: server.detail('outside', 103)),
-                                                     tried(lambda: server.detail('outside', 700)),
-                                                     tried(lambda: server.detail('outside', 99999)),
-                                                     tried(server.load_wants))
+                # the pane takes what the last pass found: the table is not read again for it (#179's review, f5)
+                with mock.patch.object(server.outside, 'scan', side_effect=AssertionError('the table is read again')):
+                    cls.d, cls.h, cls.r, cls.none, cls.wants = (tried(lambda: server.outside_detail(103, T)),
+                                                                tried(lambda: server.outside_detail(700, EARLIER)),
+                                                                tried(lambda: server.outside_detail(103, REUSED)),
+                                                                tried(lambda: server.outside_detail(99999, T)),
+                                                                tried(server.load_wants))
         finally:
             back()
-        cls.run_ = {(r['queue'], r['id']): r for r in cls.s['running']}
+        cls.run_ = {(r['queue'], r.get('pid', r['id'])): r for r in cls.s['running']}
         cls.hist = {(r['queue'], r['id']): r for r in cls.s['history']}
 
     @classmethod
@@ -142,7 +205,8 @@ class Page(unittest.TestCase):
         r = self.run_[('outside', 103)]
         self.assertEqual((r['kind'], r['outside'], r['label'], r['start'], r['cmd']),
                          ('plan', True, '410-build-once-promote · planner', T, 'wb start planner 410-build-once-promote'))
-        self.assertIn('outside/103', [e['key'] for e in self.s['nest']['running']])
+        self.assertEqual((r['id'], r['pid']), (f'103@{T}', 103))   # a run is its pid and its start
+        self.assertIn(f'outside/103@{T}', [e['key'] for e in self.s['nest']['running']])
         self.assertTrue(r['suspended'])   # Ctrl-Z in its terminal
 
     def test_another_role_and_a_claude_are_sessions(self):
@@ -158,19 +222,42 @@ class Page(unittest.TestCase):
     def test_the_queues_rows_are_as_they_were(self):
         self.assertEqual([k for k in self.run_ if k[0] != 'outside'],
                          [('sessions', 49), ('sessions', 50), ('plans', 3), ('builds', 7)])
-        self.assertEqual([o['pid'] for o in self.s['outside']], [202, 103, 302, 401, 500])   # the boxes' list stays
+        self.assertEqual([o['pid'] for o in self.s['outside']], [202, 103, 302, 600, 401, 500])   # the boxes' list stays
 
     def test_its_entry_in_history_when_it_ended(self):
-        h = self.hist[('outside', 700)]
-        self.assertEqual((h['kind'], h['outside'], h['label'], h['start'], h['end'], h['run']),
-                         ('plan', True, f'{ROUND} · planner', EARLIER, EARLIER + 3000, 3000))
-        self.assertEqual((h['outcome'], h['failed'], h['tokens']), ('ended', False, 77))
-        self.assertIn('outside/700', [e['key'] for e in self.s['nest']['history']])
+        h = self.hist[('outside', f'700@{EARLIER}')]
+        self.assertEqual((h['kind'], h['outside'], h['label'], h['start'], h['end'], h['run'], h['pid']),
+                         ('plan', True, f'{ROUND} · planner', EARLIER, EARLIER + 3000, 3000, 700))
+        self.assertEqual((h['outcome'], h['failed']), ('ended', False))
+        self.assertIn(f'outside/700@{EARLIER}', [e['key'] for e in self.s['nest']['history']])
+
+    def test_an_ended_run_keeps_the_transcript_of_its_own_folder(self):
+        # not the nearer one of another folder, as while it ran
+        self.assertEqual(self.hist[('outside', f'700@{EARLIER}')]['tokens'], 77)
+        self.assertEqual(self.hist[('outside', f'103@{REUSED}')]['tokens'], 66)
+
+    def test_one_whose_folder_was_not_logged_has_no_tokens(self):
+        self.assertNotIn('tokens', self.hist[('outside', f'702@{NO_FOLDER}')])
+
+    def test_a_pid_used_again_is_another_run(self):
+        self.assertEqual(self.hist[('outside', f'103@{REUSED}')]['label'], 'old-round · planner')
+        keys = [e['key'] for g in ('running', 'history') for e in self.s['nest'][g]]
+        self.assertEqual(len(keys), len(set(keys)))
+        r = given(self.r)
+        self.assertEqual((r['state'], r['label'], r['start']), ('finished', 'old-round · planner', REUSED))
+
+    def test_options_before_the_role_give_one_label_in_running_and_history(self):
+        self.assertEqual(self.run_[('outside', 600)]['label'], '822-opts · planner')
+        self.assertEqual(self.hist[('outside', f'710@{NO_FOLDER + 1000}')]['label'], '822-opts · planner')
+
+    def test_its_tokens_from_its_claudes_start(self):
+        # its claude began five minutes after the wb start: its transcript is matched from the claude's start
+        self.assertEqual(self.run_[('outside', 600)]['tokens'], 40)
 
     def test_its_pane(self):
         d = given(self.d)
         self.assertEqual((d['queue'], d['id'], d['state'], d['label'], d['cmd'], d['terminal'], d['start']),
-                         ('outside', 103, 'running', '410-build-once-promote · planner',
+                         ('outside', f'103@{T}', 'running', '410-build-once-promote · planner',
                           'wb start planner 410-build-once-promote', 'an ssh terminal', T))
         self.assertEqual(d['tokens']['claude-opus-5-5']['output'], 500)
         self.assertTrue(d['suspended'])
@@ -198,7 +285,29 @@ class Page(unittest.TestCase):
     def test_the_server_answers_for_its_pane(self):
         with open(os.path.join(WEB, 'server.py'), encoding='utf-8') as f:
             src = f.read()
-        self.assertIn(r"/api/job/(builds|sessions|plans|held|outside)/(\d+)", src)
+        self.assertIn(r"/api/job/outside/(\d+)@(\d+)", src)
+
+
+class Cost(unittest.TestCase):
+    """Of the runs that ended, only those that can still be among History's rows are matched with the transcripts and
+    built into rows: the log holds every one since it began (#179's review, f5)."""
+
+    def test_only_the_newest_that_history_can_hold(self):
+        lines = [(EARLIER + i * 4000 + 900, f'outside: wb start coder p{i} (pid {800 + i} from {EARLIER + i * 4000}): ended; coder ran 890s')
+                 for i in range(5)]
+        asked = []
+        match = server.match_sessions
+        back = on_samples()
+        try:
+            logged = server.LOG.get
+            with mock.patch.object(server.LOG, 'get', lambda: logged() + log(*lines)), mock.patch('time.time', return_value=NOW), \
+                    mock.patch.object(server, 'HISTORY_ROWS', 2), \
+                    mock.patch.object(server, 'match_sessions', lambda jobs, sessions: asked.extend(jobs) or match(jobs, sessions)):
+                s = server.collect()
+        finally:
+            back()
+        self.assertEqual(sorted(k[1] for k, *_ in asked if k[0] == 'outside'), [803, 804])
+        self.assertLessEqual({r['pid'] for r in s['history'] if r['queue'] == 'outside'}, {803, 804})
 
 
 @unittest.skipUnless(NODE, 'node is not installed')
@@ -220,7 +329,7 @@ class Row(unittest.TestCase):
                 return ''
         cls.lib = '\n'.join(
             [ESC, 'let skew = 0, state = { stop: true };', stubs] +
-            [part(const, n) for n in ('now', 'QUEUE', 'OUTSIDE', 'KIND', 'kindOf', 'pill', 'rowStop', 'ID', 'filter')] +
+            [part(const, n) for n in ('now', 'QUEUE', 'OUTSIDE', 'KIND', 'kindOf', 'pill', 'rowStop', 'ID', 'filter', 'runKey', 'loadKey')] +
             [part(function, n) for n in ('kindTag', 'outsideState', 'outsideMark', 'stopButton', 'withStop', 'runningCells', 'historyCells',
                                          'picks', 'matches', 'narrowing')])
 
@@ -229,11 +338,11 @@ class Row(unittest.TestCase):
                              capture_output=True, text=True, check=True, env={'TZ': 'UTC'})
         return json.loads(out.stdout)
 
-    ROW = {'queue': 'outside', 'id': 530036, 'kind': 'plan', 'outside': True, 'label': f'{ROUND} · planner',
+    ROW = {'queue': 'outside', 'id': f'530036@{NOW - 600}', 'pid': 530036, 'kind': 'plan', 'outside': True, 'label': f'{ROUND} · planner',
            'cmd': f'wb start planner {ROUND}', 'state': 'running', 'start': NOW - 600, 'terminal': 'an ssh terminal'}
 
     def x(self, where='running', **kw):
-        return json.dumps({'where': where, 'key': 'outside/530036', 'j': {**self.ROW, **kw}})
+        return json.dumps({'where': where, 'key': f'outside/530036@{NOW - 600}', 'j': {**self.ROW, **kw}})
 
     def test_the_row_of_an_outside_wb_start_has_no_stop(self):
         cells = self.run_js(f'withStop(runningCells({self.x()}), {self.x()})')
@@ -266,9 +375,16 @@ class Row(unittest.TestCase):
         self.assertNotIn('outsideTable', self.js)
         self.assertNotIn('Outside the queue (', function(self.js, 'drawTables'))
 
+    def test_its_run_and_its_load(self):
+        # its run is its key, and its load is sampled by its pid, as the server keeps it
+        self.assertEqual(self.run_js(f'[runKey({json.dumps(self.ROW)}), loadKey({json.dumps(self.ROW)})]'),
+                         [f'outside/530036@{NOW - 600}', 'outside/530036'])
+        self.assertEqual(self.run_js('[runKey({queue: "builds", id: 7, start: 5}), loadKey({queue: "builds", id: 7})]'),
+                         ['builds/7@5', 'builds/7'])
+
     def test_a_click_opens_its_pane(self):
         from test_motion import function
-        self.assertIn('builds|sessions|plans|held|outside', function(self.js, 'fromHash'))
+        self.assertIn(r'outside\/\d+@\d+', function(self.js, 'fromHash'))
         pane = function(self.js, 'renderDetail')
         self.assertIn('d.terminal', pane)   # its terminal and pid; its load and tokens as a session's
 

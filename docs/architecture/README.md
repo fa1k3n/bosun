@@ -82,7 +82,7 @@ programs. The view `serverComponents` shows them.
 | Token estimates | `web/server.py` | |
 | Reads of wb's files | `web/server.py`, `web/kpi.py` | |
 | ETA | `web/eta.py` | facts on standard input |
-| Resources (the pool of long-running jobs among them) | `web/resources.py` | slots, room, get, check, statusline |
+| Resources (the pool of long-running jobs among them) | `web/resources.py` | slots, room, get, check, statusline, unwritten |
 | Backends | `web/backends.py` | list, add, set, drain, check, remove, slots, pass, place, where, known, home, can, needs |
 | Runs | `web/runs.py` | status, mine, record, get |
 | Sessions outside the queues | `web/outside.py` | list, pass |
@@ -140,7 +140,7 @@ place. A secret is marked so.
 | Run records | `/var/tmp/bosun/run/<key>.json`, `.granted`, `.done` | once | Runs, the command | Runs, `bosun stop`, the server |
 | Long-running jobs' records | `/var/tmp/bosun/long/<ns>-start-<pid>.json`, `-pin-`, `-unpin-` | once | Long-running jobs, run by the command (`run --detach`) and the server (Pin, Unpin) | Long-running jobs, the command, the server |
 | Long-running jobs' output | `/var/tmp/bosun/logs/bosun-long-<user>:<label>.log` | appended | systemd, as the job runs | a person; the page names its path |
-| Claude's usage | `/var/tmp/bosun/claude-limits.json` | changed | `bosun statusline` | the server |
+| Claude's usage | `/var/tmp/bosun/claude-limits.json` | changed | `bosun statusline` | the server; Resources, run by the watcher, for its age (#188) |
 | The database of the load | `~/.local/state/bosun/bosun.db` (SQLite, with its `-wal`, `-shm` and `.lock`) | a job's line once, as it ends; samples appended, thinned after 30 days (a job's) and 7 (the host's) | the server, alone | the server |
 | Samples of the host, before #166 | `/var/tmp/bosun/web/samples.jsonl` | left as it was | no one | the server, once into each new database, and at a start where the database gives no samples |
 | The resources settings | `~/.config/bosun/resources` | changed | the Settings page, IT by hand | Resources |
@@ -274,7 +274,7 @@ reading its exit status, is meeting wb as a process. Each read beyond is a diffe
 - **The push services** ("The push"): a signed POST with no payload to each browser subscribed, for each row,
   asked again on later passes until it is taken; and one for each notice others ask for (#169), not asked again. The browser's service worker then asks the page what waits, and shows it.
 - **Claude Code** ("Claude Code's status line"): `bosun statusline` keeps `rate_limits` alone, where a person puts it
-  in their own settings; Bosun writes none. Token estimates read four fields of each transcript line.
+  in their own settings; Bosun writes none, and where none has written it for a day says the line to set (#188). Token estimates read four fields of each transcript line.
 - **A session's report** ("A session's report and marks"): how the watcher knows a session is finished, and that it
   waits for the owner.
 

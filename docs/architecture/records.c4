@@ -248,7 +248,7 @@ model {
   bosun.server.trackerRules -> bosun.trackersFile 'changes (bosun tracker, the page)'
   bosun.server.acts -> bosun.trackersFile "writes a tracker's brief (the page)"
   bosun.command -> bosun.runRecords 'writes the grant and the exit once'
-  bosun.server.resources -> bosun.claudeLimits 'replaces (bosun statusline)'
+  bosun.server.resources -> bosun.claudeLimits 'replaces (bosun statusline); reads when it was written (#188)'
   bosun.server.store -> bosun.samplesFile 'reads in, once into each new database'
   bosun.server.store -> bosun.loadDb 'writes a batch every 30 seconds; thins hourly'
   bosun.server.acts -> bosun.resourcesFile 'changes (the Settings page)'

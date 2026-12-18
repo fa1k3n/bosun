@@ -228,7 +228,15 @@ more. `python3 web/resources.py slots` says what fits here.
 such a command: it keeps only those fields, in `/var/tmp/bosun/claude-limits.json`, and prints them. A person puts it in
 their own Claude Code settings, `"statusLine": {"type": "command", "command": "bosun statusline"}`; Bosun writes no
 settings of Claude's. Until a session has, the dashboard counts the tokens of
-the last 5 hours and 7 days from the transcripts against a budget (`claude_budget_5h`, `claude_budget_7d`).
+the last 5 hours and 7 days from the transcripts against a budget (`claude_budget_5h`, `claude_budget_7d`), and says
+the line to set.
+
+The figure is of when a status line last wrote it, and only a session that shows a status line does (one run with
+`claude -p` shows none), so the dashboard says its age beside it, "as of 12 minutes ago" (#188). Past an hour it is
+grey, with the time it is from, "as of Sat 11:59, 4 days ago", never shown as now, and the chart of Claude's use takes
+no sample of it. Where no status line has written it for a day, `bosun watch` says so once in its log, with the line to
+put in Claude Code's settings, and says it again only when that changes; with no file at all, the day counts from the
+pass that first found none. Once a kept figure is over a day old, Claude on the dashboard has a yellow "!" saying the same.
 
 **Warnings.** A resource over its threshold is marked on the dashboard with a "!" in a yellow badge, red at or past
 100 % (the load at or over the cores, memory under 5 % available, Claude's limit reached), with a tooltip saying what is
@@ -237,7 +245,8 @@ of them (`warn_load_pct`); memory when available (`MemAvailable`) is under 15 % 
 when pages are swapped back in faster than 100 a second over each of the last two samples, so that one spike does not
 warn (`warn_swapin_per_s`, from `pswpin` of `/proc/vmstat`). The amount of swap in use does not warn: on zram it holds
 idle pages, harmless where they sit. `warn_memory_pct` and `warn_swap_gb`, of before, are ignored where a file still has
-them; Claude when the 5-hour window or the week is over 80 % (`warn_claude_pct`); a queue when a job has waited
+them; Claude when the 5-hour window or the week is over 80 % (`warn_claude_pct`), or when no status line has
+written its use for a day (#188); a queue when a job has waited
 longer than 30 minutes for a slot, from when it was queued (`warn_wait_min`). A warning only shows: it starts and stops nothing.
 
 **Sessions outside the queues** (#66). A `wb start <role> <plan>` or a `claude` run by hand, or an Ollama runner, holds

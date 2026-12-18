@@ -276,7 +276,7 @@ class Text(unittest.TestCase):
         # whatever state a row of a group is in (a build under its session has its own); Queued's Stop is added to its row
         stubs = ''.join(f'const {n} = () => "{n}";\n' for n in (
             'kindTag', 'activity', 'icons', 'onBackend', 'esc', 'dur', 'at', 'since', 'barCell', 'etaCell', 'outcomePill', 'pill', 'prLink',
-            'rowGrip', 'modelCell', 'tokensCell', 'loadCell', 'whyCell', 'doingNote'))
+            'rowGrip', 'modelCell', 'tokensCell', 'loadCell', 'whyCell', 'doingNote', 'lengthOf'))
         fs = ('runningCells', 'queuedCells', 'historyCells')
         calls = ', '.join(f"['running', 'queued', 'history'].map((where) => {f}({{ where, j: {{ queue: 'builds', id: 7 }} }}))" for f in fs)
         out = subprocess.run([NODE, '-e', 'const state = null;' + stubs + '\n'.join(function(self.js, f) for f in fs) +

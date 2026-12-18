@@ -1343,6 +1343,33 @@ def logged_only(sessions, log):
             for x in logged_sessions(log) if x['id'] not in in_tsp]
 
 
+# A session the watcher took out of the queue (#91), in its line of a fixed form, "<label>: taken out of the queue
+# (s<id>): <reason>"; and one bosun stop took out while it was queued, "<label>: s<id> stopped by the owner, from ...:
+# taken out of the queue".
+TAKEN_OUT_RE = re.compile(r'^(\S+): taken out of the queue \(s(\d+)\): (.+)$')
+STOPPED_QUEUED_RE = re.compile(r'^(\S+): s(\d+) (stopped by the owner.*): taken out of the queue$')
+
+
+def removed_sessions(log):
+    """Every session the watcher's log says was taken out of the queue before it started (#91): its id, label, when, and
+    the reason. One said twice (a watcher before #91 logged before it took it out) is one, at its last line."""
+    out = {}
+    for ln in log:
+        m = TAKEN_OUT_RE.match(ln['text']) or STOPPED_QUEUED_RE.match(ln['text'])
+        if m:
+            out[int(m.group(2))] = {'id': int(m.group(2)), 'label': m.group(1), 'start': None, 'end': ln['t'],
+                                    'why': 'removed: ' + m.group(3), 'removed': True}
+    return sorted(out.values(), key=lambda x: x['end'])
+
+
+def removed_only(sessions, log):
+    """The sessions taken out of the queue (#91) whose id the queue does not hold: one it holds was not taken out. The
+    page shows them in History as removed, with the reason; nothing is kept but the watcher's log."""
+    in_tsp = {j['id'] for j in sessions}
+    return [dict(x, queue='sessions', state='removed', cmd='', source='log')
+            for x in removed_sessions(log) if x['id'] not in in_tsp]
+
+
 PLAIN_LABEL = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')   # as bosun's plain(): no path is built from another
 
 
@@ -1658,6 +1685,12 @@ def collect():
     done.sort(key=lambda x: (x.get('end') or 0, x['id']), reverse=True)
     # Waits for you (#83): of every finished session, before History is cut to its rows; History keeps them too.
     for_you_ = waiting(queues['sessions'], done, log, issues, now, queues['plans'])
+    # A session taken out of the queue (#91): removed, with the reason, from the watcher's log. It never ran: it has no
+    # start, never waits for you, and is never failed.
+    for x in removed_only(queues['sessions'], log):
+        done.append({**base(x), 'state': 'removed', 'start': None, 'end': x['end'], 'run': None, 'exit': None,
+                     'outcome': x['why'], 'source': 'log'})
+    done.sort(key=lambda x: (x.get('end') or 0, x['id']), reverse=True)
     done = done[:HISTORY_ROWS]
     for d in done:
         d['failed'] = failed(d)   # the log tells no exit: a session it saw end is done, unless it was killed or waits for the owner
@@ -1766,6 +1799,13 @@ def detail(queue, ident):
             x = next((x for x in logged_sessions(log) if x['id'] == ident), None)
             if x:   # a session past BOSUN_KEEP: what the watcher's log holds of it
                 j = {'queue': queue, 'id': ident, 'label': x['label'], 'state': 'finished', 'cmd': '', 'logged': x}
+        if j is None and queue == 'sessions':
+            x = next((x for x in removed_only(jobs, log) if x['id'] == ident), None)
+            if x:   # taken out of the queue (#91): it never ran, so it has no window, builds, tokens nor outcome of a run
+                return about_job({'queue': queue, 'id': ident, 'label': x['label'], 'state': 'removed', 'cmd': '',
+                                  'exit': None, 'run': None, 'enqueued': None, 'start': None, 'end': x['end'],
+                                  'issue': issue_of(x['label']), 'outcome': x['why'], 'window': None, 'source': 'log',
+                                  'builds': [], **resources(x)}, queue, log)
         if j is None:
             return None
         if 'logged' in j:
@@ -1838,6 +1878,12 @@ def detail(queue, ident):
         if queue == 'plans':
             job['plan'] = plan_of(j)
             job['rounds'] = plan_rounds(job['plan'] or '')[:30]
+    return about_job(job, queue, log)
+
+
+def about_job(job, queue, log):
+    """What the pane shows of any job beside its own: its tracker, issue and pull request, the watcher's lines on it,
+    and its report."""
     job['tracker'], url = tracker_of(job['label'])
     if url:
         job['issue_url'] = url   # of its own tracker (#132), for any tracker's label

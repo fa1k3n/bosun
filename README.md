@@ -533,7 +533,11 @@ command, queues nothing, and the log says so once:
   closed. A session's label is a plain name, `[A-Za-z0-9._-]+` not starting with a dot: `bosun session` refuses another,
   and the watcher builds no path from one. Only the sessions queue's own windows are closed, never `home`.
 - **A queued issue that is closed, or no longer assigned to the bot,** leaves the queue before it starts, and
-  the bot comments `[dequeued]` with why. A running one is left running, with one line in the log: unassign the
+  the bot comments `[dequeued]` with why. Once it is out, the log has one line of a fixed form, `<label>: taken out of
+  the queue (s<id>): <reason>`, the reason `<bot> is no longer assigned to <owner/name>#<n>` or `<owner/name>#<n> is
+  closed`; one that could not be taken out is tried again on the next pass, and no line is written for it (#91). A
+  blocked issue is not queued: it waits, held, with one line `<owner/name>#<n>: assigned to <bot>, blocked by #<m>;
+  waits`, and is queued once its blockers close. A running one is left running, with one line in the log: unassign the
   bot before you take an issue over by hand. For a tracker labelled other than `issue`, only a session the watcher saw
   assigned, or `bosun enqueue` queued, is looked at: a session a person named `bosun-89` by hand is never taken out.
 - **A planner round that has ended**, its `[end]` on the plan's ref (`refs/watchbill/plans/<plan>`, fetched from
@@ -732,7 +736,12 @@ In the middle, three groups by when, each holding every kind of activity (sessio
 tagged with its kind: **Running** (time against the median of its label, orange past it, the ETA, and the job's model,
 tokens and load), **Queued** (queued and held, in the order they start), and **History** (finished,
 with why a failed job failed; a session ended on a report that waits for the owner is marked
-**waits for you**, with the report's first lines on hover). The history holds the newest `BOSUN_KEEP` (50) finished jobs of each queue,
+**waits for you**, with the report's first lines on hover). A session taken out of the queue before it started is in
+History too, as removed, with the reason in its row (#91): `removed: <bot> is no longer assigned to <owner/name>#<n>`,
+`removed: <owner/name>#<n> is closed` (the watcher's line `<label>: taken out of the queue (s<id>): <reason>`, above),
+or `removed: stopped by the owner, from …` (`bosun stop` of a queued session). It has no length, never waits for you
+and is not failed; its notice says removed. As the other outcomes (#78), it is read from the watcher's log each time,
+and nothing is kept; a line whose session the queue still holds is not a removal. The history holds the newest `BOSUN_KEEP` (50) finished jobs of each queue,
 as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
 and no build); the page says how far back each goes, and shows the newest 300. Every group is folded but Running by
 default, its heading alone with its count (Running's counts what runs: sessions, planner rounds and builds whose state

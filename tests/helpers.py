@@ -34,6 +34,75 @@ os.environ['BOSUN_DB'] = os.path.join(STATE, 'bosun.db')
 
 import eta  # noqa: E402
 import server  # noqa: E402
+import store  # noqa: E402
+
+
+def db_of(root):
+    """The database of a trial with this BOSUN_ROOT and no BOSUN_DB (store.default_path)."""
+    return os.path.join(root, 'web', 'bosun.db')
+
+
+def kept_log(db):
+    """The watcher's log in a database (#187), a line each, as it was written; [] where there is no database."""
+    if not os.path.exists(db):
+        return []
+    with store.Kept(db) as k:
+        return k.lines()
+
+
+def logged(db):
+    """The watcher's log in a database, without the time that begins each line."""
+    return [x.split(' ', 1)[1] for x in kept_log(db) if ' ' in x]
+
+
+def add_log(db, text):
+    """Lines of the watcher's log, written to a database as the watcher writes them."""
+    with store.Kept(db) as k:
+        for line in text.splitlines():
+            k.append(line)
+
+
+def records(db):
+    """The watcher's records in a database, {name: value}."""
+    if not os.path.exists(db):
+        return {}
+    with store.Kept(db) as k:
+        return dict(k.items())
+
+
+def build_log(db, ident):
+    """The log of build <ident> that ended, as the database holds it (#187); None where it holds none."""
+    if not os.path.exists(db):
+        return None
+    with store.Kept(db) as k:
+        data = k.build(ident)
+    return None if data is None else data.decode()
+
+
+def opened(env):
+    """Bosun's database of this environment, opened once by bosun's own helper, so that what was in files is read in
+    before a test makes files of its own (#187)."""
+    import subprocess
+    r = subprocess.run([sys.executable, os.path.join(WEB, 'history.py'), 'ok'], env=env, capture_output=True, text=True,
+                       timeout=60)
+    assert r.returncode == 0, r.stderr
+
+
+_SAMPLES_KEPT = {}
+
+
+def samples_kept():
+    """A database of the tests' own holding the samples' records of the watcher (tests/samples/watch: blocked-<n>), read in
+    without the samples' files being touched."""
+    if 'k' not in _SAMPLES_KEPT:
+        w = os.path.join(SAMPLES, 'watch')
+        k = store.Kept(os.path.join(tempfile.mkdtemp(prefix='bosun-test-samples-'), 'bosun.db'))
+        for name in sorted(os.listdir(w)):
+            if store.RECORD_RE.fullmatch(name):
+                with open(os.path.join(w, name)) as f:
+                    k.set(name, f.read().rstrip('\n'))
+        _SAMPLES_KEPT['k'] = k
+    return _SAMPLES_KEPT['k']
 
 
 def sample(*path):
@@ -72,12 +141,13 @@ class Stub:
 
 def on_samples():
     """Point the dashboard at the samples. Returns a function that puts it back."""
-    saved = {k: getattr(server, k) for k in ('W', 'LOG', 'ISSUES', 'PRS', 'REPORT_PRS', 'ORG', 'TOKENS', 'SAMPLES', 'tsp', 'git',
+    saved = {k: getattr(server, k) for k in ('W', 'LOG', 'KEPT', 'ISSUES', 'PRS', 'REPORT_PRS', 'ORG', 'TOKENS', 'SAMPLES', 'tsp', 'git',
                                              'windows', 'host', 'LIMITS', 'KPI_ISSUES', 'KPI_FOUND', 'KPI_COMMENTS',
                                              'PROC', 'tmux_panes', 'OUTSIDE', 'BACKENDS_ROOT')}
     w = os.path.join(SAMPLES, 'watch')
     server.W = w
-    server.LOG = server.Reread(w + '/watch.log', eta.parse_log)
+    server.LOG = server.Reread(w + '/watch.log', eta.parse_log)   # the samples' log, as a file: the page's reading of it
+    server.KEPT = samples_kept()   # their records, in a database of the tests' own
     server.ISSUES = server.Reread(w + '/issues', eta.parse_issues)
     server.PRS = server.Reread(w + '/prs.tsv', server.parse_prs)
     server.REPORT_PRS = server.Reread(w + '/report-prs.tsv', server.wait_rule.parse)   # none in the samples

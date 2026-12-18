@@ -13,6 +13,7 @@ import time
 import unittest
 from datetime import datetime, timezone
 
+import helpers
 from helpers import NO_PROC, NOW, REPO, SAMPLES, WEB
 from test_outside import fake_proc
 
@@ -91,6 +92,7 @@ class Base(unittest.TestCase):
                     'BOSUN_BOT': 'the-bot', 'BOSUN_CONFIG': self.config, 'BOSUN_ROOT': self.root, 'BOSUN_PROC': NO_PROC,
                     'BOSUN_TEST_HOSTS': self.hosts, 'BOSUN_CHECKOUT': self.checkout,
                     'BOSUN_REPORTS': os.path.join(self.root, 'reports'), 'BOSUN_POLL': '0'}
+        helpers.opened(self.env)   # the samples' records and log read into its database (#187) before the test
 
     @staticmethod
     def write(p, text):
@@ -126,11 +128,7 @@ class Base(unittest.TestCase):
             return []
 
     def logged(self):
-        try:
-            with open(os.path.join(self.root, 'watch', 'watch.log')) as f:
-                return [ln.split(' ', 1)[1] for ln in f.read().splitlines() if re.match(r'^\d{4}-\d\d-\d\dT', ln)]
-        except OSError:
-            return []
+        return helpers.logged(helpers.db_of(self.root))   # the watcher's log is in the database (#187)
 
     def file(self):
         with open(os.path.join(self.config, 'backends')) as f:
@@ -314,8 +312,7 @@ class RunBuild(Base):
         want = (f"{SSH} me@laptop cd /var/tmp/watchbill && systemd-run --user --scope -q --unit=bosun-b7 -p MemoryMax=5G "
                 f"-p MemorySwapMax=0 -- sh -c 'make '\\''check'\\'''")
         self.assertEqual([a for a in self.acts() if a.startswith('ssh')], [want])
-        with open(os.path.join(self.root, 'logs', 'b7.log')) as f:
-            self.assertTrue(f.read().startswith('on me@laptop: cd /var/tmp/watchbill'))
+        self.assertTrue(helpers.build_log(helpers.db_of(self.root), 7).startswith('on me@laptop: cd /var/tmp/watchbill'))
 
 
 class HeldBuild(Base):
@@ -348,7 +345,7 @@ class HeldBuild(Base):
         for old in ('.b7.start', '.b7.exit'):
             self.write(self.mark(old), '0\n')
         p = self.build()
-        self.until(lambda: os.path.exists(self.mark('.b7.waiting')) and self.logged()[-1].startswith('issue-11/suite: b7 waits'), p)
+        self.until(lambda: os.path.exists(self.mark('.b7.waiting')) and (self.logged() or [''])[-1].startswith('issue-11/suite: b7 waits'), p)
         self.assertIn('1 taken by a build outside the queue', self.logged()[-1])
         self.assertEqual([f for f in os.listdir(self.mark('')) if f.startswith('.b7')], ['.b7.waiting'])
         with open(self.mark('.b7.waiting')) as f:
@@ -356,7 +353,7 @@ class HeldBuild(Base):
         shutil.rmtree(os.path.join(self.proc, '613'))   # the one outside ends: it goes, and its mark with it
         out, err = p.communicate(timeout=20)
         self.assertEqual((p.returncode, out), (0, 'ran\n'), err)
-        self.assertEqual(os.listdir(self.mark('')), ['b7.log'])
+        self.assertEqual(os.listdir(self.mark('')), [])   # its log is in the database (#187)
 
     def test_one_placed_at_once_drops_an_old_mark(self):
         shutil.rmtree(os.path.join(self.proc, '613'))
@@ -364,7 +361,7 @@ class HeldBuild(Base):
         p = self.build()
         out, err = p.communicate(timeout=20)
         self.assertEqual((p.returncode, out), (0, 'ran\n'), err)
-        self.assertEqual(os.listdir(self.mark('')), ['b7.log'])
+        self.assertEqual(os.listdir(self.mark('')), [])   # its log is in the database (#187)
 
     def test_the_mark_names_the_backend_it_waits_for(self):
         self.backends('nuc.host=local\nlaptop.host=me@laptop\nlaptop.builds=1\n')
@@ -381,6 +378,7 @@ class HeldBuild(Base):
         self.assertEqual(os.listdir(self.mark('')), ['.b8.waiting'])
 
     def test_a_clear_takes_away_those_of_builds_the_queue_has_not(self):
+        helpers.opened(self.env)   # what was in files before #187 is read in already
         for m in ('.b7.waiting', '.b70.waiting', '.b70.start', '.b70.exit', 'b70.log', 'b6.log', 'bosun-long-me:x.log'):
             self.write(self.mark(m), '')
         self.assertEqual(self.bosun('clear').returncode, 0)

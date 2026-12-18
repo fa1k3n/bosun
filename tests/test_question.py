@@ -14,6 +14,7 @@ import time
 import unittest
 from unittest import mock
 
+import helpers
 from helpers import NO_PROC, NOW, SAMPLES, WEB, on_samples, sample, server
 from pushstub import PushService, subscribe
 from test_motion import read
@@ -130,11 +131,7 @@ class Watch(unittest.TestCase):
             capture_output=True, text=True, timeout=60)
 
     def logged(self):
-        try:
-            with open(os.path.join(self.root, 'watch', 'watch.log')) as f:
-                return [ln.split(' ', 1)[1] for ln in f.read().splitlines() if re.match(r'^\d{4}-\d\d-\d\dT', ln)]
-        except OSError:
-            return []
+        return helpers.logged(helpers.db_of(self.root))   # the watcher's log is in the database (#187)
 
     def path(self, ext):
         return os.path.join(self.root, 'watch', f'issue-790-s60.{ext}')

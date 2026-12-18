@@ -16,6 +16,7 @@ import time
 import unittest
 from unittest import mock
 
+import helpers
 from helpers import NOW, WEB, on_samples, server
 import boot
 import longjobs
@@ -312,8 +313,7 @@ class Long(LongBase):
         return r
 
     def logged(self):
-        with open(os.path.join(self.root, 'watch', 'watch.log')) as f:
-            return [ln.split(' ', 1)[1] for ln in f.read().splitlines() if re.match(r'^\d{4}-\d\d-\d\dT', ln)]
+        return helpers.logged(helpers.db_of(self.root))   # the watcher's log is in the database (#187)
 
     def test_restart_is_a_record_of_its_own_and_goes_with_detach_only(self):
         r = self.bosun('run', '--detach', '--restart', '--label', 'mate', '--', 'mate', 'watch')

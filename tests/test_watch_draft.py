@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 
+import helpers
 from helpers import NO_PROC, REPO, WEB
 
 BOSUN = os.path.join(REPO, 'bosun')
@@ -124,12 +125,7 @@ class Draft(unittest.TestCase):
             return []
 
     def logged(self):
-        try:
-            with open(os.path.join(self.root, 'watch', 'watch.log')) as f:
-                return [ln.split(' ', 1)[1] for ln in f.read().splitlines()
-                        if re.match(r'^\d{4}-\d\d-\d\dT', ln) and ' PR #' in ln]
-        except OSError:
-            return []
+        return [x for x in helpers.logged(helpers.db_of(self.root)) if ' PR #' in x]   # in the database (#187)
 
     def told(self, pr, br, n):
         return [f'tmux send-keys -t watchbill:issue-{n} -l {TOLD.format(pr=pr, br=br)}',

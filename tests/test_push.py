@@ -18,7 +18,8 @@ import urllib.request
 from unittest import mock
 
 from helpers import NOW, WEB, on_samples, server
-from pushstub import SECRET, PushService, no_cryptography, subscribe
+import store
+from pushstub import SECRET, PushService, no_cryptography
 
 try:
     import push
@@ -32,32 +33,48 @@ def unb64(s):
     return base64.urlsafe_b64decode(s + '=' * (-len(s) % 4))
 
 
+SUBSCRIPTIONS = 'push-subscriptions.json'
+
+
 class Folder(unittest.TestCase):
-    """A config folder of the test's own."""
+    """A config folder of the test's own, and a database (#187), which holds the subscriptions: SUBSCRIPTIONS is read and
+    written there, as the record push.py keeps."""
 
     def setUp(self):
         self.assertIsNotNone(push, 'web/push.py is not there')
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.dir = os.path.join(t.name, 'bosun')   # not there yet, as where bosun was never set
-        p = mock.patch.dict(os.environ, {'BOSUN_CONFIG': self.dir})
+        self.db = os.path.join(t.name, 'state', 'bosun.db')
+        p = mock.patch.dict(os.environ, {'BOSUN_CONFIG': self.dir, 'BOSUN_DB': self.db})
         p.start()
         self.addCleanup(p.stop)
 
     def path(self, name):
-        return os.path.join(self.dir, name)
+        return self.db if name == SUBSCRIPTIONS else os.path.join(self.dir, name)
 
     def write(self, name, text):
+        if name == SUBSCRIPTIONS:
+            with store.Kept(self.db, config=self.dir) as k:
+                k.set(store.SUBSCRIPTIONS, text)
+            return
         os.makedirs(self.dir, exist_ok=True)
         with open(self.path(name), 'w') as f:
             f.write(text)
 
     def read(self, name):
+        if name == SUBSCRIPTIONS:
+            with store.Kept(self.db, config=self.dir) as k:
+                return k.get(store.SUBSCRIPTIONS)
         with open(self.path(name)) as f:
             return f.read()
 
     def mode(self, name):
         return stat.S_IMODE(os.stat(self.path(name)).st_mode)
+
+    def subscribe(self, *endpoints):
+        """These browsers subscribed, as pushstub.subscribe has them, in the database."""
+        self.write(SUBSCRIPTIONS, json.dumps({'subscriptions': [{'endpoint': e, 'added': 1796810400} for e in endpoints]}))
 
     def service(self, *a, **kw):
         s = PushService(*a, **kw)
@@ -126,7 +143,7 @@ class Subscriptions(Folder):
             with self.subTest(text=text):
                 self.write('push-subscriptions.json', text)
                 for act in (push.endpoints, lambda: push.add(ENDPOINT), lambda: push.remove(ENDPOINT)):
-                    with self.assertRaisesRegex(push.Trouble, 'push-subscriptions.json'):
+                    with self.assertRaisesRegex(push.Trouble, 'the push subscriptions'):
                         act()
                 self.assertEqual(self.read('push-subscriptions.json'), text)
 
@@ -280,7 +297,7 @@ class Owed(Folder):
 
     def test_a_push_taken_is_recorded_as_it_is_taken(self):
         s = self.service(paths={f'/{SECRET}/ill': 500})
-        subscribe(self.dir, s.endpoint('ill'), s.endpoint('phone'))
+        self.subscribe(s.endpoint('ill'), s.endpoint('phone'))
         owed, _ = push.owe(['r1'], set())
         for _, said in push.deliver(owed):
             if said is None:
@@ -289,7 +306,7 @@ class Owed(Folder):
 
     def test_one_gone_is_removed_and_said_once(self):
         s = self.service(410)
-        subscribe(self.dir, s.endpoint())
+        self.subscribe(s.endpoint())
         got = self.deliver(push.owe(['r1', 'r2'], set())[0])
         self.assertEqual(got, sorted([(None, push.GONE), ('r1', push.GONE), ('r2', push.GONE)], key=str))
         self.assertEqual(len(s.got), 1)
@@ -298,7 +315,7 @@ class Owed(Folder):
     def test_when_a_row_was_first_sent_is_there_before_its_push(self):
         seen = []
         s = self.service(seen=lambda p: seen.append(push.sent()))
-        subscribe(self.dir, s.endpoint())
+        self.subscribe(s.endpoint())
         self.assertEqual(push.sent(), {})
         self.deliver(push.owe(['r1', 'r2'], set())[0])
         self.assertEqual([sorted(x) for x in seen], [['r1'], ['r1', 'r2']])
@@ -314,13 +331,13 @@ class Owed(Folder):
             push.add(new)
             push.remove(old)
         s = self.service(seen=page)
-        subscribe(self.dir, old, s.endpoint())
+        self.subscribe(old, s.endpoint())
         self.deliver({s.endpoint(): ['r1']})
         self.assertEqual(push.endpoints(), [s.endpoint(), new])
 
     def test_one_that_cannot_be_reached_is_asked_once_and_keeps_no_other_waiting(self):
         s = self.service(hang={f'/{SECRET}/hung': 0})
-        subscribe(self.dir, s.endpoint('hung'), s.endpoint('phone'))
+        self.subscribe(s.endpoint('hung'), s.endpoint('phone'))
         rows = ['r1', 'r2', 'r3', 'r4']
         with mock.patch.object(push, 'TIMEOUT', 1):
             t = time.monotonic()
@@ -339,30 +356,23 @@ class Owed(Folder):
         for status in (429, 403, 500):
             with self.subTest(status=status):
                 s = self.service(status)
-                subscribe(self.dir, s.endpoint())
+                self.subscribe(s.endpoint())
                 owed, _ = push.owe(['a', 'b', 'c'], set())
                 said = list(push.deliver(owed))
                 self.assertEqual(len(s.got), 1)
                 self.assertEqual(sorted(said), [(i, f'HTTP {status}') for i in 'abc'])
                 self.assertEqual(push.owe(['a', 'b', 'c'], set())[0], {s.endpoint(): ['a', 'b', 'c']})
 
-    def test_the_file_is_on_the_disk_before_it_takes_its_place(self):
-        did, sync, move = [], os.fsync, os.replace
-        with mock.patch.object(push.os, 'fsync', lambda fd: (did.append('fsync'), sync(fd))), \
-                mock.patch.object(push.os, 'replace', lambda a, b: (did.append('replace'), move(a, b))):
-            push.add('https://web.push.example/x')
-        self.assertEqual(did, ['fsync', 'replace'])
-
     def test_a_push_that_could_not_be_remembered_is_not_sent(self):
         s = self.service()
-        subscribe(self.dir, s.endpoint())
+        self.subscribe(s.endpoint())
         with mock.patch.object(push, 'sending', side_effect=push.Trouble('no room')):
             self.assertEqual(self.deliver({s.endpoint(): ['r1', 'r2']}), [('r1', 'no room'), ('r2', 'no room')])
         self.assertEqual(s.got, [])
 
     def test_the_whole_step_has_a_bound(self):
         s = self.service(delay=0.2)
-        subscribe(self.dir, s.endpoint())
+        self.subscribe(s.endpoint())
         rows = [f'r{i}' for i in range(30)]
         with mock.patch.object(push, 'TIMEOUT', 0.5), mock.patch.object(push, 'STEP', 1.2):
             t = time.monotonic()
@@ -378,7 +388,7 @@ class Owed(Folder):
                      {'subscriptions': [{'endpoint': ENDPOINT, 'owes': [5]}]}):
             text = json.dumps({'subscriptions': [], **more})
             self.write('push-subscriptions.json', text)
-            with self.assertRaisesRegex(push.Trouble, 'push-subscriptions.json'):
+            with self.assertRaisesRegex(push.Trouble, 'the push subscriptions'):
                 push.owe(['r1'], set())
             self.assertEqual(self.read('push-subscriptions.json'), text)
 
@@ -472,7 +482,7 @@ class Served(Http):
         self.write('push-subscriptions.json', 'broken')
         code, d = self.post({'endpoint': ENDPOINT}, 's3cret')
         self.assertEqual(code, 500)
-        self.assertIn('push-subscriptions.json', d['error'])
+        self.assertIn('the push subscriptions', d['error'])
         self.assertNotIn(SECRET, d['error'])
 
 

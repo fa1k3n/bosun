@@ -14,8 +14,10 @@ import time
 import unittest
 from unittest import mock
 
+import helpers
 from helpers import NOW, eta, server
-from pushstub import SECRET, subscribe
+from pushstub import SECRET
+import store
 from test_access import Base, jwt, rsa
 from test_push import Http, push
 import notify
@@ -27,13 +29,17 @@ ROW = {'queue': 'sessions', 'id': 48, 'label': 'issue-10', 'why': 'report', 'tex
 
 
 def own_log(test):
-    """The watcher's log of this test alone, its path. Every test that has a notice taken needs it: the server writes there."""
+    """The watcher's log of this test alone: the database it is in (#187), its path. Every test that has a notice taken
+    needs it: the server writes there."""
     t = tempfile.TemporaryDirectory()
     test.addCleanup(t.cleanup)
-    p = mock.patch.object(server, 'W', t.name)
+    db = os.path.join(t.name, 'bosun.db')
+    kept = store.Kept(db)
+    test.addCleanup(kept.close)
+    p = mock.patch.object(server, 'KEPT', kept)
     p.start()
     test.addCleanup(p.stop)
-    return os.path.join(t.name, 'watch.log')
+    return db
 
 
 class Notify(Http):
@@ -68,15 +74,11 @@ class Notify(Http):
 
     def phone(self, *a, names=('phone',), **kw):
         s = self.service(*a, **kw)
-        subscribe(self.dir, *(s.endpoint(n) for n in names))
+        self.subscribe(*(s.endpoint(n) for n in names))
         return s
 
     def logged(self):
-        try:
-            with open(self.log, encoding='utf-8') as f:
-                return f.read().splitlines()
-        except FileNotFoundError:
-            return []
+        return helpers.kept_log(self.log)
 
 
 class Taken(Notify):
@@ -186,9 +188,9 @@ class NobodyNotified(Notify):
         self.nobody(500, push.NO_PACKAGE)
         self.assertEqual(s.got, [])
 
-    def test_a_file_that_cannot_be_read(self):
-        self.write('push-subscriptions.json', '{broken')
-        self.nobody(500, 'push-subscriptions.json')
+    def test_a_record_that_cannot_be_read(self):
+        self.write('push-subscriptions.json', '{broken')   # the record of the database (#187)
+        self.nobody(500, 'the push subscriptions')
         self.assertEqual(self.read('push-subscriptions.json'), '{broken')
         s = self.phone()
         self.write('push-key.pem', 'not a key')
@@ -351,7 +353,8 @@ class Said(Notify):
 
     def test_a_log_that_cannot_be_written_stops_no_notice(self):
         self.phone()
-        with mock.patch.object(server, 'W', os.path.join(self.dir, 'no', 'such')), contextlib.redirect_stderr(io.StringIO()) as err:
+        with mock.patch.object(server, 'KEPT', store.Kept('/dev/null/no/such/bosun.db')), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(self.notify()[0], 200)
         self.assertIn('could not be logged', err.getvalue())
         self.assertNotIn(NOTICE['title'], err.getvalue())
@@ -364,7 +367,7 @@ class EndToEnd(Notify):
     def setUp(self):
         super().setUp()
         self.patch(server, 'NOTICES', push.Notices())   # by the clock the watcher's pass has
-        self.patch(server, 'LOG', server.Reread(self.log, eta.parse_log))
+        self.patch(server, 'LOG', server.KeptLog())
         self.stopped, self.got = int(time.time()) - 60, []
         self.s = self.phone(names=('phone', 'desk'), seen=self.pushed)
         self.store = {}
@@ -388,9 +391,8 @@ class EndToEnd(Notify):
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
             notify.run(False)
-        with open(self.log, 'a', encoding='utf-8') as f:
-            for ln in said.getvalue().splitlines():
-                f.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 1))} {ln}\n')
+        for ln in said.getvalue().splitlines():
+            helpers.add_log(self.log, f'{time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 1))} {ln}')
 
     def shows(self, name):
         """What this browser's worker shows for the pushes its service took since it was last asked, one title each."""
@@ -471,8 +473,7 @@ class ByAnOwner(Base):
         log = own_log(self)
         body, login = json.dumps(NOTICE).encode(), {'Cf-Access-Jwt-Assertion': jwt()}
         self.assertEqual(self.ask('POST', '/api/notify', {'X-Bosun-Page': '1', **login}, body)[0], 409)   # let in: none is subscribed
-        with open(log, encoding='utf-8') as f:
-            said = f.read()
+        said = '\n'.join(helpers.kept_log(log)) + '\n'
         self.assertRegex(said, r"^\S+ a notice by an owner's login, from 127\.0\.0\.1, went to 0 of 0 browsers\n$")
         self.assertNotIn('owner@', said)
         self.assertEqual(self.ask('POST', '/api/notify', login, body)[0], 401)   # another site's page, in the owner's browser

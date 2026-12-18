@@ -13,8 +13,10 @@ import time
 import unittest
 from unittest import mock
 
+import helpers
 from helpers import NO_PROC, NOW, WEB, eta, on_samples, server
-from pushstub import SECRET, PushService, no_cryptography, subscribe
+import store
+from pushstub import SECRET, PushService, no_cryptography
 from test_watch_report import FAKES, BOSUN
 
 import notify
@@ -126,19 +128,26 @@ class Watch(unittest.TestCase):
         return s
 
     def log(self, text):
-        with open(os.path.join(self.root, 'watch', 'watch.log'), 'a') as f:
-            f.write(text)
+        helpers.add_log(helpers.db_of(self.root), text)   # the watcher's log is in the database (#187)
 
     def report(self, text):
         with open(os.path.join(self.root, 'reports', 'wb-651-report.md'), 'w') as f:
             f.write(text)
 
+    def kept(self):
+        """The database, which holds the subscriptions (#187)."""
+        return store.Kept(helpers.db_of(self.root), config=os.path.join(self.root, 'config'))
+
+    def put(self, record):
+        with self.kept() as k:
+            k.set(store.SUBSCRIPTIONS, record if isinstance(record, str) else json.dumps(record))
+
     def on(self, *endpoints):
-        subscribe(os.path.join(self.root, 'config'), *(endpoints or [self.sender.endpoint()]))
+        """These browsers subscribed, and nothing else kept of them, as pushstub.subscribe has them."""
+        self.put({'subscriptions': [{'endpoint': e, 'added': 1796810400} for e in endpoints or [self.sender.endpoint()]]})
 
     def endpoints(self):
-        with open(os.path.join(self.root, 'config', 'push-subscriptions.json')) as f:
-            return [x['endpoint'] for x in json.load(f)['subscriptions']]
+        return [x['endpoint'] for x in self.record()['subscriptions']]
 
     def watch(self, *args, **env):
         r = subprocess.run([BOSUN, 'watch', *args], env={
@@ -150,8 +159,7 @@ class Watch(unittest.TestCase):
         return r
 
     def logged(self):
-        with open(os.path.join(self.root, 'watch', 'watch.log')) as f:
-            text = f.read()
+        text = '\n'.join(helpers.kept_log(helpers.db_of(self.root)))
         self.assertNotIn(SECRET, text)
         self.assertNotIn('127.0.0.1', text)
         return [ln.split(' ', 1)[1] for ln in text.splitlines() if re.match(r'^\d{4}-\d\d-\d\dT', ln)]
@@ -162,8 +170,8 @@ class Watch(unittest.TestCase):
         return sorted(g['path'].split('/')[-1] for g in got)
 
     def record(self):
-        with open(os.path.join(self.root, 'config', 'push-subscriptions.json')) as f:
-            return json.load(f)
+        with self.kept() as k:
+            return json.loads(k.get(store.SUBSCRIPTIONS))
 
     def second(self):
         """Another session that waits for the owner, issue-652 as s71, stopped later than issue-651."""
@@ -206,7 +214,7 @@ class Watch(unittest.TestCase):
 
     def test_off_where_no_browser_is_subscribed(self):
         self.watch()
-        subscribe(os.path.join(self.root, 'config'))
+        self.put({'subscriptions': []})
         self.watch()
         with open(os.path.join(self.root, 'config', 'notify.env'), 'w') as f:   # an old install's ntfy: nothing reads it
             f.write(f'BOSUN_NOTIFY_SERVER={self.sender.url}\nBOSUN_NOTIFY_TOPIC=old\n')
@@ -266,8 +274,7 @@ class Watch(unittest.TestCase):
         self.asked()
         kept = self.record()
         kept['subscriptions'].append({'endpoint': self.sender.endpoint('new'), 'added': 1})
-        with open(os.path.join(self.root, 'config', 'push-subscriptions.json'), 'w') as f:
-            json.dump(kept, f)
+        self.put(kept)
         self.watch()
         self.assertEqual(self.asked(), [])
 
@@ -347,7 +354,8 @@ class Watch(unittest.TestCase):
         base = self.watch()
         self.assertEqual(self.waits(), ['issue-651: s70 waits for you; the notification failed (it could not be reached)'])
         # the pass went on to its end: the leftovers' step, after it, ran (it reads since; nothing to list)
-        os.remove(os.path.join(self.root, 'config', 'push-subscriptions.json'))
+        with self.kept() as k:
+            k.delete(store.SUBSCRIPTIONS)
         self.assertEqual(self.watch().returncode, base.returncode)
 
     def test_without_python3_cryptography_it_is_said_once(self):
@@ -361,16 +369,14 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.watch().returncode, base.returncode)   # installed: sent on the next pass
         self.assertEqual(len(self.sender.got), 1)
 
-    def test_a_broken_file_of_subscriptions_is_said_once_and_left(self):
-        p = os.path.join(self.root, 'config', 'push-subscriptions.json')
-        with open(p, 'w') as f:
-            f.write('{broken')
+    def test_a_broken_record_of_subscriptions_is_said_once_and_left(self):
+        self.put('{broken')
         self.watch()
         self.watch()
         self.assertEqual(self.waits(), ['issue-651: s70 waits for you; the notification failed '
-                                        '(push-subscriptions.json cannot be read)'])
-        with open(p) as f:
-            self.assertEqual(f.read(), '{broken')
+                                        '(the push subscriptions cannot be read)'])
+        with self.kept() as k:
+            self.assertEqual(k.get(store.SUBSCRIPTIONS), '{broken')
 
 
 if __name__ == '__main__':

@@ -1,5 +1,5 @@
 """The load of every job kept in an SQLite database (#166): its schema, the samples and the lines written and read back, a
-restart with a job running and with one ended meanwhile, an id used again, the thinning, samples.jsonl read in once, a
+restart with a job running and with one ended meanwhile, an id used again, the thinning, samples.jsonl read in once and removed, a
 database that is lost, corrupt, locked or cannot be written, and what the page is given of a job that ended. Every file is
 in a folder of the tests' own."""
 import contextlib
@@ -105,7 +105,8 @@ class First(Folder):
     def test_the_schema_is_made_on_the_first_start_for_its_user_alone(self):
         s = self.store()
         self.assertIsNotNone(s.db)
-        self.assertEqual({n for n, in self.sql("SELECT name FROM sqlite_master WHERE type = 'table'")}, {'meta', 'jobs', 'samples', 'host'})
+        self.assertEqual({n for n, in self.sql("SELECT name FROM sqlite_master WHERE type = 'table'")},
+                         {'meta', 'jobs', 'samples', 'host', 'log', 'records', 'builds', 'finished', 'sqlite_sequence'})
         self.assertEqual(self.sql('PRAGMA journal_mode'), [('wal',)])
         self.assertEqual([os.stat(p).st_mode & 0o777 for p in (os.path.dirname(self.path), self.path)], [0o700, 0o600])
         self.assertEqual(len(self.said), 1)
@@ -677,25 +678,17 @@ class Jsonl(Folder):
         with open(self.jsonl, 'rb') as f:
             return f.read()
 
-    def test_it_is_read_in_once_and_left(self):
+    def test_it_is_read_in_once_and_removed(self):
         rows = [{'t': NOW - 60 + 30 * i, 'load1': i / 2, 'slots': {'builds': i}} for i in range(3)]
-        was = self.write(rows[0], 'no json', '[1]', {'t': 'x'}, {'load1': 1}, rows[1], rows[1], rows[2])
+        self.write(rows[0], 'no json', '[1]', {'t': 'x'}, {'load1': 1}, rows[1], rows[1], rows[2])
         s = self.store()
         self.assertEqual(s.hosts(0), rows)
         s.close()
-        self.write(*rows, {'t': NOW + 600})   # a later line is not read: it is the database's from now on
+        self.assertFalse(os.path.exists(self.jsonl))   # #187
+        self.write(*rows, {'t': NOW + 600})   # a later line is not read: it is the database's from now on, and the file goes
         s = self.store()
         self.assertEqual(s.hosts(0), rows)
-        self.assertEqual(self.write(rows[0], 'no json', '[1]', {'t': 'x'}, {'load1': 1}, rows[1], rows[1], rows[2]), was)
-
-    def test_it_is_neither_changed_nor_removed(self):
-        was, m = self.write({'t': NOW}), os.stat(self.jsonl).st_mtime_ns
-        s = self.store()
-        s.host({'t': NOW + 30})
-        s.flush()
-        with open(self.jsonl, 'rb') as f:
-            self.assertEqual(f.read(), was)
-        self.assertEqual(os.stat(self.jsonl).st_mtime_ns, m)
+        self.assertFalse(os.path.exists(self.jsonl))
 
     def test_a_crash_half_way_neither_loses_nor_doubles(self):
         rows = [{'t': NOW + i} for i in range(50)]

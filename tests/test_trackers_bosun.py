@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import unittest
 
+import helpers
 from helpers import NO_PROC, REPO, WEB
 
 BOSUN = os.path.join(REPO, 'bosun')
@@ -129,7 +130,7 @@ class Base(unittest.TestCase):
         return [a for a in self.lines('gh-asked') if word in a]
 
     def logged(self):
-        return [ln.split(' ', 1)[1] for ln in self.lines('watch/watch.log') if re.match(r'^\d{4}-\d\d-\d\dT', ln)]
+        return helpers.logged(self.env.get('BOSUN_DB') or helpers.db_of(self.root))   # in the database (#187)
 
     def running(self, *labels):
         """Sessions s60, s61, ... running with these labels."""

@@ -1358,16 +1358,21 @@ def removed_sessions(log):
         m = TAKEN_OUT_RE.match(ln['text']) or STOPPED_QUEUED_RE.match(ln['text'])
         if m:
             out[int(m.group(2))] = {'id': int(m.group(2)), 'label': m.group(1), 'start': None, 'end': ln['t'],
-                                    'why': 'removed: ' + m.group(3), 'removed': True}
+                                    'why': 'removed: ' + m.group(3)}
     return sorted(out.values(), key=lambda x: x['end'])
 
 
 def removed_only(sessions, log):
-    """The sessions taken out of the queue (#91) whose id the queue does not hold: one it holds was not taken out. The
-    page shows them in History as removed, with the reason; nothing is kept but the watcher's log."""
-    in_tsp = {j['id'] for j in sessions}
+    """The sessions taken out of the queue (#91) whose id the queue does not hold and the log never saw start: one it
+    holds, or one that started (a watcher before #91 logged before tsp -r, which fails where the job has just started),
+    was not taken out. The page shows them in History as removed, with the reason; nothing is kept but the log."""
+    gone = {j['id'] for j in sessions}
+    for ln in log:
+        m = re.match(r'^\S+: started as s(\d+)', ln['text'])
+        if m:
+            gone.add(int(m.group(1)))
     return [dict(x, queue='sessions', state='removed', cmd='', source='log')
-            for x in removed_sessions(log) if x['id'] not in in_tsp]
+            for x in removed_sessions(log) if x['id'] not in gone]
 
 
 PLAIN_LABEL = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')   # as bosun's plain(): no path is built from another
@@ -1682,7 +1687,6 @@ def collect():
     for x in logged:
         done.append({**base(x), 'start': x['start'], 'end': x['end'], 'run': int(x['end'] - x['start']),
                      'exit': None, 'outcome': x['why'], 'source': 'log'})
-    done.sort(key=lambda x: (x.get('end') or 0, x['id']), reverse=True)
     # Waits for you (#83): of every finished session, before History is cut to its rows; History keeps them too.
     for_you_ = waiting(queues['sessions'], done, log, issues, now, queues['plans'])
     # A session taken out of the queue (#91): removed, with the reason, from the watcher's log. It never ran: it has no

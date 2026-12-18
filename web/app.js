@@ -719,9 +719,10 @@ function memText(b) {
   if (b == null) return '';
   return b >= 2 ** 30 / 10 ? (b / 2 ** 30).toFixed(1) + ' GiB' : Math.round(b / 2 ** 20) + ' MiB';
 }
-// A session outside: running, or suspended, with since when where the server saw it stop.
+// A session outside: running, or suspended, with since when where the server saw it stop. o: of the list the boxes have
+// (its state), or its row in Running (#179, suspended).
 function outsideState(o) {
-  if (o.state !== 'suspended') return 'running';
+  if (o.state !== 'suspended' && !o.suspended) return 'running';
   return o.suspended_since ? `suspended since ${at(o.suspended_since)}` : 'suspended';
 }
 function outsideTitle(o) {
@@ -730,25 +731,16 @@ function outsideTitle(o) {
 }
 // A box of a session outside, or of a heavy build outside (#153): taken, dashed, its command; a suspended one dimmed.
 function outsideBox(o) {
-  const full = (state.outside || []).find((x) => x.pid === o.id) || { ...o, cmd: o.label };
-  return `<div data-key="outside/${o.id}" title="${esc(outsideTitle(full))}" class="anim-in flex h-9 min-w-0 items-center gap-1.5 overflow-hidden rounded border border-dashed px-2 text-xs text-slate-300${o.state === 'suspended' ? ' opacity-60' : ''}" style="border-color:${OUTSIDE};background:${OUTSIDE}1a"><span class="inline-flex">${icons(o)}</span><span class="min-w-0 truncate">outside${o.state === 'suspended' ? ', suspended' : ''} · ${esc(o.label)}</span></div>`;
+  const session = (state.outside || []).find((x) => x.pid === o.id), full = session || { ...o, cmd: o.label };
+  return `<div data-key="outside/${o.id}"${session ? ` data-job="outside/${o.id}"` : ''} title="${esc(outsideTitle(full))}" class="anim-in flex h-9 min-w-0 items-center gap-1.5 overflow-hidden rounded border border-dashed px-2 text-xs text-slate-300${o.state === 'suspended' ? ' opacity-60' : ''}" style="border-color:${OUTSIDE};background:${OUTSIDE}1a"><span class="inline-flex">${icons(o)}</span><span class="min-w-0 truncate">outside${o.state === 'suspended' ? ', suspended' : ''} · ${esc(o.label)}</span></div>`;
 }
-// The table under Running: each session outside, its command, since when, memory, terminal and state, and its warnings.
-// An outside wb start of a role Bosun has seen run three times or more has the bar of its median and an ETA, as a
-// session (#109); the server sends median, eta and over for it alone.
-function outsideTable(list) {
-  const head = ['Kind', 'Command', 'Needs', 'Time', 'Of its median', 'ETA', 'Memory', 'Terminal', 'State'], n = columnsOf(head);
-  const rows = list.filter((o) => !filter.q || filter.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => `${o.cmd} ${o.terminal} pid ${o.pid} outside`.toLowerCase().includes(w)))
-    .map((o) => `<tr data-key="outside/${o.pid}" class="anim-in max-md:h-11">${[
-      `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${OUTSIDE};color:${OUTSIDE}">outside</span>`,
-      `<span class="text-slate-100">${esc(o.cmd)}</span> <span class="text-xs text-slate-500">pid ${o.pid}</span>`,
-      icons({ icons: o.kind === 'ollama' ? ['ollama'] : ['claude'] }),
-      `<span title="since ${esc(at(o.start))}">${since(o.start)}</span>`, barCell(o), etaCell(o),
-      `<span class="tabular-nums">${memText(o.rss)}</span>`, esc(o.terminal),
-      (o.state === 'suspended' ? pill(outsideState(o), 'bg-amber-950 text-amber-300') : pill('running', 'bg-slate-800 text-slate-300')) +
-        (o.warnings && o.warnings.length ? badge({ level: 'warn', text: o.warnings.join('\n') }) : '')].map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`);
-  if (!rows.length) return '';
-  return h3(`Outside the queue (${rows.length})`) + table(head, rows, '', n);
+// A session outside the queues is a row of Running (#179), in a session's cells: runningCells. Its last cell has no Stop,
+// as it is not Bosun's to stop (#66), but says "outside"; a suspended one says so, with since when, and its warnings
+// are beside it.
+function outsideMark(j) {
+  return (j.suspended ? pill(outsideState(j), 'bg-amber-950 text-amber-300') + ' ' : '') +
+    `<span title="Started outside the queues: not Bosun's to stop" class="rounded px-1.5 py-0.5 text-[11px] bg-slate-800 text-slate-400">outside</span>` +
+    (j.warnings && j.warnings.length ? badge({ level: 'warn', text: j.warnings.join('\n') }) : '');
 }
 // The fill of a box: the queue's colour, strong (about 56 %), up to how far the job is, over the box's own faint (8 %),
 // so that it is seen at a glance how far the job is; orange and full when over. The text has a shadow to read over
@@ -1051,8 +1043,15 @@ function barCell(j) {
   return bar + (j.eta ? `<span class="block text-[11px] leading-4 tabular-nums tight:block md:hidden${j.over ? ' text-orange-400' : ' text-slate-400'}">${j.over ? 'over' : '~' + at(j.eta)}</span>` : '');
 }
 const KIND = { sessions: 'session', plans: 'plan', builds: 'build', held: 'session', outside: 'outside' };
-const kindTag = (q) => { const c = q === 'outside' ? OUTSIDE : QUEUE[q === 'held' ? 'sessions' : q];
-  return `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${c};color:${c}">${KIND[q]}</span>`; };
+// A job's kind, as the filter has it: a session outside the queues (#179) is a plan or a session, as it runs.
+const kindOf = (j) => j.queue === 'outside' ? j.kind || 'session' : KIND[j.queue];
+// The tag of a row's kind, in its queue's colour; a session outside the queues (j, #179) has its own kind with the tag
+// outside beside it: no queue holds it.
+function kindTag(q, j) {
+  if (j && j.outside) return `<span class="whitespace-nowrap">${kindTag(j.kind === 'plan' ? 'plans' : 'sessions')} ${kindTag('outside')}</span>`;
+  const c = q === 'outside' ? OUTSIDE : QUEUE[q === 'held' ? 'sessions' : q];
+  return `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${c};color:${c}">${KIND[q]}</span>`;
+}
 // ---- a session's builds under it: the server nests them (server.py's nest), the page folds them ----
 // A session or planner round is a row, and the builds it started are indented rows under it, in its group whatever
 // their own state; a chevron on its row folds them. A running one's are open, a finished one's folded, until the
@@ -1145,11 +1144,11 @@ const since = (t) => `<span data-since="${t}" class="tabular-nums"></span>`;
 // than the group's: it says its own (a finished build in Running, a running one in History).
 function runningCells(x) {
   const j = x.j, on = onBackend(j, state && state.backends);   // a job on a backend over ssh names it (#126)
-  const head = [kindTag(j.queue), activity(x) + (on ? ` <span title="It runs on the backend ${esc(on)}" class="ml-1 whitespace-nowrap rounded border border-slate-700 px-1 text-[10px] text-slate-400">on ${esc(on)}</span>` : '') + doingNote(j.doing), icons(j), modelCell(j)];
+  const head = [kindTag(j.queue, j), activity(x) + (on ? ` <span title="It runs on the backend ${esc(on)}" class="ml-1 whitespace-nowrap rounded border border-slate-700 px-1 text-[10px] text-slate-400">on ${esc(on)}</span>` : '') + doingNote(j.doing), icons(j), modelCell(j)];
   if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', tokensCell(j), loadCell(j, true), outcomePill(j)]);
   if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
   return head.concat([since(j.start), barCell(j), etaCell(j), tokensCell(j), loadCell(j),
-    (j.question ? pill('waits for you', 'bg-amber-950 text-amber-300') : j.idle ? pill('idle', 'bg-orange-950 text-orange-300') : j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
+    (j.queue === 'outside' ? outsideMark(j) : j.question ? pill('waits for you', 'bg-amber-950 text-amber-300') : j.idle ? pill('idle', 'bg-orange-950 text-orange-300') : j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
 }
 // What a running session or planner round does, in a few words, and for how long, from the server's look at its process
 // tree (#153); nothing where it cannot be told. In a row a line of its own in the Activity cell, beginning where the name
@@ -1161,13 +1160,13 @@ function doingNote(d, whole) {
   return `<span class="${cls} text-xs"${whole ? '' : ` title="${esc(d.text)}, ${dur(now() - d.since)}"`}>${esc(d.text)}, <span data-since="${d.since}" class="tabular-nums"></span></span>`;
 }
 function queuedCells(x) {
-  const j = x.j, head = [`<span class="inline-flex items-center whitespace-nowrap">${rowGrip(x)}${kindTag(j.queue)}</span>`, activity(x), icons(j)];
+  const j = x.j, head = [`<span class="inline-flex items-center whitespace-nowrap">${rowGrip(x)}${kindTag(j.queue, j)}</span>`, activity(x), icons(j)];
   if (x.where === 'running') return head.concat([`running ${since(j.start)}`, '']);
   if (x.where === 'history') return head.concat([outcomePill(j), '']);
   return head.concat([`waited ${since(j.enqueued)}`, j.eta ? `~${at(j.eta_start)} → ~${at(j.eta)}` : '']);
 }
 function historyCells(x) {
-  const j = x.j, head = [kindTag(j.queue), activity(x), icons(j)];
+  const j = x.j, head = [kindTag(j.queue, j), activity(x), icons(j)];
   if (x.where === 'running') return head.concat(['', since(j.start), pill('running', 'bg-sky-950 text-sky-300'), '', '', loadCell(j), '']);
   if (x.where === 'queued') return head.concat(['', '', pill('queued', 'bg-slate-800 text-slate-400'), '', '', '', '']);
   return head.concat([at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j), whyCell(j), tokensCell(j), loadCell(j, true), prLink(j.pr)]);
@@ -1211,8 +1210,8 @@ function drawTables() {
   drawWaits(s.waits_for_you || []);
   const run = arrange('running', byKey), rh = ['Kind', 'Activity', 'Needs', 'Model', 'Time', 'Of its median', 'ETA', 'Tokens', 'Load', ''], rn = columnsOf(rh);
   morph($('running'), table(rh,
-    run.rows.map((x) => x.fold ? foldRow(x, rh.length) : tr(x.key, withStop(runningCells(x), x), x.parent, rn)), empty('Nothing runs in the queues.', run.all), rn) +
-    longTable(s.long || []) + outsideTable(s.outside || []));
+    run.rows.map((x) => x.fold ? foldRow(x, rh.length) : tr(x.key, withStop(runningCells(x), x), x.parent, rn)), empty('Nothing runs.', run.all), rn) +
+    longTable(s.long || []));
   renderPins();
 
   const que = arrange('queued', byKey), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
@@ -1408,11 +1407,11 @@ function writeFilter() {
   history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
 }
 function shows(j, finished) { return picks(j) && matches(j, finished); }
-function picks(j) { return !filter.kinds.size || filter.kinds.has(KIND[j.queue]); }
+function picks(j) { return !filter.kinds.size || filter.kinds.has(kindOf(j)); }
 // Every word of the text is found in the row: its label, issue (#n), id, command, the issue's labels or the outcome.
 function matches(j, finished) {
   if (filter.q) {
-    const hay = [j.label, j.issue ? '#' + j.issue : '', (ID[j.queue] || '') + j.id, j.cmd, ...(j.labels || []), j.outcome, j.fault, KIND[j.queue], j.waits != null ? (j.waits_aged ? 'left after 7 days' : 'waits for you') : '']
+    const hay = [j.label, j.issue ? '#' + j.issue : '', (ID[j.queue] || '') + j.id, j.cmd, ...(j.labels || []), j.outcome, j.fault, kindOf(j), j.outside ? 'outside' : '', j.terminal, j.waits != null ? (j.waits_aged ? 'left after 7 days' : 'waits for you') : '']
       .join(' ').toLowerCase();
     if (!filter.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w))) return false;
   }
@@ -2316,13 +2315,17 @@ function renderDetail(d) {
   const len = d.end && d.start ? d.end - d.start : d.start ? now() - d.start : null;
   if (d.state === 'queued' && state && state.stop) html += paneMoves(`${d.queue}/${d.id}`, dragItems('rows', d.queue).map(itemId));
   html += dl([
-    ['State', esc(d.state) + (d.source === 'log' ? ' <span class="text-xs text-slate-500">(from the watcher\'s log: the queue no longer keeps this job)</span>' : '')],
+    ['State', esc(d.outside && d.state !== 'finished' ? outsideState(d) : d.state) +
+      (d.outside ? ' <span class="text-xs text-slate-500">(started outside the queues: not Bosun\'s to stop)</span>' : '') + (d.source === 'log' ? ' <span class="text-xs text-slate-500">(from the watcher\'s log: the queue no longer keeps this job)</span>' : '')],
     ['Doing', doingNote(d.doing, true)],
     ['Issue', d.issue_url ? `<a href="${esc(d.issue_url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">${esc(refOfUrl(d.issue_url, '#' + d.issue))}</a>` : ''],
     ['Pull request', d.pr ? `${prLink(d.pr)} <span class="text-xs text-slate-500">${esc(d.pr.branch)}</span>` : ''],
     ['Session', d.session ? `<a href="#job/${esc(d.session.key)}" class="text-sky-400 hover:underline">${esc(d.session.label)}</a> <span class="text-xs text-slate-500">${esc((ID[d.session.key.split('/')[0]] || '') + d.session.key.split('/')[1])}</span>` : ''],
     ['Window', d.window ? `<code class="text-xs">${esc(d.window)}</code>${d.backend ? ` on ${esc(d.backend)}` : ''} ${d.window_open ? pill('open', 'bg-emerald-950 text-emerald-300') : pill('closed', 'bg-slate-800 text-slate-400')}` : ''],
-    ['Terminal', d.attach ? `<code class="select-all break-all text-xs">${esc(d.attach)}</code>` : ''],   // on a backend over ssh (#126)
+    ['Terminal', d.attach ? `<code class="select-all break-all text-xs">${esc(d.attach)}</code>`   // on a backend over ssh (#126)
+      : d.terminal ? esc(d.terminal) : ''],   // a session outside the queues' (#179): its tmux session:window, an ssh terminal, …
+    ['Pid', d.outside ? String(d.id) : ''], ['Folder', d.folder ? `<code class="break-all text-xs">${esc(d.folder)}</code>` : ''],
+    ['Memory', d.outside && d.rss != null ? memText(d.rss) : ''],
     ['Blocked by', d.blockers ? d.blockers.map((b) => '#' + b).join(', ') : ''],
     ['Queued', at(d.enqueued)], ['Started', at(d.start)], ['Ended', at(d.end)],
     ['Length', len != null ? dur(len) : ''],
@@ -2334,12 +2337,12 @@ function renderDetail(d) {
   ]);
   html += `<div data-key="load-${esc(d.queue)}/${d.id}" data-load-pane="${esc(d.queue)}/${d.id}">${loadPane(d)}</div>`;   // each sample patches it (drawLoads)
   // its log (a build's) or its window's last lines (a session's, a planner round's), drawn by the log's own code
-  if (d.queue !== 'held') html += `<div data-key="log-${esc(d.queue)}/${d.id}" data-own="log-${esc(d.queue)}/${d.id}"></div>`;
+  if (d.queue !== 'held' && d.queue !== 'outside') html += `<div data-key="log-${esc(d.queue)}/${d.id}" data-own="log-${esc(d.queue)}/${d.id}"></div>`;
   if (d.tokens) {
     const rows = Object.entries(d.tokens).map(([m, v]) => `<tr><td class="${TD}"><span style="color:${modelColour(m)}">●</span> ${esc(m)}</td>${
       ['input', 'cache_write', 'cache_read', 'output'].map((k) => `<td class="${TD} text-right tabular-nums">${est(v[k])}</td>`).join('')}</tr>`);
     html += h3('Tokens by model') + table(['Model', 'Input', 'Cache write', 'Cache read', 'Output'], rows, '');
-  } else if (d.queue === 'sessions' || d.queue === 'plans') {
+  } else if (d.queue === 'sessions' || d.queue === 'plans' || d.outside) {
     html += h3('Tokens by model') + '<p class="text-slate-500">No transcript in its folder started within 2 minutes of this job.</p>';
   }
   if (d.builds) {
@@ -2725,7 +2728,7 @@ function fromHash() {
   view = VIEWS.includes(v0) ? v0 : 'main';
   settingsSection = view === 'settings' && ['backends', 'trackers', 'notifications'].includes(sub) ? sub : 'general';   // #settings/backends (#126), #settings/trackers (#132), #settings/notifications (#158)
   const pane = parts.find((p) => /^(job|resource|kpi|long)\//.test(p)) || '';
-  const m = pane.match(/^job\/((?:builds|sessions|plans|held)\/\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
+  const m = pane.match(/^job\/((?:builds|sessions|plans|held|outside)\/\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
   detailKey = m ? m[1] : null;
   resourceKey = r ? r[1] : null;
   const kk = pane.match(/^kpi\/((?:defects|stops)\/[^/]+\/[a-z]+|pieces\/[^/]+)$/);
@@ -2950,7 +2953,8 @@ function noticesOf(prev, next) {
       if (before === 'history') continue;
       if (before === undefined) {
         if (!(j.end != null && prev.now != null && j.end >= prev.now - 60)) continue;
-        out.push(note(j, 'added', 'neutral', 'queued', 'queued'));
+        // a session outside the queues (#179) was never queued: it comes into History at the watcher's pass after its row left
+        if (j.queue !== 'outside') out.push(note(j, 'added', 'neutral', 'queued', 'queued'));
       }
       const e = endingOf(j);
       out.push(note(j, e.kind, e.tone, e.verb, e.word));

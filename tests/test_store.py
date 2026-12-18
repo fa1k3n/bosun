@@ -1090,7 +1090,8 @@ class Whole(Folder):
         time.sleep(7)
         self.assertEqual(ask(), {})   # it runs
         stop(p)   # what was not written yet is written as it ends
-        n, = self.sql('SELECT count(*) FROM samples')[0]
+        # of the build alone: the table is this machine's, where a session outside the queues is sampled too (#179)
+        n, = self.sql("SELECT count(*) FROM samples JOIN jobs ON samples.job = jobs.id WHERE jobs.job = 'builds/3'")[0]
         self.assertGreaterEqual(n, 1)
         queue('finished')
         p = start()
@@ -1100,7 +1101,7 @@ class Whole(Folder):
         line = ask()[f'builds/3@{began}']
         self.assertEqual(len([x for x in line if x[2] is not None]), n)
         stop(p)
-        self.assertEqual([json.loads(x) for x, in self.sql('SELECT line FROM jobs')], [line])
+        self.assertEqual([json.loads(x) for x, in self.sql("SELECT line FROM jobs WHERE job = 'builds/3'")], [line])
         self.assertFalse(os.path.exists(env['HOME']))
 
 

@@ -130,7 +130,7 @@ model {
       }
 
       outside = component 'Sessions outside the queues' {
-        description "Finds in /proc the wb start, claude and Ollama runners no queue started, their memory and state, and what a session in a window waits on. A process under a long-running job's unit is that job's, not outside the queues"
+        description "Finds in /proc the wb start, claude and Ollama runners no queue started, their memory, state and folder (a row of Running each, #179), and what a session in a window waits on. A process under a long-running job's unit is that job's, not outside the queues"
         metadata {
           paths ['web/outside.py']
           words ['list', 'pass']
@@ -348,7 +348,7 @@ model {
   bosun.server.backendRules -> wb 'reads wb --version as text, and the exit of wb check' {
     #difference
   }
-  bosun.server.outside -> host 'reads /proc: command lines, states, memory, terminals, environments, cgroups'
+  bosun.server.outside -> host 'reads /proc: command lines, states, memory, terminals, working folders, environments, cgroups'
   bosun.server.longRules -> host "reads /proc: each process's cgroup, memory and CPU time, for a long-running job's"
   bosun.server.load -> host "reads /proc: each process's parent, CPU time, memory and scope, and which have a job's BOSUN_JOB or BOSUN_SESSION"
   bosun.server.load -> tmux "reads each window's pid" {

@@ -50,7 +50,7 @@ class Arrange(unittest.TestCase):
         js = read('app.js')
         names = [n for n in ('failedOf', 'foldEarlier', 'filtering', 'narrowing', 'picks', 'matches', 'shows', 'arrange')
                  if re.search(r'^function %s\(' % n, js, re.M)]
-        cls.lib = '\n'.join([STUBS, const(js, 'ID'), const(js, 'KIND')] + [function(js, n) for n in names])
+        cls.lib = '\n'.join([STUBS, const(js, 'ID'), const(js, 'KIND'), const(js, 'kindOf')] + [function(js, n) for n in names])
 
     def arrange(self, group, kinds=(), q='', choice=None):
         setup = (f'state = {{ nest: {json.dumps(NEST)} }}; nestChoice = {json.dumps(choice or {})};'

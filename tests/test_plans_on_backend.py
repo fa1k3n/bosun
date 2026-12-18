@@ -33,7 +33,12 @@ while :; do case $1 in -o) shift 2 ;; -t) shift ;; *) break ;; esac; done
 h=$1; shift; c="$*"
 [ "$(cat "$BOSUN_TEST_HOSTS/$h" 2>/dev/null)" = awake ] || { echo "ssh: connect to host ${h#*@} port 22: No route to host" >&2; exit 255; }
 case $c in
-  *"list-windows -a"*) cat "$BOSUN_ROOT/there/list-windows" 2>/dev/null ;;
+  "cat "*) sh -c "$c" 2>/dev/null ;;   # the round's status, there as here
+  *new-window*) echo "@7 4242 4000" ;;   # the window, its pane's pid and the server's
+  *send-keys*) echo "$c" >> "$BOSUN_ROOT/there/typed"; [ ! -e "$BOSUN_ROOT/there/no-keys" ] || exit 1 ;;
+  *"list-windows -a"*) if [ -e "$BOSUN_ROOT/there/end-on-look" ]; then   # the round ends, and its window closes, just now
+                         mkdir -p "$BOSUN_REPORTS"; echo 3 > "$BOSUN_REPORTS/plan-20-p7.status"; rm "$BOSUN_ROOT/there/end-on-look"; exit 0; fi
+                       cat "$BOSUN_ROOT/there/list-windows" 2>/dev/null ;;
   *"list-panes -a"*) cat "$BOSUN_ROOT/there/list-panes" 2>/dev/null ;;
   "ps "*) cat "$BOSUN_ROOT/there/ps" ;;
   *capture-pane*) echo "the round there" ;;
@@ -264,6 +269,88 @@ class There(Watched, Base):
         self.assertIn('me@laptop tmux capture-pane -p -t @7', self.remote())
         self.assertEqual([a for a in self.here() if 'capture-pane' in a], [])
 
+    # ---- the review of #186 ----
+
+    def test_f1_a_window_that_could_not_be_closed_there_is_closed_when_its_backend_answers(self):
+        self.ended_there()
+        self.host('me@laptop', 'asleep')
+        self.watch()
+        self.assertEqual(len(self.said()), 1)   # the round is said, as before
+        self.assertTrue(self.has('watch/plan-20-p7.unclosed'))
+        self.assertIn(f'plan-20: round 3 of {PLAN} ended (cancelled); its window could not be closed yet, laptop (me@laptop) '
+                      'does not answer; it is closed when it does; said [planned] on #20', self.logged())
+        self.watch()
+        self.assertTrue(self.has('watch/plan-20-p7.unclosed'))
+        self.host('me@laptop')
+        self.watch()
+        self.assertIn('me@laptop tmux kill-window -t @7', self.remote())
+        self.assertFalse(self.has('watch/plan-20-p7.unclosed'))
+        self.assertIn('plan-20: closed the window of p7 on laptop, which answers again', self.logged())
+        self.assertEqual(len(self.said()), 1)
+
+    def test_f2_a_round_that_waits_for_a_backend_is_stopped(self):
+        self.job(RUNNING)   # running in the queue, with no record and its mark: it waits for a backend, with no window yet
+        self.put('watch/plan-20-p7.waiting', '')
+        r = self.bosun('stop', 'p7')
+        self.assertEqual((r.returncode, r.stdout), (0, 'stopped p7 plan-20: it waited for a backend, with no window; tsp -k\n'),
+                         r.stderr)
+        self.assertIn('tsp plans -k 7', self.acts())
+        self.assertIn('plan-20: p7 stopped by the owner, from the command line: it waited for a backend, with no window; tsp -k',
+                      self.logged())
+        self.assertFalse(self.has('watch/plan-20-p7.waiting'))
+
+    def test_f2_one_that_waits_has_its_mark_till_it_is_placed(self):
+        self.backends(FILE.replace('laptop.sessions=1', 'laptop.sessions=0'))   # none can take it
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.run_plan(timeout=4)
+        self.assertTrue(self.has('watch/plan-20-p7.waiting'))
+        self.backends(FILE)
+        self.put('there/list-windows', '')
+        self.assertEqual(self.run_plan().returncode, 0)
+        self.assertFalse(self.has('watch/plan-20-p7.waiting'))
+
+    def run_plan(self, timeout=15):
+        self.put('tsp/plans-l.txt', RUNNING)
+        return subprocess.run(['sh', '-c', 'BOSUN_TEST_PID=$$; export BOSUN_TEST_PID; exec "$0" run-plan plan-20 "$1"',
+                               BOSUN, PLAN], env={**self.env, 'BOSUN_TEST_ME': 'plans 7'}, capture_output=True, text=True,
+                              timeout=timeout)
+
+    def test_f3_a_round_not_typed_into_its_window_there_fails_and_its_window_is_closed(self):
+        self.put('there/no-keys', '')
+        r = self.run_plan()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn('bosun: no window: ', r.stderr)
+        self.assertIn('me@laptop tmux kill-window -t @7', self.remote())
+
+    def test_f4_a_round_that_ends_as_its_window_closes_ends_with_its_status(self):
+        self.put('there/list-windows', '4000 @7\n')
+        self.put('there/end-on-look', '')
+        r = self.run_plan()
+        self.assertEqual(r.returncode, 3, r.stderr)
+
+    def test_f7_the_plans_refs_are_fetched_in_its_checkout_there_first(self):
+        self.put('there/list-windows', '')
+        self.run_plan()
+        remote = self.remote()
+        fetch = [i for i, a in enumerate(remote) if 'git -C /srv/watchbill fetch' in a and 'refs/watchbill/plans/' in a]
+        typed = [i for i, a in enumerate(remote) if 'send-keys' in a]
+        self.assertTrue(fetch and typed and fetch[0] < typed[0], remote)
+
+    def test_f5_another_round_is_refused_while_whether_its_window_is_open_there_is_not_known(self):
+        self.ended_there()
+        self.host('me@laptop', 'asleep')
+        r = self.bosun('plan', '-n', '20', PLAN)
+        self.assertEqual((r.returncode, r.stdout), (1, ''))
+        self.assertIn("whether the window of plan-20's last round is still open on laptop (me@laptop) is not known", r.stderr)
+
+    def test_f6_a_record_of_a_backend_that_has_not_answered_for_a_day_goes(self):
+        self.placed('p7', 'laptop')
+        self.job(FINISHED, self.now - 3 * 86400, 4000, '@7', PLAN, self.now - 2 * 86400, 'laptop', 'me@laptop')
+        self.put('watch/plan-20-p7.planned', '')
+        self.host('me@laptop', 'asleep')
+        self.watch()
+        self.assertFalse(self.has('watch/plan-20-p7.round'))
+
     def test_stop_takes_a_queued_one_out_and_refuses_a_running_one(self):
         self.job(QUEUED)
         r = self.bosun('stop', 'p8')
@@ -362,6 +449,12 @@ class Page(unittest.TestCase):
         server.tsp = lambda q, *a: line if (q, a) == ('plans', ('-l',)) else was(q, *a)
         with open(os.path.join(self.w, 'plan-20-p3.round'), 'w') as f:
             f.write(f'{NOW - 900} 4000 @7 20-sample-plan {NOW - 60} laptop me@laptop\n')
+
+    def test_f8_its_load_and_transcript_are_there(self):
+        self.place()
+        w = server.load_wants()
+        self.assertEqual(w['plans/3']['host'], 'me@laptop')
+        self.assertIn(('plans', 3), server.elsewhere())
 
     def test_a_window_left_open_there_is_read_there(self):
         self.ended()

@@ -2891,7 +2891,7 @@ def sampler():
             st = HUB.state
             for r in (st or {}).get('resources', []):
                 if r['name'] == 'claude':
-                    more = claude_sample(r, time.time())
+                    more.update(claude_sample(r, time.time()))
                 elif r['kind'] == 'use':
                     more.setdefault('uses', {})[r['name']] = len(r['holders'])
             SAMPLES.take(counts, more)

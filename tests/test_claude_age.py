@@ -72,6 +72,22 @@ class Unwritten(unittest.TestCase):
         self.assertEqual(w['level'], 'warn')
         self.assertIn('Claude: set it', w['text'].split('\n'))
 
+    def test_a_stale_window_does_not_warn_as_now(self):
+        # review of #188, f1: a figure of days ago is of then; its per cent says nothing of now
+        c = res.parse('')
+        w = lambda used, stale: {'used': used, 'as_of': NOW - 4 * DAY, 'stale': stale}
+        self.assertIsNone(res.warn_claude({'five_hour': w(35, True), 'seven_day': w(90, True)}, c))
+        self.assertIsNone(res.warn_claude({'five_hour': w(100, True), 'seven_day': w(100, True)}, c))
+        self.assertEqual(res.warn_claude({'five_hour': w(35, True), 'seven_day': w(100, True), 'unwritten': 'Claude: set it'}, c),
+                         {'level': 'warn', 'text': 'Claude: set it'})
+        self.assertEqual(res.warn_claude({'five_hour': w(35, False), 'seven_day': w(100, False)}, c)['level'], 'over')
+
+    def test_a_file_is_written_where_it_has_its_time_and_a_window(self):
+        # review of #188, f3: the watcher asks this, as unwritten() does
+        self.assertEqual(res.written_at(kept(NOW - 600)), NOW - 600)
+        for junk in (None, {}, {'junk': 1}, {'t': 'x', 'five_hour': {}}, {'t': NOW}, [1], 'x'):
+            self.assertIsNone(res.written_at(junk), junk)
+
     def test_run_as_a_program(self):
         d = self.enterContext(tempfile.TemporaryDirectory())
         p = os.path.join(d, 'claude-limits.json')
@@ -107,11 +123,30 @@ class Page(unittest.TestCase):
         self.assertIn(LINE, c['unwritten'])
 
 
+class Sample(unittest.TestCase):
+    """Review of #188, f2: the sampler takes its figure from the last state, which is built only while the page is
+    open; it judges the age itself, against its own now."""
+
+    def test_a_figure_read_within_the_hour_is_sampled(self):
+        r = {'name': 'claude', 'five_hour': {'used': 35, 'as_of': NOW - 600, 'stale': False},
+             'seven_day': {'used': 17, 'as_of': NOW - 600, 'stale': False}}
+        self.assertEqual(server.claude_sample(r, NOW), {'claude5': 35, 'claude7': 17})
+
+    def test_a_figure_gone_stale_since_the_state_was_built_is_not(self):
+        r = {'name': 'claude', 'five_hour': {'used': 35, 'as_of': NOW - 600, 'stale': False},
+             'seven_day': {'used': 17, 'as_of': NOW - 600, 'stale': False}}
+        self.assertEqual(server.claude_sample(r, NOW + 2 * HOUR), {})
+
+    def test_the_budgets_figures_are_of_now(self):
+        r = {'name': 'claude', 'five_hour': {'used': 12}, 'seven_day': {'used': None}}
+        self.assertEqual(server.claude_sample(r, NOW), {'claude5': 12})
+
+
 class Watcher(Base):
     """bosun watch says it once in its log, till it changes."""
 
-    def root(self, limits=None):
-        root = os.path.join(self.dir, f'root-{self._testMethodName}')
+    def root(self, limits=None, name=''):
+        root = os.path.join(self.dir, f'root-{self._testMethodName}{name}')
         shutil.copytree(self.env['BOSUN_ROOT'], root)
         self.addCleanup(shutil.rmtree, root)
         if limits is not None:
@@ -143,6 +178,17 @@ class Watcher(Base):
         self.assertEqual(len(got), 1)
         self.assertIn(LINE, got[0])
         self.assertEqual(len(self.said(root, NOW + 2 * DAY)), 1)
+
+    def test_a_file_of_no_use_is_as_none(self):
+        # review of #188, f3: {} or junk is no figure; the day counts from the pass that found it
+        for i, junk in enumerate(({}, 'not json')):
+            root = self.root(name=str(i))
+            with open(os.path.join(root, 'claude-limits.json'), 'w') as f:
+                f.write(junk if isinstance(junk, str) else json.dumps(junk))
+            self.assertEqual(self.said(root), [])
+            got = self.said(root, NOW + DAY + 60)
+            self.assertEqual(len(got), 1, junk)
+            self.assertIn(LINE, got[0])
 
     def test_a_dry_pass_says_what_it_would(self):
         root = self.root(kept(NOW - 4 * DAY))
@@ -198,3 +244,48 @@ class Script(unittest.TestCase):
         self.assertIn('asOf(x, now())', body)
         self.assertIn('bosun statusline', body)
         self.assertIn('claudeLine(r, now())', function(js, 'resLine'))
+
+
+@unittest.skipUnless(NODE, 'node is not installed')
+class Pane(unittest.TestCase):
+    """Review of #188, f4: the resource pane's facts of Claude and its tooltip, run in node."""
+
+    @classmethod
+    def setUpClass(cls):
+        js = read('app.js')
+        cls.lib = '\n'.join(['const skew = 0;', f'const now = () => {NOW};', const(js, 'esc'), function(js, 'at'),
+                             function(js, 'tok'), function(js, 'ago'), const(js, 'asOf'), const(js, 'pctOf'),
+                             const(js, 'STATUS_LINE'), function(js, 'claudeTitle'), function(js, 'claudeFacts')])
+
+    def run_js(self, expr):
+        out = subprocess.run([NODE, '-e', self.lib + f'\nprocess.stdout.write(JSON.stringify({expr}));'],
+                             capture_output=True, text=True, check=True, env={**os.environ, 'TZ': 'UTC'})
+        return json.loads(out.stdout)
+
+    def r(self, age, stale):
+        w = lambda used: {'used': used, 'resets_at': NOW + 360000, 'as_of': NOW - age, 'reset': False, 'stale': stale}
+        return json.dumps({'kind': 'claude', 'source': 'plan', 'five_hour': w(35), 'seven_day': w(83)})
+
+    def test_a_stale_per_cent_is_grey_with_its_time(self):
+        facts = dict(self.run_js(f'claudeFacts({self.r(4 * DAY, True)}, {NOW})'))
+        self.assertRegex(facts['7 days'], r'^<span class="text-slate-500">83%</span>')
+        self.assertIn('as of Sat 10:00, 4 days ago', facts['7 days'])
+
+    def test_a_fresh_per_cent_is_not_grey_and_has_its_age(self):
+        facts = dict(self.run_js(f'claudeFacts({self.r(600, False)}, {NOW})'))
+        self.assertTrue(facts['7 days'].startswith('83%'), facts['7 days'])
+        self.assertIn('as of 10 minutes ago', facts['7 days'])
+
+    def test_the_budget_names_the_setting_to_add(self):
+        r = json.dumps({'kind': 'claude', 'source': 'budget', 'budget_5h': 1000000, 'budget_7d': None,
+                        'five_hour': {'used': 12}, 'seven_day': {'used': None}})
+        facts = dict(self.run_js(f'claudeFacts({r}, {NOW})'))
+        self.assertIn('5h 1.0M', facts['From'])
+        self.assertIn('&quot;statusLine&quot;: {&quot;type&quot;: &quot;command&quot;, &quot;command&quot;: &quot;bosun statusline&quot;}',
+                      facts['From'])
+        self.assertIn('Claude Code settings', facts['From'])
+
+    def test_the_tooltip_says_the_age(self):
+        self.assertIn('7 days: 83%, resets', self.run_js(f'claudeTitle({self.r(4 * DAY, True)})'))
+        self.assertIn('(as of Sat 10:00, 4 days ago)', self.run_js(f'claudeTitle({self.r(4 * DAY, True)})'))
+        self.assertIn('(as of 10 minutes ago)', self.run_js(f'claudeTitle({self.r(600, False)})'))

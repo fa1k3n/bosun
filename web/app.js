@@ -1509,7 +1509,7 @@ function resourceBody(r) {
       ['A job needs', `${r.need.memory_gb} GiB, ${r.need.cores} core${r.need.cores === 1 ? '' : 's'}`]];
     const outs = (r.outside || []).length;
     if (outs && r.name === 'builds') facts.push(['Outside the queue', `${outs} heavy build${outs === 1 ? '' : 's'} run${outs === 1 ? 's' : ''} on the host that the builds queue did not start; each takes a slot, and a build of the queue waits for room beside ${outs === 1 ? 'it' : 'them'}.`]);
-    else if (outs) facts.push(['Outside the queue', `${r.outside.length} session${r.outside.length === 1 ? '' : 's'} run on the host that no queue started; each takes a slot, and holds a session's need of memory and, but a suspended one, of cores. ${r.room != null ? `Room beside them: ${r.room} slot${r.room === 1 ? '' : 's'}.` : ''}`]);
+    else if (outs) facts.push(['Outside the queue', `${r.outside.length} session${r.outside.length === 1 ? '' : 's'} run on the host that no queue started; each is shown in a slot, and holds what it uses, its memory and, but a suspended one, the cores it uses now, taken from the host before the slots are fitted: ${esc(outsideHolds(state.resources || []))}. ${r.room != null ? `Room beside them: ${r.room} slot${r.room === 1 ? '' : 's'}.` : ''}`]);
   } else facts = [['Capacity', '1 job at a time']];
   if (r.warning) facts.unshift(['Warning', `${badge(r.warning)} <span class="whitespace-pre-line ${r.warning.level === 'over' ? 'text-red-300' : 'text-yellow-200'}">${esc(r.warning.text)}</span>`]);
   const needCol = (h) => (h.need != null ? `<span class="whitespace-nowrap tabular-nums text-slate-400">${h.need} ${unitOf(r, h.need)}</span>` : '') +
@@ -1519,6 +1519,14 @@ function resourceBody(r) {
     (r.outside && r.outside.length ? h3(`Outside the queue (${r.outside.length})`) + table(['Kind', 'Activity', 'Needs', ''], r.outside.map((h) => holderRow(h, needCol(h))), '') : '') +
     h3(`Waiting (${r.waiters.length})`) + table(['Kind', 'Activity', 'Needs', ''], r.waiters.map((h) => holderRow(h, needCol(h))), 'Nothing waits for it.') +
     `<div class="mb-1.5 mt-5 flex items-center justify-between"><span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Use over time</span><span class="flex gap-1">${rangeButtons()}</span></div>` + useChart(r);
+}
+// What the sessions outside hold, from the needs of their rows in the memory and cores resources (#150): what each
+// uses; the cores together as the fit counts them, whole, half up; the memory as they use it.
+function outsideHolds(rs) {
+  const outs = (name) => ((rs.find((r) => r.name === name) || {}).holders || []).filter((h) => h.queue === 'outside' && h.need != null);
+  const n = outs('memory').length, k = Math.round(outs('cores').reduce((a, h) => a + h.need, 0));
+  const m = outs('memory').reduce((a, h) => a + h.need, 0);
+  return `${n} session${n === 1 ? '' : 's'} outside the queues hold${n === 1 ? 's' : ''} ${k} core${k === 1 ? '' : 's'} and ${m.toFixed(1)} GiB`;
 }
 function renderResourcePane() {
   const r = state && res(resourceKey);
@@ -1704,7 +1712,7 @@ async function loadSettings() {
   renderSettings();
 }
 const SETTING_GROUPS = [
-  ['What a job needs', 'The memory and cores each kind of job declares. A build\'s memory is also its cap.',
+  ['What a job needs', 'The memory and cores each kind of job declares. A build\'s memory is also its cap. A session\'s and a planner round\'s cores may be a fraction (0.5): they wait on the model, and their builds run in the builds queue.',
     ['builds_memory_gb', 'builds_cores', 'sessions_memory_gb', 'sessions_cores', 'plans_memory_gb', 'plans_cores']],
   ['Kept back', 'What the host keeps for itself.', ['reserve_memory_gb', 'reserve_cores']],
   ['Slots', 'A count set by hand holds over what fits; empty, the slots are what fits.', ['builds_slots', 'sessions_slots', 'plans_slots']],
@@ -1718,6 +1726,10 @@ const WARN_LABEL = { warn_load_pct: 'the 5-minute load, % of the cores', warn_av
   warn_swapin_per_s: 'pages swapped in a second, two samples running',
   warn_claude_pct: 'Claude, 5 hours or 7 days, %', warn_wait_min: 'a job waiting for a slot (minutes)',
   long_per_person: 'running at once, each person', long_total: 'running at once, in all', long_memory_gb: 'memory cap of each (GiB)' };
+// The cores of a session or a planner round may be a fraction (#150): typed as a decimal; every other setting is whole.
+function settingMode(k) {
+  return ['sessions_cores', 'plans_cores'].includes(k) ? 'decimal' : 'numeric';
+}
 const SETTING_LABEL = (k) => WARN_LABEL[k] || k.replace(/_gb$/, ' (GiB)').replace(/_5h$/, ', 5 hours').replace(/_7d$/, ', 7 days').replace(/_/g, ' ');
 function renderSettings() {
   if (view !== 'settings') return;
@@ -1737,7 +1749,7 @@ function renderSettings() {
   const ro = !d.writable, dis = ro ? 'disabled' : '';
   const field = (k) => `<label class="flex items-center justify-between gap-3 py-1"><span class="text-slate-400">${esc(SETTING_LABEL(k))}</span>
     <span class="flex items-center gap-2">${k.endsWith('_slots') ? `<span class="text-[11px] text-slate-500">fits ${d.fits[k.replace('_slots', '')]}</span>` : ''}
-    <input data-setting="${k}" value="${esc(d.values[k] ?? '')}" placeholder="${esc(d.defaults[k] ?? '')}" inputmode="numeric" ${dis}
+    <input data-setting="${k}" value="${esc(d.values[k] ?? '')}" placeholder="${esc(d.defaults[k] ?? '')}" inputmode="${settingMode(k)}" ${dis}
       class="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-right tabular-nums text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none disabled:opacity-60"></span></label>`;
   page(notices + `<div class="max-w-2xl space-y-4">
     <div class="flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Settings of the resources</h2>

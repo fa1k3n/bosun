@@ -6,8 +6,9 @@ standard library only; it asks no network.
 The settings are in ~/.config/bosun/resources (BOSUN_CONFIG for the folder), key=value lines, so the script can read them;
 a key that is missing takes its default:
   builds_memory_gb, builds_cores       a build's need (6, 4); its memory is also its cap, where bosun wraps it
-  sessions_memory_gb, sessions_cores   a session's need (2, 1)
-  plans_memory_gb, plans_cores         a planner round's need (2, 1)
+  sessions_memory_gb, sessions_cores   a session's need (2, 1); its cores may be a fraction (0.5, 0.25), as a session
+                                       waits on its model and its builds run in the builds queue
+  plans_memory_gb, plans_cores         a planner round's need (2, 1); its cores may be a fraction too
   reserve_memory_gb, reserve_cores     what the host keeps back for itself (4, 1)
   builds_slots, sessions_slots, plans_slots
                                        a queue's slots set by hand; empty, the slots are what fits
@@ -33,14 +34,25 @@ interval (#143), is ignored.
 
 What fits: each queue has one slot, or its count set by hand; then a slot more is given to each queue in turn (builds,
 sessions, plans) while every slot's need still fits in the host less its reserve, in memory and in cores. A queue is
-never left with none, but the sessions queue by the sessions running outside the queues (#66): their need is taken from
-the host first (a suspended one's memory alone), and where the slots no longer fit beside them, sessions give theirs up.
+never left with none, but the sessions queue by the sessions running outside the queues (#66): what they use is taken
+from the host first, and where the slots no longer fit beside them, sessions give theirs up.
+
+A session outside counts by what it uses (#150), not by a session's need: the resident memory of its tree, and the
+cores its tree uses now, the CPU time it added between two reads of the process table (outside.py's sample); a
+suspended one its memory alone. What they use together is rounded to whole GiB and whole cores, half up: a Claude
+session waits on its model nearly all its time, and uses a few per cent of a core and a few hundred MiB; counted as it
+is, idle sessions would knock off a slot that their use does not take, on a host whose slots fill its cores exactly
+(4 + 2 + 1 of 7 by default). Half a core or more is a core: a session that builds on its own lowers the slots by what
+it uses. Where the queues' one slot each does not fit the host even with none outside, the sessions give up a slot only
+for what the sessions outside use past that.
 
 Run as a program:
   resources.py slots                 the slots of each queue, "<queue> <n>" a line, from this host's memory and cores,
                                      less what the sessions outside the queues hold (outside.py)
   resources.py room <running>        exit 0 where a session of the queue may start, <running> sessions of the queue
-                                     running with it; else 1, and why: the sessions outside leave no room
+                                     running with it; else 1, and why: what the sessions outside hold
+  resources.py why                   for people: a line for each queue that has fewer slots than with none outside,
+                                     and what the sessions outside hold; nothing where none has
   resources.py get <key>             a setting, its default where it is not set (empty for none)
   resources.py check <key> <value>   exit 0 where the value is good for the key; else 1, and why
   resources.py statusline <file>     a status line command for Claude Code: it reads the status line's input on
@@ -49,6 +61,7 @@ Run as a program:
 """
 import hmac
 import json
+import math
 import os
 import sys
 import time
@@ -69,6 +82,8 @@ KEYS = {
     'long_per_person': (1, 0, False), 'long_total': (4, 0, False), 'long_memory_gb': (2, 1, False),
 }
 MOST = {'warn_available_pct': 100}   # a key's most allowed, where it has one
+FRACTION = ('sessions_cores', 'plans_cores')   # keys that may be a fraction, greater than 0 (#150); the others are whole
+EPS = 1e-9   # the slack of a sum of fractions
 UNIT = {}   # the unit a refusal names with the range, where it has one
 RED_AVAILABLE_PCT = 5
 WINDOWS = ('five_hour', 'seven_day')
@@ -84,13 +99,24 @@ def path():
 
 def value(key, raw):
     """A setting's value, or ValueError: a whole number, at least its least, a slot count at most MAX_SLOTS;
-    empty is None where the key allows it."""
+    empty is None where the key allows it. sessions_cores and plans_cores may be a fraction greater than 0: a whole one is
+    kept whole, so it is written and said as before (1, not 1.0)."""
     _, least, may_be_empty = KEYS[key]
     raw = str(raw).strip() if raw is not None else ''
     if raw == '':
         if may_be_empty:
             return None
         raise ValueError(f'{key} needs a value')
+    if key in FRACTION:
+        try:
+            x = float(raw)
+        except ValueError:
+            raise ValueError(f'{key}: a number') from None
+        if not math.isfinite(x):
+            raise ValueError(f'{key}: a number') from None
+        if x <= 0:
+            raise ValueError(f'{key}: {raw} is out of range ({span(key)})')
+        return int(x) if x == int(x) else x
     try:
         n = int(raw)
     except ValueError:
@@ -103,6 +129,8 @@ def value(key, raw):
 
 def span(key):
     """The range of a key's values, in words: "2 to 30 minutes", or "at least 1" where it has no most."""
+    if key in FRACTION:
+        return 'greater than 0'
     least = KEYS[key][1]
     most = MAX_SLOTS if key.endswith('_slots') else MOST.get(key)
     return f'{least} to {most}{UNIT.get(key, "")}' if most is not None else f'at least {least}'
@@ -169,13 +197,27 @@ def write(p, c):
 
 # ---- slots ----
 
+def whole(x):
+    """A use rounded to a whole unit, half up (0.5 is 1, 0.49 none)."""
+    return int(math.floor(x + 0.5 + EPS))
+
+
+def held_whole(held):
+    """What the sessions outside hold together, as fits counts it: (whole GiB, whole cores), each rounded half up."""
+    return whole(sum(m for m, _ in held)), whole(sum(k for _, k in held))
+
+
 def fits(c, mem_total, cores, held=()):
     """The slots of each queue: those set by hand, and for the others what fits the host (see the rule above).
-    held: the needs, (memory GiB, cores), of the sessions outside the queues (outside.py's held), taken from the host
-    first; where the queues' one slot each no longer fits beside them, the sessions queue gives its up, down to none.
-    A count of sessions set by hand gives up a slot for each session outside that holds cores."""
-    mem = mem_total / GIB - c['reserve_memory_gb'] - sum(m for m, _ in held)
-    cpu = cores - c['reserve_cores'] - sum(k for _, k in held)
+    held: what the sessions outside the queues use, (memory GiB, cores) each (outside.py's held), taken from the host
+    first, their sum rounded to whole GiB and whole cores (held_whole): so idle ones take nothing. Where the queues' one
+    slot each no longer fits beside them, the sessions queue gives its up, down to none; where it did not fit the host
+    with none outside either, only for what they use past that. A count of sessions set by hand gives up as many slots
+    as a session's cores go into the cores they use."""
+    hm, hc = held_whole(held)
+    mem0 = mem_total / GIB - c['reserve_memory_gb']
+    cpu0 = cores - c['reserve_cores']
+    mem, cpu = mem0 - hm, cpu0 - hc
     need = {q: (c[f'{q}_memory_gb'], c[f'{q}_cores']) for q in QUEUES}
     n = {q: c[f'{q}_slots'] if c[f'{q}_slots'] is not None else 1 for q in QUEUES}
     free = [q for q in QUEUES if c[f'{q}_slots'] is None]
@@ -183,20 +225,21 @@ def fits(c, mem_total, cores, held=()):
 
     def used():
         return (sum(n[q] * need[q][0] for q in QUEUES), sum(n[q] * need[q][1] for q in QUEUES))
+    over = (max(0, used()[0] - mem0), max(0, used()[1] - cpu0))   # the one slot each past the host, none outside
     grew = True
     while grew:
         grew = False
         for q in free:
             m, k = used()
-            if m + need[q][0] <= mem and k + need[q][1] <= cpu and n[q] < MAX_SLOTS:
+            if m + need[q][0] <= mem + EPS and k + need[q][1] <= cpu + EPS and n[q] < MAX_SLOTS:
                 n[q] += 1
                 grew = True
-    if held:
+    if hm or hc:
         if 'sessions' in free:
-            while n['sessions'] > 0 and (used()[0] > mem or used()[1] > cpu):
+            while n['sessions'] > 0 and (used()[0] > mem + over[0] + EPS or used()[1] > cpu + over[1] + EPS):
                 n['sessions'] -= 1
-        else:
-            n['sessions'] = max(0, n['sessions'] - sum(1 for _, k in held if k))
+        elif hc:
+            n['sessions'] = max(0, n['sessions'] - math.ceil(hc / c['sessions_cores'] - EPS))
     return n
 
 
@@ -432,13 +475,29 @@ def fill(start, median, now):
     return (1.0, True) if f > 1 else (round(f, 3), False)
 
 
-def outside_held(c):
-    """The needs the sessions outside the queues hold now (outside.py, beside this file). Where they cannot be read, none
-    is held, and that is said: a fault there never holds a queue."""
+def holding(held):
+    """What the sessions outside hold, in words: "2 sessions outside the queues hold 3 cores and 0.4 GiB"; the cores as
+    fits counts them, whole, the memory as they use it."""
+    n, k = len(held), held_whole(held)[1]
+    return (f'{n} session{"" if n == 1 else "s"} outside the queues hold{"s" if n == 1 else ""} '
+            f'{k} core{"" if k == 1 else "s"} and {sum(m for m, _ in held):.1f} GiB')
+
+
+def fewer(c, mem_total, cores, held):
+    """Why a queue has fewer slots than it would have with none outside: a line each such queue, none where none has."""
+    now, none = fits(c, mem_total, cores, held), fits(c, mem_total, cores)
+    return [f'{q}: {now[q]} slot{"" if now[q] == 1 else "s"}, not {none[q]}: {holding(held)}'
+            for q in QUEUES if now[q] < none[q]]
+
+
+def outside_held(c=None):
+    """What the sessions outside the queues use now, (memory GiB, cores) each (outside.py, beside this file): the process
+    table is read twice, outside.SAMPLE seconds apart, where one runs outside (outside.sample). Where they cannot be
+    read, none is held, and that is said: a fault there never holds a queue."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     try:
         import outside
-        return outside.held(outside.scan(), c)
+        return outside.held(*outside.sample())
     except Exception as e:   # noqa: BLE001
         print(f'resources.py: the sessions outside the queues could not be read: {type(e).__name__}: {e}', file=sys.stderr)
         return []
@@ -457,9 +516,14 @@ def main(argv):
         h = outside_held(c)
         if room(int(argv[1]), c, mem, cores, h):
             return 0
-        print(f'the host has no room for another session: {len(h)} outside the queue hold '
-              f'{sum(m for m, _ in h)} GiB and {sum(k for _, k in h)} core{"" if sum(k for _, k in h) == 1 else "s"}')
+        print(f'the host has no room for another session: {holding(h)}')
         return 1
+    if argv == ['why']:
+        mem, cores = host()
+        c = read()
+        for line in fewer(c, mem, cores, outside_held(c)):
+            print(line)
+        return 0
     if len(argv) == 2 and argv[0] == 'get' and argv[1] in KEYS:
         v = read()[argv[1]]
         print('' if v is None else v)
@@ -483,7 +547,7 @@ def main(argv):
                 pass
         print(status_line(kept))
         return 0
-    print('resources.py slots | room <running> | get <key> | check <key> <value> | statusline <file>', file=sys.stderr)
+    print('resources.py slots | room <running> | why | get <key> | check <key> <value> | statusline <file>', file=sys.stderr)
     return 2
 
 

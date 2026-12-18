@@ -193,14 +193,19 @@ Ollama, a GPU or a HIL rig where a runner's `uses:` names them (capacity 1). A p
 
 **What a job needs** is declared in `~/.config/bosun/resources`, `key=value` lines, with defaults when the file or a key is
 missing: a build 6 GiB and 4 cores (`builds_memory_gb`, `builds_cores`), a session 2 GiB and 1 core, a planner round 2 GiB
-and 1 core (`sessions_…`, `plans_…`); the host keeps back 4 GiB and 1 core (`reserve_memory_gb`, `reserve_cores`).
+and 1 core (`sessions_…`, `plans_…`); the host keeps back 4 GiB and 1 core (`reserve_memory_gb`, `reserve_cores`). The
+cores of a session and of a planner round may be a fraction greater than 0 (`sessions_cores=0.5`, `plans_cores=0.25`):
+a Claude session waits on its model nearly all its time, and its builds run in the builds queue, with a need of their
+own (#150). Every other key is a whole number.
 
 **The slots** are what fits: each queue has one, then a slot more is given to each queue in turn (builds, sessions,
 plans) while every slot's need still fits in the host less its reserve, in memory and in cores. A queue is never left
 with none. `builds_slots`, `sessions_slots` or `plans_slots` sets a count by hand, which holds over what fits. The
 watcher works them out on each pass and sets a changed count with `tsp -S`; a running job is never stopped. With the
 defaults, the build server (31 GiB, 8 cores) has builds 1, sessions 2, plans 1: a second build would need 4 cores
-more. `python3 web/resources.py slots` says what fits here.
+more; with `builds_cores=2`, as on the NUC (8 threads, 32 GB), builds 2, sessions 2, plans 1. `python3 web/resources.py
+slots` says what fits here, and `python3 web/resources.py why` why a queue has fewer slots than with nothing outside the
+queues.
 
 **A build's cap.** `bosun build` runs a build under its declared memory, `systemd-run --user --scope -p MemoryMax=<n>G
 -p MemorySwapMax=0`, so a build that needs more fails alone, not the host. A build whose command has a cap of its own
@@ -243,15 +248,24 @@ start planner <plan> (pid <pid> from <start>): seen`, and one when it no longer 
 <seconds>s`, the time from its first sight; a run under 5 minutes did no work and is left out. With fewer than three
 runs of a role there is no bar and no ETA. Other outside commands (a `claude`, an Ollama runner) have none.
 
-They are counted. Each session outside takes a slot of the sessions queue, shown taken ("outside") in the resource
-boxes, and its need (`sessions_memory_gb`, `sessions_cores`) is taken from the host before the slots are fitted: a
-suspended one holds its memory but not its cores. Where the queues' one slot each no longer fits beside them, the
-sessions queue gives its slots up, down to none; a count set by hand gives up one for each running outside. As
-task-spooler keeps one slot at least, a session of the queue that starts while there is no room waits before its window
-opens, and says so once in the watcher's log (`resources.py room`). An Ollama runner is shown with its memory and takes
-no slot: it is a model's server, not a session. The sessions queue warns of a session outside that has run longer than
-the longest session or planner round of the queues' history, that has been suspended over 10 minutes, or that has added
-no CPU time for an hour (the last two from what the dashboard has seen since it started).
+They are counted by what they use (#150), not by a session's need. Each session outside is shown in a slot of the
+sessions queue ("outside") in the resource boxes, and what it uses is taken from the host before the slots are fitted:
+the resident memory of its tree, and the cores its tree uses now, the CPU time it added over a second (the watcher's
+pass, `bosun`, `room` and the placing of a session read `/proc` twice, a second apart, and only where a session runs
+outside; the dashboard takes it between its own passes). A suspended one holds its memory but not its cores. What they
+use together is rounded to whole GiB and whole cores, half up: an idle Claude session, waiting on its model, uses a few
+per cent of a core and a few hundred MiB, and two of them leave the slots as they are with none outside, where the
+defaults fill the cores exactly (on 8 threads, a build's 4, two sessions' and a planner round's fill the 7 left). One
+that builds on its own, outside the builds queue, lowers the slots by the cores it uses. Where the queues' one slot each
+no longer fits beside them, the sessions queue gives its slots up, down to none; a count set by hand gives up a slot for
+each session's cores they use. `bosun` says, under "outside the queues", which queue has fewer slots than with none of
+them and what they hold ("sessions: 1 slot, not 2: 2 sessions outside the queues hold 3 cores and 0.4 GiB"), as `room`
+does when a session must wait and the dashboard in the sessions' slots; there each one's need, in memory and cores, is
+what it uses. As task-spooler keeps one slot at least, a session of the queue that starts while there is no room waits
+before its window opens, and says so once in the watcher's log (`resources.py room`). An Ollama runner is shown with its
+memory and takes no slot: it is a model's server, not a session. The sessions queue warns of a session outside that has
+run longer than the longest session or planner round of the queues' history, that has been suspended over 10 minutes, or
+that has added no CPU time for an hour (the last two from what the dashboard has seen since it started).
 
 **Heavy builds outside the queue** (#153). A heavy build that runs on this machine counts in "builds", whoever started
 it: a session of the queue, a session outside, a long-running job, or a person in a terminal. It is found in the process
@@ -1174,7 +1188,7 @@ the lead time, per milestone, the 15-minute cache of the project), who may act w
 made in the test and a stand-in for the team's, and all that must refuse one; a pairing code; its QR code, held against
 libqrencode's and read back by a reader of the tests' own), the notifications, and those others ask for (sent to a
 stand-in push service on `127.0.0.1`, never the network; the signature checked against its public key, which needs
-`python3-cryptography`), the sessions and heavy builds outside the queues and what a session does (on a process table
+`python3-cryptography`), the sessions and heavy builds outside the queues, what the sessions use (two reads of the table, #150) and what a session does (on a process table
 of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), its database (`BOSUN_DB`, always in a folder of the tests' own: the lines and samples written and read back, a restart, an id used again, the thinning, a file that is lost, corrupt, locked or full), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list, what Settings → Notifications says and does) and its

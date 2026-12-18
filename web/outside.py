@@ -26,10 +26,17 @@ of a tool call in the shell's words, or, where the command names pgrep, in its e
 __CLAUDE_CC_COMMAND_TEXT, is read, and no other name of an environment. What is read there is looked at here and given to
 no one: a wait whose command came from it has no 'wait'.
 
-A session outside the queue takes a slot of the sessions queue, and its declared need (sessions_memory_gb and
-sessions_cores) is held on the host before the slots are fitted (resources.py's fits). A suspended one (state T, as
-after Ctrl-Z) holds its memory but not its cores. An Ollama runner is shown with its memory, and takes no slot: it is a
-model's server, used by a session, not a session of its own.
+A session outside the queue is shown in a slot of the sessions queue, and what it uses is held on the host before the
+slots are fitted (resources.py's fits), not a session's need (#150): the resident memory of its tree, and the cores its
+tree uses now. A suspended one (state T, as after Ctrl-Z) holds its memory but not its cores. An Ollama runner is shown
+with its memory, and takes no slot: it is a model's server, used by a session, not a session of its own.
+
+The cores used now are the CPU time a tree added over a while, a rate, so one read of the table does not tell them.
+resources.py's slots, room and why, and backends.py, run once and end: they read the table twice, SAMPLE seconds apart
+(sample), and only where a session runs outside, so the watcher's pass and bosun's commands wait that second only then.
+A second shows a compile or a test run at work; the slots then hold for the watcher's next pass. Nothing is kept
+between runs. The server, which runs on, takes the rate between its own passes instead, at least RATE_GAP seconds
+apart (Tracker), and before its second pass of a session the average of the session's life.
 
 An outside `wb start <role> …` is watched for the length of its run (#109): the watcher's pass (outside.py pass) says in
 its log when it first sees one, "outside: <command> (pid <pid> from <start>): seen", and when it no longer sees it,
@@ -55,6 +62,8 @@ PAGE = os.sysconf('SC_PAGE_SIZE') if hasattr(os, 'sysconf') else 4096
 QUEUES = ('builds', 'sessions', 'plans')
 SUSPENDED_WARN = 600   # seconds suspended before a warning
 IDLE_WARN = 3600       # seconds with no CPU time added before a warning
+SAMPLE = 1.0           # seconds between the two reads of the table that tell the cores a session outside uses (#150)
+RATE_GAP = 5           # the least seconds between the server's two passes that a session's cores used are taken from
 KNOWN = 90             # a suspension's start is known where the process was last seen running at most this long before
 WAIT_SHOWN = 300       # seconds a session waits for checks or for time before its row says so (#89)
 WAIT_WIDTH = 120       # the most characters kept of the command waited on
@@ -572,19 +581,48 @@ def scan(proc=None, tsp=None, panes=None):
     return find(procs, pids | long_pids(procs, proc), ttys, pn)
 
 
-def held(entries, conf):
-    """The needs the sessions outside hold on the host, as (memory GiB, cores): a session's need, a suspended one's
-    memory alone."""
-    return [(conf['sessions_memory_gb'], conf['sessions_cores'] if e['state'] == 'running' else 0)
+def using(before, after, seconds):
+    """The cores each session outside uses, by (pid, start): the CPU time its tree added between two finds, seconds
+    apart, to a hundredth. One not found the first time is not known; a tree whose time went back uses none."""
+    was = {(e['pid'], e['start']): e['cpu'] for e in before}
+    return {(e['pid'], e['start']): round(max(0.0, e['cpu'] - was[(e['pid'], e['start'])]) / seconds, 2)
+            for e in after if (e['pid'], e['start']) in was}
+
+
+def sample(proc=None, tsp=None, panes=None, seconds=None):
+    """The sessions outside the queues now, and the cores each uses (using): the process table is read twice, seconds
+    apart (SAMPLE), the queues and tmux asked once. Where no session runs outside, it is read once, and nothing waited."""
+    pn = parse_panes((panes or panes_default)())
+    pids, ttys = queue_side(tsp or tsp_default, pn)
+
+    def found():
+        procs = read(proc)
+        return find(procs, pids | long_pids(procs, proc), ttys, pn)
+    first = found()
+    if not any(e['slot'] and e['state'] == 'running' for e in first):
+        return first, {}
+    t = time.monotonic()
+    time.sleep(SAMPLE if seconds is None else seconds)
+    second = found()
+    return second, using(first, second, max(time.monotonic() - t, 0.001))
+
+
+def held(entries, used=None):
+    """What the sessions outside hold on the host, as (memory GiB, cores) each: the resident memory of its tree, and the
+    cores it uses (used, by (pid, start), as using gives them; none where not known); a suspended one its memory alone.
+    An Ollama runner holds no slot and is left out."""
+    used = used or {}
+    return [(e['rss'] / GIB, used.get((e['pid'], e['start']), 0.0) if e['state'] == 'running' else 0)
             for e in entries if e['slot']]
 
 
 # ---- what is known only over time: since when suspended, since when idle ----
 
 class Tracker:
-    """What the server sees of each session outside over its passes: since when its CPU time has not grown, and since
-    when it is suspended. Kept in memory only; a session that is gone is forgotten. A suspension's start is known only
-    where the session was seen running shortly before (KNOWN); else it is only known to be suspended since it was seen."""
+    """What the server sees of each session outside over its passes: since when its CPU time has not grown, since
+    when it is suspended, and the cores it uses (using). Kept in memory only; a session that is gone is forgotten. A
+    suspension's start is known only where the session was seen running shortly before (KNOWN); else it is only known
+    to be suspended since it was seen."""
     def __init__(self):
         self.seen = {}
 
@@ -595,8 +633,11 @@ class Tracker:
             o = self.seen.get(k)
             if o is None:
                 o = {'cpu': e['cpu'], 'cpu_t': now, 'stop_t': now if e['state'] == 'suspended' else None,
-                     'stop_known': False}
+                     'stop_known': False, 'at': (e['cpu'], now), 'rate': None}
             else:
+                cpu0, t0 = o['at']
+                if now - t0 >= RATE_GAP:
+                    o['rate'], o['at'] = round(max(0.0, e['cpu'] - cpu0) / (now - t0), 2), (e['cpu'], now)
                 if e['cpu'] != o['cpu']:
                     o['cpu'], o['cpu_t'] = e['cpu'], now
                 if e['state'] != 'suspended':
@@ -606,6 +647,16 @@ class Tracker:
             o['last'] = now
             keep[k] = o
         self.seen = keep
+
+    def using(self, entries, now):
+        """The cores each session uses, by (pid, start), as held takes them: its CPU time between the passes it was seen
+        at, at least RATE_GAP apart; before that, its CPU time over its life."""
+        out = {}
+        for e in entries:
+            o = self.seen.get((e['pid'], e['start']))
+            rate = o['rate'] if o else None
+            out[(e['pid'], e['start'])] = rate if rate is not None else round(e['cpu'] / max(1, now - e['start']), 2)
+        return out
 
     def add(self, entries):
         """The entries with what is known of them over time: idle_since, and for a suspended one suspended_seen (since

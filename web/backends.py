@@ -575,9 +575,7 @@ def main(argv):
                 b, why = choose(kind, me or kind + '?', on, needs, bs, recs if there or kind == 's' else {}, where, running, outs)
             if b is None:
                 if not there and held and kind == 's':
-                    why = (f'the host has no room for another session: {len(held)} outside the queue hold '
-                           f'{sum(m for m, _ in held)} GiB and {sum(k for _, k in held)} '
-                           f'core{"" if sum(k for _, k in held) == 1 else "s"}')
+                    why = f'the host has no room for another session: {res.holding(held)}'
                 print(why)
                 return 1
             if me and there:

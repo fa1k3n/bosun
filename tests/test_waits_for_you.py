@@ -148,9 +148,9 @@ class Kept(unittest.TestCase):
             issues = [{'number': 40, 'state': 'OPEN', 'title': 't', 'milestone': None, 'updatedAt': 'a', 'labels': []},
                       {'number': 41, 'state': 'OPEN', 'title': 't', 'milestone': None, 'updatedAt': 'a', 'labels': []},
                       {'number': 42, 'state': 'CLOSED', 'title': 't', 'milestone': None, 'updatedAt': 'a', 'labels': []}]
-            with open(os.path.join(w, 'watch.log'), 'w') as f:   # sessions ran #40 and #42; none ran #41
-                f.write('2026-12-08T08:00:00+00:00 issue-40: started as s9; said [started] on #40\n'
-                        '2026-12-08T08:00:00+00:00 issue-42: started as s8; said [started] on #42\n')
+            # sessions ran #40 and #42; none ran #41 (the watcher's log is in the database, #187)
+            log = ['2026-12-08T08:00:00+00:00 issue-40: started as s9; said [started] on #40',
+                   '2026-12-08T08:00:00+00:00 issue-42: started as s8; said [started] on #42']
             asked = []
 
             def gh(*args):
@@ -160,7 +160,7 @@ class Kept(unittest.TestCase):
                     return '{"items": []}'
                 asked.append(args[2].split('/')[4])
                 return self.TSV
-            fetch = lambda at: kpi.fetch(w, 'owner/sample', 'the-bot', '/nowhere', now=at, gh=gh, git=lambda *a: True)
+            fetch = lambda at: kpi.fetch(w, 'owner/sample', 'the-bot', '/nowhere', now=at, gh=gh, git=lambda *a: True, log=log)
             fetch(NOW)
             self.assertEqual(asked, ['40'])   # open, and a session of it ran; outside the milestones of the charts
             with open(os.path.join(w, 'kpi', 'comments.json')) as f:

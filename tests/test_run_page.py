@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import helpers
 from helpers import NO_PROC, NOW, REPO, SAMPLES, WEB, fake_tsp, on_samples, sample, server
 
 RUNNING = ('52   running    /var/tmp/bosun/ts-out.EEEEEE                         [run:alice:ring-clear]'
@@ -142,8 +143,7 @@ class Watcher(unittest.TestCase):
             acts = []
         self.assertFalse([a for a in acts if 'run:' in a or 'ring-clear' in a], acts)
         self.assertFalse([f for f in os.listdir(os.path.join(self.root, 'watch')) if 'run:' in f or 'ring-clear' in f])
-        with open(os.path.join(self.root, 'watch', 'watch.log')) as f:
-            self.assertNotIn('ring-clear', f.read(), r.stderr)
+        self.assertNotIn('ring-clear', '\n'.join(helpers.kept_log(helpers.db_of(self.root))), r.stderr)
 
 
 if __name__ == '__main__':

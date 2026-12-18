@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
+import helpers
 from helpers import CONFIG, REPO, WEB, server
 
 BOSUN = os.path.join(REPO, 'bosun')
@@ -78,11 +79,7 @@ class MoveCommand(unittest.TestCase):
             return [re.search(r'\[(.*?)\]', ln).group(1) for ln in f.read().splitlines()[1:] if ' queued ' in ln]
 
     def logged(self):
-        try:
-            with open(os.path.join(self.root, 'watch', 'watch.log')) as f:
-                lines = f.read().splitlines()
-        except OSError:
-            return []
+        lines = helpers.kept_log(helpers.db_of(self.root))   # the watcher's log is in the database (#187)
         for ln in lines:
             self.assertRegex(ln, r'^\d{4}-\d\d-\d\dT\S+ ')
         return [ln.split(' ', 1)[1] for ln in lines]

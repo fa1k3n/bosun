@@ -102,8 +102,11 @@ run here.
 **Every build keeps its own log** (#59). `bosun build` and `buildwait` queue the command under `bosun run-build`, which
 keeps its output, standard output and error, in `/var/tmp/bosun/logs/b<id>.log` as it runs (and in task-spooler's output
 file, as before). Where the command sends its output to a file of its own with `>`, that file is copied into the log
-when the build ends, after a line `bosun: the output the command wrote to <file>:`, if the build wrote it. A log is kept
-as long as task-spooler keeps the job (`BOSUN_KEEP`, or until `bosun clear`), and removed with it by the watcher; where a
+when the build ends, after a line `bosun: the output the command wrote to <file>:`, if the build wrote it. When the build
+ends (or is stopped), its log goes into Bosun's database (#187, see The dashboard), and its file with it: `bosun out
+b<id>` and the page read it there, the newest build of that id. Where the database cannot take it, the file stays and is
+read as before, and that is said on standard error. A log is kept as long as History holds the build (the newest
+`BOSUN_KEEP` builds), or until `bosun clear`; a file of a build its queue forgot is removed by the watcher; where a
 queue does not answer, nothing is removed. `buildwait` says the build's id on standard error, and the brief asks
 sessions not to redirect a build and to read its log with `bosun out b<id>`.
 
@@ -668,7 +671,20 @@ again. `bosun enqueue <n>` (or `<name>#<n>`, `<owner/name>#<n>`) by hand
 assigns the bot and says `[enqueued]` too, so every issue in the queue carries the bot. `bosun stop` of a queued one
 unassigns that bot and says `[dequeued]` there.
 
-Each act is a line in `/var/tmp/bosun/watch/watch.log`.
+Each act is a line of the watcher's log, which is kept in Bosun's database (#187; before, `/var/tmp/bosun/watch/watch.log`),
+and so are its records of what it did: `assigned-<n>` (when the issue was assigned to the bot, as it queued it),
+`blocked-<n>`, `<label>-assigned-<n>` and `<label>-blocked-<n>` of another tracker, `<label>-<n>.enqueued`,
+`told-<pr>-<head>` and `uplift-<pr>-<head>`. bosun reaches them through `web/history.py`, never the `sqlite3` command.
+The record of a new assignment is written before its session is queued: where the database cannot be read or written
+(locked past 5 seconds, or `BOSUN_DB_WAIT`; corrupt; out of reach), nothing is queued from the trackers on that pass, and that is said on
+standard error (the journal of the watcher's service), so that an issue is never queued twice for want of its record.
+A line of the log the database cannot take is said there too. The watcher never moves the database aside; the server does
+that with a corrupt one (below). A database begun anew where there was one (a corrupt file the server moved aside, or a
+file removed; `bosun.db.made` beside it says that one was made there) has none of these records: the watcher's next pass
+records what is assigned and requested, queues none of it, and says so once in its log; one where a tracker did not
+answer is done again on the pass after. A first database, with no `bosun.db.made`, queues what is assigned, as before. What else the watcher keeps in `/var/tmp/bosun/watch` is of this host's queues and
+windows (a round's record, a stall, a question), or what it reads anew from GitHub on each pass (`issues`, `prs.tsv`,
+`kpi/`): not history.
 
 ## The dashboard
 
@@ -797,7 +813,8 @@ tagged with its kind: **Running** (time against the median of its label, orange 
 tokens and load), **Queued** (queued and held, in the order they start), and **History** (finished,
 with why a failed job failed; a session ended on a report that waits for the owner is marked
 **waits for you**, with the report's first lines on hover). The history holds the newest `BOSUN_KEEP` (50) finished jobs of each queue,
-as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
+as task-spooler keeps them and the database keeps them after it (#187: a queue begun anew, after a boot or on another
+host, has forgotten them), and, for sessions older than those, what the watcher's log holds (it logs no planner round
 and no build); the page says how far back each goes, and shows the newest 300. Every group is folded but Running by
 default, its heading alone with its count (Running's counts what runs: sessions, planner rounds and builds whose state
 is running, not the finished builds folded under a session, #109); a click on a heading (or Enter or Space on it) folds or unfolds it, and the
@@ -908,15 +925,31 @@ and the last 5 minutes take more than the 100 points. The page gets the points a
 (`/api/state`) does not hold them. The lines of finished jobs it asks for, each once, of
 `/api/loads?jobs=<queue>/<id>@<start>,…`.
 
-**The load is kept in a database** (`web/store.py`, #166): one SQLite file, `~/.local/state/bosun/bosun.db`, through
-Python's own `sqlite3`. It is outside `/var/tmp`, so neither a reboot nor the cleaning of old files takes it. It holds each
+**Bosun's history is kept in a database** (`web/store.py`, #166, #187): one SQLite file, `~/.local/state/bosun/bosun.db`,
+through Python's own `sqlite3`. It is outside `/var/tmp`, so neither a reboot nor the cleaning of old files takes it. It holds each
 job's samples (time, cores, memory), here and from a backend; each finished job's line, the points its row drew, written
-as the job ends and kept for good; and the host's samples. The server is its one writer, a batch every 30 seconds and one
-as it ends, so a crash costs half a minute at most. After a restart of Bosun a running job's line goes on from the
+as the job ends and kept for good; the host's samples; each finished job as its queue listed it, the newest `BOSUN_KEEP`
+of each queue, for History, which task-spooler forgets when its server ends; the log of each build that ended; the
+watcher's log and records (see The watcher); and the browsers subscribed to notifications. The server writes the load and
+History, a batch every 30 seconds and one as it ends, so a crash costs half a minute at most; bosun, the watcher and the
+page's own acts write a row or two at a time, each waiting 5 seconds at most for another's lock. After a restart of Bosun a running job's line goes on from the
 database, with a gap for the time Bosun was down alone, and a job that ended meanwhile gets its line from what was kept.
 task-spooler's ids begin again after a reboot, so a job is known by its queue, id, start and label together. One that is
 gone from its queue's list, with nothing that says it ended (the queue answered with an empty list), is kept a minute
 more before it is taken to have ended.
+
+**A move to another host is the database and the settings folder** (#187): stop `bosun-web.service` and
+`bosun-watch.timer`, so that what the database's `-wal` holds is in its file, and copy `~/.local/state/bosun/bosun.db`
+and `~/.config/bosun` (the push key, `web.env`, `notify.env`, the trackers, the backends, the resources, the briefs).
+With a fresh `/var/tmp/bosun` there, the page shows the same History, a build's log opens, the watcher does not queue an
+issue it queued here, and a push reaches the browsers subscribed here. Nothing else is history: the queues' sockets and a
+running build's output as it is written are files of the host, and go with its queues.
+
+What was kept in files before #187 is read into the database once, by the first of bosun and the server to open it, said
+once (on standard error, or in the server's output), and the files are removed: the watcher's records and
+`/var/tmp/bosun/watch/watch.log`, the logs of the builds that had ended in `/var/tmp/bosun/logs`, and
+`~/.config/bosun/push-subscriptions.json`. Each file is read on its own: one that cannot be read is said, left as it
+is, and not asked again, and the rest is read in.
 
 How long, each in `~/.config/bosun/web.env`, read as the server starts; a value that is no number above 0 is the default:
 
@@ -931,8 +964,8 @@ server's output says it once, and the server goes on from memory and writes what
 at the start or later, is moved aside as `bosun.db.corrupt-<time>`, with its `-wal` and `-shm`, and a new one begun, with
 one line in the output. A second server on the same file writes nothing there: `bosun.db.lock` is the first one's while it
 runs. A row with a value that cannot be read is left out, with one line in the output, and costs itself alone. The host's
-samples were in `/var/tmp/bosun/web/samples.jsonl` before. It is read in once into each new database, so again into one begun
-after a corrupt or removed one, and it is read at a start where the database gives no samples. Nothing writes it any more.
+samples were in `/var/tmp/bosun/web/samples.jsonl` before. It is read in once, and removed once it is (#187), also where a
+database read it in before.
 
 **A build's exit status is shown plainly** (#78). A build's tests that fail are its session's: it runs them, reads them
 and acts on them, and a session built tests first fails its builds on purpose. So a finished build shows its exit
@@ -1038,13 +1071,14 @@ on by itself, and each gets every one:
 **Turn off** there ends it for that browser alone; the watcher's next push to it is answered as gone, and the server
 forgets it. Clearing the site's data, or removing the app from the home screen, does the same.
 
-Two files are kept in `~/.config/bosun`, each for its user alone (mode 0600): `push-key.pem`, the private key that
-signs each push, made once, at the first look at the section; and `push-subscriptions.json`, the address each browser
+Two things are kept, each for its user alone (mode 0600): `push-key.pem` in `~/.config/bosun`, the private key that
+signs each push, made once, at the first look at the section; and in Bosun's database (#187; before, in
+`~/.config/bosun/push-subscriptions.json`, which is read in once), the address each browser
 was given by its own push service, when it was added, and which rows that wait now it has still to be sent (with when
 each was first sent, by which the browser knows the row a push is for; nothing is kept of a row that has left). Both
-survive a restart and an install. Keep them as `web.env`: the key and an address together can send that browser a
-push. An address is never logged or printed. A file that cannot be read is said, and never replaced; to begin anew,
-delete both and turn notifications on again in each browser. A browser that is subscribed gives its address again each
+survive a restart, an install and a move with the database. Keep them as `web.env`: the key and an address together can send that browser a
+push. An address is never logged or printed. A key or a record that cannot be read is said, and never replaced; to begin anew,
+delete the key and turn notifications on again in each browser. A browser that is subscribed gives its address again each
 time its page is loaded, so a lost list of addresses heals. Where the subscription itself was lost (the browser or its
 push service ended it), the page makes a new one when it is next loaded, as long as it was turned on there and not
 turned off; until then that browser gets nothing.
@@ -1135,7 +1169,8 @@ scrolled up; the pane is patched, so the log is not drawn again from nothing. A 
 its window's last 30 lines, as `bosun out s<id>`, kept up to date the same way while it runs. Of a planner round that
 has ended with its window left open (#173), the lines are read once, as the pane is opened, and do not follow the window.
 
-The page reads a build's log only from `/var/tmp/bosun/logs/b<id>.log`, else from task-spooler's output file of the job
+The page reads a build's log only from the database (#187: a build that ended, the one of its id that started when it
+did), from `/var/tmp/bosun/logs/b<id>.log` (one that runs), else from task-spooler's output file of the job
 (a `ts-out.*` of `/var/tmp/bosun`, as `tsp -l` names it); a path is resolved, links and all, and anything else is refused.
 It never reads a file a command names: a build queued before logs were kept, whose command wrote its own file, shows no
 log. Reading a log changes nothing. **Note:** the page is open to the LAN with no login (#30), so a build's log is
@@ -1240,7 +1275,7 @@ made in the test and a stand-in for the team's, and all that must refuse one; a 
 libqrencode's and read back by a reader of the tests' own), the notifications, and those others ask for (sent to a
 stand-in push service on `127.0.0.1`, never the network; the signature checked against its public key, which needs
 `python3-cryptography`), the sessions and heavy builds outside the queues and what a session does (on a process table
-of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), its database (`BOSUN_DB`, always in a folder of the tests' own: the lines and samples written and read back, a restart, an id used again, the thinning, a file that is lost, corrupt, locked or full), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a planner round (#147), a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
+of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), its database (`BOSUN_DB`, always in a folder of the tests' own: the lines and samples written and read back, a restart, an id used again, the thinning, a file that is lost, corrupt, locked or full; and, #187, what was in files read in once, said once and removed, samples.jsonl removed, a build's log read from it by `bosun out` and the page, History and a build's log on a fresh `BOSUN_ROOT` with the database alone, the watcher queuing nothing it queued on the other host, a push reaching the browsers it holds, a database of #166 taken on, and the watcher queuing nothing where it is corrupt, locked or read-only), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a planner round (#147), a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list, what Settings → Notifications says and does) and its
 service worker, with stand-ins of a browser, run in node where it is installed; `bosun` itself

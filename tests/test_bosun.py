@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
+import helpers
 from helpers import NO_PROC, NOW, REPO, SAMPLES, WEB
 
 FAKES = {
@@ -62,6 +63,7 @@ class Base(unittest.TestCase):
                    'BOSUN_TEST_SAMPLES': SAMPLES, 'BOSUN_TEST_NOW': str(NOW), 'BOSUN_CONFIG': os.path.join(cls.dir, 'config'),
                    'BOSUN_PROC': NO_PROC}
         os.makedirs(os.path.join(cls.dir, 'config'))
+        helpers.opened(cls.env)   # the samples' records and log read into its database (#187), which says so once
 
     @classmethod
     def tearDownClass(cls):
@@ -202,14 +204,14 @@ class Logs(Base):
                               env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=60)
 
     def read(self, name):
-        with open(os.path.join(self.logs(), name)) as f:
-            return f.read()
+        """The log of a build that ended, in the database (#187)."""
+        return helpers.build_log(helpers.db_of(self.env['BOSUN_ROOT']), int(name[1:-4]))
 
     def test_a_build_keeps_its_output_in_its_own_log_and_ends_as_its_command(self):
         r = self.run_build(['sh', '-c', 'echo out; echo err >&2; exit 3'])
         self.assertEqual((r.returncode, r.stdout, r.stderr), (3, 'out\nerr\n', ''))
         self.assertEqual(self.read('b7.log'), 'out\nerr\n')
-        self.assertEqual(sorted(os.listdir(self.logs())), ['b7.log'])   # nothing else is left beside it
+        self.assertEqual(sorted(os.listdir(self.logs())), [])   # nothing is left: the log is in the database (#187)
 
     def test_its_processes_have_its_name_in_their_environment(self):
         # so that the page finds those of a container, which podman starts beside the command (#159, load.py)
@@ -226,6 +228,7 @@ class Logs(Base):
         self.assertEqual(self.read('b7.log'), 'again\n')
 
     def test_out_reads_the_builds_own_log(self):
+        helpers.opened(self.env)   # a file of a build, as one that runs has it
         os.makedirs(self.logs(), exist_ok=True)
         with open(os.path.join(self.logs(), 'b6.log'), 'w') as f:
             f.write(''.join(f'line {i}\n' for i in range(1, 41)))
@@ -236,6 +239,7 @@ class Logs(Base):
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '', 'bosun: build b9; its log: bosun out b9\n'))
 
     def test_the_log_goes_with_its_job(self):
+        helpers.opened(self.env)   # what was in files before #187 is read in already: these are left over since
         os.makedirs(self.logs(), exist_ok=True)
         for n in ('b5.log', 'b6.log', 'b7.log', 'b99.log', 'notes.txt'):
             open(os.path.join(self.logs(), n), 'w').close()

@@ -13,6 +13,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
+import helpers
 from helpers import NO_PROC, REPO, WEB, on_samples, server
 
 BOSUN = os.path.join(REPO, 'bosun')
@@ -100,11 +101,7 @@ class Watch(unittest.TestCase):
             return []
 
     def logged(self):
-        try:
-            with open(os.path.join(self.root, 'watch', 'watch.log')) as f:
-                return [ln.split(' ', 1)[1] for ln in f.read().splitlines() if re.match(r'^\d{4}-\d\d-\d\dT', ln)]
-        except OSError:
-            return []
+        return helpers.logged(helpers.db_of(self.root))   # the watcher's log is in the database (#187)
 
     def test_a_session_of_any_label_is_ended_on_its_report(self):
         self.sessions('vsc-93')
@@ -172,9 +169,8 @@ class Watch(unittest.TestCase):
             f.write(f'Command: x\nSlots required: 1\nEnqueue time: {fmt(end - 700)}\nStart time: {fmt(end - 600)}\n'
                     f'End time: {fmt(end)}\nTime run: 600.000000s\n')
         open(os.path.join(self.root, 'sessions.sock'), 'w').close()   # the page asks a queue whose socket is there
-        with open(os.path.join(self.root, 'watch', 'watch.log'), 'w') as f:
-            f.write(time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(end + 30)) +
-                    ' bosun-89: finished (report): waits for the owner; closed its window\n')
+        helpers.add_log(helpers.db_of(self.root), time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(end + 30)) +
+                        ' bosun-89: finished (report): waits for the owner; closed its window\n')
         self.report('bosun-89-report.md', end, '# bosun-89\n\nWaits for the owner: merge it?\n\n'
                                                'https://github.com/fa1k3n/bosun/pull/96\n')
         gh = ('#!/bin/sh\ncase "$1 $2" in\n  "pr view") echo "gh $*" >> "$BOSUN_ROOT/acts"\n'

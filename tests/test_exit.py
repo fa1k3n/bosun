@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import helpers
 from helpers import NOW, REPO, SAMPLES, WEB, on_samples, server
 
 CAP = '/usr/bin/systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -- '
@@ -194,8 +195,7 @@ class Bosun(unittest.TestCase):
         os.chmod(os.path.join(bin_, 'tsp'), 0o755)
         root = os.path.join(d, 'root')
         shutil.copytree(os.path.join(SAMPLES, 'watch'), os.path.join(root, 'watch'))
-        with open(os.path.join(root, 'watch', 'watch.log'), 'a') as f:
-            f.write(STOPPED)
+        helpers.add_log(helpers.db_of(root), STOPPED)   # the watcher's log is in the database (#187)
         env = {'PATH': bin_ + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': d, 'TZ': 'UTC', 'LC_ALL': 'C',
                'BOSUN_ROOT': root, 'BOSUN_WEB_DIR': WEB, 'BOSUN_TEST_SAMPLES': d, 'BOSUN_TEST_NOW': str(NOW),
                'BOSUN_CONFIG': os.path.join(d, 'config')}

@@ -711,10 +711,12 @@ def watch_lines(entries, log, now):
 def watch_pass():
     """The watcher's pass: the lines of watch_lines, on the process table and the watcher's log as they are now."""
     import eta   # beside this file: the log's reading
+    import store   # and the database it is in (#187)
     try:
-        with open(os.path.join(root_dir(), 'watch', 'watch.log'), encoding='utf-8', errors='replace') as f:
-            log = eta.parse_log(f.read())
-    except OSError:
+        with store.Kept() as k:
+            log = eta.parse_log('\n'.join(k.lines()))
+    except store.Unavailable as e:
+        print(f"outside.py: the watcher's log cannot be read: {e}", file=sys.stderr)
         log = []
     return watch_lines(scan(), log, time.time())
 

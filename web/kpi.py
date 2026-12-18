@@ -119,13 +119,18 @@ def last_session(text):
 SESSION_RAN = re.compile(r'^\S+ issue-(\d+): started as s\d+')
 
 
-def ran(w):
-    """The issues a session of the watcher's log ran."""
-    try:
-        with open(os.path.join(w, 'watch.log'), encoding='utf-8', errors='replace') as f:
-            return {int(m.group(1)) for m in map(SESSION_RAN.match, f) if m}
-    except OSError:
-        return set()
+def ran(lines=None):
+    """The issues a session of the watcher's log ran: of these lines, else of the log in Bosun's database (#187)."""
+    if lines is None:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import store   # beside this file
+        try:
+            with store.Kept() as k:
+                lines = k.lines()
+        except store.Unavailable as e:
+            print(f"bosun kpi: the watcher's log cannot be read: {e}", file=sys.stderr)
+            lines = []
+    return {int(m.group(1)) for m in map(SESSION_RAN.match, lines) if m}
 
 
 def run_gh(*args):
@@ -154,7 +159,7 @@ def save(path, value):
     os.replace(path + '.new', path)
 
 
-def fetch(w, repo, bot, checkout, dry=False, now=None, gh=run_gh, git=run_git):
+def fetch(w, repo, bot, checkout, dry=False, now=None, gh=run_gh, git=run_git, log=None):
     """One pass of the watcher. With dry, it asks the same and writes nothing; it returns what it would do."""
     now = time.time() if now is None else now
     d, owner, said = os.path.join(w, 'kpi'), repo.split('/')[0], []
@@ -183,7 +188,7 @@ def fetch(w, repo, bot, checkout, dry=False, now=None, gh=run_gh, git=run_git):
             put('asked.json', asked)
             git(checkout, 'fetch', '-q', 'origin', 'refs/watchbill/plans/*:refs/watchbill/plans/*')
     comments = load(os.path.join(d, 'comments.json'), {})
-    k, sessions = 0, ran(w)
+    k, sessions = 0, ran(log)
     for i in issues:
         key, ours, was = str(i['number']), from_milestone(i['milestone']), comments.get(str(i['number']), {})
         if not ours and not (i['state'] == 'OPEN' and i['number'] in sessions):

@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 
+import helpers
 from helpers import NOW, REPO, SAMPLES, WEB
 import longjobs
 import resources as res
@@ -316,8 +317,8 @@ class Stop(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.stops(), ['--user stop bosun-long-alice:mate.service'])
         self.assertIn('stopped l:alice:mate', r.stdout)
-        with open(os.path.join(self.root, 'watch', 'watch.log')) as f:
-            self.assertIn('mate: l:alice:mate stopped by the owner, from the command line', f.read())
+        self.assertIn('mate: l:alice:mate stopped by the owner, from the command line',
+                      '\n'.join(helpers.logged(helpers.db_of(self.root))))
         self.assertEqual(len(self.jobs()), 1)   # the record stays
 
     def test_stop_takes_another_persons_job_by_user_and_label(self):

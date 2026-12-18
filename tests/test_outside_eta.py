@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest import mock
 
+import helpers
 from helpers import NOW, REPO, eta, on_samples, server
 from test_outside import HOST, PANES, T, fake_proc, stand_in_tsp
 import outside
@@ -168,8 +169,7 @@ class Bosun(unittest.TestCase):
         root = os.path.join(self.dir, 'root-real-pass')   # a copy: a real pass writes its log
         shutil.copytree(self.env['BOSUN_ROOT'], root)
         self.run_bosun('watch', env={'BOSUN_ROOT': root})   # the stand-in gh fails: the pass stops at the network, after this
-        with open(os.path.join(root, 'watch', 'watch.log')) as f:
-            lines = [ln.split(' ', 1)[1] for ln in f.read().splitlines()]
+        lines = helpers.logged(helpers.db_of(root))   # the watcher's log is in the database (#187)
         self.assertIn(f'outside: wb start coder demo-plan (pid 12 from {self.start}): seen', lines)
 
 

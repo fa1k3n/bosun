@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
+import helpers
 from helpers import CONFIG, NOW, REPO, SAMPLES, WEB, on_samples, server
 
 BOSUN = os.path.join(REPO, 'bosun')
@@ -72,6 +73,7 @@ class Stop(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(dir=self.dir)
         shutil.copytree(os.path.join(SAMPLES, 'watch'), os.path.join(self.root, 'watch'))
+        helpers.opened({**self.env, 'BOSUN_ROOT': self.root})   # read into its database (#187), which says so once
 
     def stop(self, job, **env):
         return subprocess.run([BOSUN, 'stop', job], env={**self.env, 'BOSUN_ROOT': self.root, **env}, capture_output=True,
@@ -85,8 +87,8 @@ class Stop(unittest.TestCase):
             return []
 
     def logged(self):
-        with open(os.path.join(self.root, 'watch', 'watch.log')) as f:
-            return [line.split(' ', 1)[1] for line in f.read().splitlines()[-2:] if re.match(r'^\d{4}-\d\d-\d\dT', line)]
+        return [line.split(' ', 1)[1] for line in helpers.kept_log(helpers.db_of(self.root))[-2:]
+                if re.match(r'^\d{4}-\d\d-\d\dT', line)]
 
     def test_a_running_build_is_stopped_at_once_and_its_log_says_so(self):
         os.makedirs(os.path.join(self.root, 'logs'))
@@ -95,8 +97,8 @@ class Stop(unittest.TestCase):
         r = self.stop('b7')
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'stopped b7 issue-11/suite; its log is kept: bosun out b7\n', ''))
         self.assertEqual(self.acts(), ['tsp builds -k 7'])
-        with open(os.path.join(self.root, 'logs', 'b7.log')) as f:
-            log = f.read()
+        self.assertEqual(os.listdir(os.path.join(self.root, 'logs')), [])   # the log is in the database (#187)
+        log = helpers.build_log(helpers.db_of(self.root), 7)
         self.assertRegex(log, r'^compiling\nbosun: stopped by the owner, from the command line at \d{4}-\d\d-\d\dT\S+ \(bosun stop\)\n$')
         self.assertEqual(self.logged()[-1], 'issue-11/suite: b7 stopped by the owner, from the command line: tsp -k; its log is kept')
 
@@ -260,8 +262,10 @@ class StopOverHttp(unittest.TestCase):
         shutil.copytree(os.path.join(SAMPLES, 'watch'), os.path.join(root, 'watch'))
         self.token('sekret')
         env = {'PATH': os.path.join(d, 'bin') + ':' + os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': d, 'BOSUN_ROOT': root,
+               'BOSUN_DB': helpers.db_of(root),
                'BOSUN_WEB_DIR': WEB, 'BOSUN_REPO': 'example/repo', 'BOSUN_BOT': 'the-bot',
                'BOSUN_TEST_SAMPLES': with_plans(os.path.join(d, 'samples'), (3, 'running', 'plan-20'), (4, 'queued', 'plan-21'))}
+        helpers.opened(env)   # the samples' records and log read into its database (#187), which says so once
         with mock.patch.object(server, 'BOSUN', BOSUN), mock.patch.object(server, 'STOP_ANSWER', 20), mock.patch.dict(os.environ, env):
             self.assertEqual(self.post('/api/stop/plans/4', 'Bearer sekret'),
                              (200, {'message': 'stopped p4 plan-21: taken out of the queue'}))
@@ -270,8 +274,8 @@ class StopOverHttp(unittest.TestCase):
         self.assertIn('p3 plan-20 is a running planner round of wb', a['error'])
         with open(os.path.join(root, 'acts')) as f:
             self.assertEqual(f.read(), 'tsp plans -r 4\n')
-        with open(os.path.join(root, 'watch', 'watch.log')) as f:
-            self.assertRegex(f.read().splitlines()[-1], r'plan-21: p4 stopped by the owner, from the page at 127\.0\.0\.1: taken out of the queue$')
+        self.assertRegex(helpers.kept_log(helpers.db_of(root))[-1],
+                         r'plan-21: p4 stopped by the owner, from the page at 127\.0\.0\.1: taken out of the queue$')
 
     def test_a_session_still_ending_is_said_to_be_under_way(self):
         self.token('sekret')

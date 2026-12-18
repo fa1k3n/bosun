@@ -3,7 +3,7 @@
 #   builds:   cargo, the containers, rpm.sh
 #   sessions: a person's commands, each in a tmux window of the session "watchbill", made where it is not
 #   plans:    planner rounds of wb (wb start planner), each in a window plan-<issue>; the job ends with its round, as
-#             wb start planner did, though its window may stay open (#173)
+#             wb start planner did, though its window may stay open (#173); unattended where BOSUN_UNATTENDED_KEY is set (#181)
 # Each queue's slots are what fits the host, from what each kind of job needs (~/.config/bosun/resources), or a count
 # set there by hand; the watcher sets them on each pass. Bosun never starts a model itself (#143): it runs commands,
 # wb start and builds and a person's own. Sessions and builds are placed on backends (#126): this
@@ -131,7 +131,22 @@
 #                                       The job ends when wb start planner does, with its exit status, and the next
 #                                       plan starts. The watcher closes the window after the round's [end] and comments
 #                                       [planned]; while it is open, bosun done says "ended, window left open", and
-#                                       another round of the issue is refused
+#                                       another round of the issue is refused. Where BOSUN_UNATTENDED_KEY is set (#181),
+#                                       the round is wb start planner <plan> --unattended, with git's config for that
+#                                       command alone saying the key (GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=
+#                                       watchbill.signingkey GIT_CONFIG_VALUE_0=<key>; nothing is written to git's
+#                                       config): it ends by itself. A round wb refuses ends its job with wb's status, the
+#                                       first line wb said its outcome (the watcher's log, the page's History); it is
+#                                       never queued again
+# bosun role [-n] coder|reviewer|fixer <issue> [<plan>]
+#                                       queue one round of the role, unattended as above (#181), in the sessions queue,
+#                                       on this machine (whose key it is), in a window <role>-<issue>: wb start <role>
+#                                       <plan> --unattended, on the plan that holds the issue, as bosun plan finds it, or
+#                                       the plan given; nothing is taken in. The window and the job end with the round,
+#                                       with its exit status; a refusal of wb is its outcome, as above, never retried.
+#                                       The tester is refused: it is a person's gate (#758), and wb refuses it
+#                                       unattended. Without BOSUN_UNATTENDED_KEY every role is refused: wb start with
+#                                       no terminal is refused (#65). -n says what it would do
 # bosun --version                       the revision of bosun that is installed
 # bosun watch [-n]                      once: of each tracker, start an issue assigned to its bot or a review requested
 #                                       from it, with the tracker's brief, command and needs (a tracker without a
@@ -160,7 +175,10 @@
 # BOSUN_KEEP (finished jobs a queue keeps, the newest, 50), BOSUN_WEB_DIR (where the dashboard and eta.py are,
 # ~/.local/share/bosun/web), BOSUN_ROOT (the queues' sockets and the watcher's files, /var/tmp/bosun; the tests set it),
 # BOSUN_REPORTS (where the sessions write their reports, /var/tmp; the tests set it), BOSUN_USER (the user bosun run and
-# queue --mine take, id -un; the tests set it), BOSUN_RUN_POLL (seconds between two looks of bosun run, 1)
+# queue --mine take, id -un; the tests set it), BOSUN_RUN_POLL (seconds between two looks of bosun run, 1),
+# BOSUN_UNATTENDED_KEY (the host's own key with the role unattended, e.g. ~/.ssh/wb-unattended.pub: bosun plan's and
+# bosun role's rounds run unattended, signed with it, #181; unset, a planner round is a person's, and bosun role refuses).
+# A round keeps the key it was queued with; a planner round the watcher queues again after a boot takes the watcher's.
 set -u
 VERSION=dev  # install.sh writes the revision here
 ROOT=${BOSUN_ROOT:-/var/tmp/bosun}
@@ -170,6 +188,7 @@ B=$ROOT/builds.sock; S=$ROOT/sessions.sock; P=$ROOT/plans.sock; export TMPDIR="$
 W=$ROOT/watch; mkdir -p "$W"
 TL=""; R=""; BOT=""   # the trackers, and the one labelled issue's repository and bot: load_trackers sets them
 CHECKOUT=${BOSUN_CHECKOUT:-$HOME/Documents/github/watchbill}; STALL=${BOSUN_STALL:-30}
+UKEY=${BOSUN_UNATTENDED_KEY:-}   # the host's own key of unattended rounds (#181); unset, every round is a person's
 SIZES=${BOSUN_SIZES:-feature enhancement defect}; KEEP=${BOSUN_KEEP:-50}
 WEB=${BOSUN_WEB_DIR:-$HOME/.local/share/bosun/web}; REPORTS=${BOSUN_REPORTS:-/var/tmp}
 q() { TS_SOCKET=$1; export TS_SOCKET; shift; tsp "$@"; }
@@ -908,17 +927,18 @@ plan() {
   # With -n each step is said as git says it, "would:"; without, nothing is said before it is done.
   if [ $dry = 1 ]; then
     [ $mk = 0 ] || echo "would: wb plan -b $p --from github $n"
-    echo "would: queue in plans: window plan-$n, wb start planner $p, in $CHECKOUT"; return 0
+    echo "would: queue in plans: window plan-$n, wb start planner $p${UKEY:+ --unattended, with the key $UKEY}, in $CHECKOUT"; return 0
   fi
   if [ $mk = 1 ]; then (cd "$CHECKOUT" && wb plan -b "$p" --from github "$n") || return 1; fi
   id=$(queue_plan "plan-$n" "$p") || return 1
-  echo "queued in plans as p$id: window plan-$n, wb start planner $p"
+  echo "queued in plans as p$id: window plan-$n, wb start planner $p${UKEY:+ --unattended}"
 }
 
 # A planner round in the plans queue, $1 its window's name, $2 the plan: its id. Its record is written once (#151), so
-# that the watcher's first pass after a boot queues it again.
+# that the watcher's first pass after a boot queues it again. Where BOSUN_UNATTENDED_KEY is set, the key is the job's
+# third word (#181): its round runs unattended, with it.
 queue_plan() {
-  qp_=$(q "$P" -L "$1" "$0" run-plan "$1" "$2") || return 1
+  qp_=$(q "$P" -L "$1" "$0" run-plan "$1" "$2" ${UKEY:+"$UKEY"}) || return 1
   case $qp_ in ''|*[!0-9]*) ;; *) python3 "$WEB/boot.py" record plans "$qp_" "$1" "$2" ||
     echo "bosun plan: its record could not be written; a boot would lose it" >&2 ;; esac
   echo "$qp_"
@@ -931,16 +951,21 @@ queue_plan() {
 # the watcher then finds it idle.
 # What the watcher and the page read of it is $W/<window>-p<id>.round, "<start> <tmux server's pid> <window> <plan>", and
 # after them, once the job has ended, when. A round from before there was such a record has none.
-run_plan() { # $1 the window's name, $2 the plan
+# Given a key ($3, #181), the round is unattended: it ends by itself, and what wb says of a refusal is its outcome.
+run_plan() { # $1 the window's name, $2 the plan, $3 the key of unattended rounds, or none
   dry=0; id_=$(own_id "$P") || id_=""
   k_=$W/$1-p${id_:-x$$}
-  rm -f "$k_.round" "$k_.status" "$k_.planned" "$k_.unsaid" "$k_.quiet" "$k_.idle"   # a queue started anew gives its ids again
+  rm -f "$k_.round" "$k_.status" "$k_.status.err" "$k_.planned" "$k_.unsaid" "$k_.quiet" "$k_.idle"   # a queue started anew gives its ids again
   open_window "" "$1" "$CHECKOUT" || exit 1
   r_="$(date +%s) ${server_:--} $w $2"
   # With no id there is no record: the job ends with the round all the same, and its window is left to the person.
   if [ -n "$id_" ]; then echo "$r_" > "$k_.round"; else echo "bosun run-plan: its id in the plans queue is not known; its window stays after its round" >&2; fi
-  # shellcheck disable=SC2016  # the sh in the window expands it
-  tmux send-keys -t "$w" -l "$(shq sh -c 'trap : INT QUIT TERM; "$@"; echo $? > "$0.new" && mv "$0.new" "$0"' "$k_.status" wb start planner "$2")"
+  if [ -n "${3:-}" ]; then
+    tmux send-keys -t "$w" -l "$(shq sh -c "$ALONE" "$k_.status" env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=watchbill.signingkey "GIT_CONFIG_VALUE_0=$3" wb start planner "$2" --unattended)"
+  else
+    # shellcheck disable=SC2016  # the sh in the window expands it
+    tmux send-keys -t "$w" -l "$(shq sh -c 'trap : INT QUIT TERM; "$@"; echo $? > "$0.new" && mv "$0.new" "$0"' "$k_.status" wb start planner "$2")"
+  fi
   tmux send-keys -t "$w" Enter
   while [ ! -s "$k_.status" ] && window_there ""; do sleep "${BOSUN_POLL:-30}"; done
   rc=$(cat "$k_.status" 2>/dev/null)
@@ -948,8 +973,60 @@ run_plan() { # $1 the window's name, $2 the plan
   # Killed for memory, the round's status may come before systemd has ended the window.
   if [ "$rc" != 0 ] || ! window_there ""; then if oom_ended "" "$scope" "$1"; then rc=137; fi; fi
   if [ -n "$id_" ]; then echo "$r_ $(date +%s)" > "$k_.round.new" && mv "$k_.round.new" "$k_.round"; fi
-  rm -f "$k_.status" "$k_.quiet" "$k_.idle"
+  [ -z "${3:-}" ] || wb_said "$1: p${id_:-?}" "${rc:-0}" "$k_.status.err"
+  rm -f "$k_.status" "$k_.status.err" "$k_.quiet" "$k_.idle"
   exit "${rc:-0}"
+}
+# An unattended round of wb (#181). Its line, run by sh in its window: what wb says on standard error is kept in "$0.err"
+# and shown after the round, and its exit status is written to $0, whole. Interrupted, the round ends, and the sh with it.
+# shellcheck disable=SC2016  # the sh in the window expands it
+ALONE='trap : INT QUIT TERM; "$@" 2> "$0.err"; r=$?; cat "$0.err" >&2; echo $r > "$0.new" && mv "$0.new" "$0"'
+# Before wb start, env gives git's config for that command alone, which says the key: nothing is written to git's config,
+# so a person's own starts on the host keep their key.
+# A round that did not end well: the first line wb said ($3, the file) is its outcome, a line of the watcher's log
+# "<name>: <job> wb ended with <status>: <line>", which the page's History reads. It is never queued again.
+wb_said() { # $1 "<name>: <job>", $2 the exit status, $3 the file of what wb said
+  [ "$2" != 0 ] || return 0
+  l_=$(grep -m 1 -v '^[[:space:]]*$' "$3" 2>/dev/null | tr -d '\r')
+  [ -z "$l_" ] || log "$1 wb ended with $2: $l_"
+}
+
+# bosun role (#181): one round of the coder, reviewer or fixer, unattended, in the sessions queue, on this machine, whose
+# key it is. The plan is the one that holds the issue, as bosun plan finds it, or the one given; nothing is taken in. Its
+# window runs the round with exec, so that the window, and the job, end with it; the job ends with the round's status.
+role() {
+  dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
+  usage='bosun role [-n] coder|reviewer|fixer <issue> [<plan>]'
+  r=${1:-}; n=${2:-}; p=${3:-}
+  case $r in
+    coder|reviewer|fixer) ;;
+    tester) echo "bosun role: the tester is not queued: it is a person's gate (#758), and wb refuses it unattended; start it at a terminal (wb start tester <plan>)" >&2; return 1 ;;
+    planner) echo "bosun role: a planner round is queued by bosun plan <issue>; $usage" >&2; return 2 ;;
+    *) echo "$usage" >&2; return 2 ;;
+  esac
+  case $n in ''|*[!0-9]*) echo "$usage" >&2; return 2 ;; esac
+  [ $# -le 3 ] || { echo "$usage" >&2; return 2; }
+  [ -n "$UKEY" ] || { echo "bosun role: a round is queued only unattended, and BOSUN_UNATTENDED_KEY is not set: wb start with no terminal is refused (#65). Set it to the host's key with the role unattended, or start the round at a terminal (bosun run -- wb start $r <plan>)" >&2; return 1; }
+  load_trackers
+  if [ -n "$p" ]; then
+    no=$( (cd "$CHECKOUT" && wb plan show "$p") 2>&1 >/dev/null) || { echo "bosun role: ${no:-wb does not show the plan $p}" >&2; return 1; }
+  else
+    held=$(holding "$n") || return 1
+    case $held in
+      '') echo "bosun role: no plan holds github $n, and none is taken in here: bosun plan $n takes it in, and plans it" >&2; return 1 ;;
+      *"
+"*) echo "bosun role: github $n is in more than one plan, name the one: $(printf '%s\n' "$held" | paste -sd' ')" >&2; return 1 ;;
+      *) p=$held ;;
+    esac
+  fi
+  name=$r-$n
+  home=$(python3 "$WEB/backends.py" home) || { echo "bosun role: no backend is this machine (bosun backend lists them), whose key the round is signed with" >&2; return 1; }
+  if [ $dry = 1 ]; then
+    echo "would: queue in sessions: window $name on $home, wb start $r $p --unattended, with the key $UKEY, in $CHECKOUT"; return 0
+  fi
+  id=$("$0" session "$name" --on "$home" -- exec sh -c "$ALONE" "$W/$name.status" env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=watchbill.signingkey "GIT_CONFIG_VALUE_0=$UKEY" \
+    wb start "$r" "$p" --unattended) || return 1
+  echo "queued in sessions as s$id: window $name, wb start $r $p --unattended"
 }
 # The record of a round ($1, the file) into r_start, $server_ and $w (as window_there takes them), r_plan and r_end, which is empty while
 # its job runs; false where there is none.
@@ -1494,13 +1571,20 @@ case "${1:-show}" in
       oom_ended "$pl_host" "$scope" "$n" && exit 137
       exit 0
     fi
+    rm -f "$W/$n.status" "$W/$n.status.err"
     open_window "" "$n" "$CHECKOUT" || exit 1
     tmux send-keys -t "$w" -l "$line"; tmux send-keys -t "$w" Enter
     while window_there ""; do sleep "${BOSUN_POLL:-30}"; done
-    if oom_ended "" "$scope" "$n"; then exit 137; fi ;;
+    if oom_ended "" "$scope" "$n"; then exit 137; fi
+    # A round bosun role queued (#181) leaves its exit status in $W/<name>.status: the job ends with it.
+    rc=$(cat "$W/$n.status" 2>/dev/null); case $rc in ''|*[!0-9]*) exit 0 ;; esac
+    wb_said "$n: s${me:-?}" "$rc" "$W/$n.status.err"
+    rm -f "$W/$n.status" "$W/$n.status.err"
+    exit "$rc" ;;
   run-plan) # the job of a planner round, run by tsp: its window is held by its server and id, never by name
-    run_plan "$2" "$3" ;;
+    run_plan "$2" "$3" "${4:-}" ;;
   plan) shift; plan "$@" ;;
+  role) shift; role "$@" ;;
   enqueue) shift; dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
          # The issue's tracker (#132): <n> is the tracker labelled issue's, as before; <name>#<n> or <owner/name>#<n>
          # another's. Its session is <label>-<n>, its brief the tracker's, {n} its number and {repo} its owner/name. Its

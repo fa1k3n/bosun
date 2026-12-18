@@ -1463,6 +1463,10 @@ def outcome(job, log):
             return f'round {m.group(1)} {m.group(3)}'
         if re.match(r'^\S+: [bs]\d+ stopped by the owner', ln['text']) and f"{ID_OF[job['queue']]}{job['id']} " in ln['text']:
             return 'stopped by the owner'
+        # an unattended round that did not end well (#181): the first line wb said, as a refusal at a gate
+        m = re.match(r'^\S+: ([ps]\d+) wb ended with -?\d+: (.*)', ln['text'])
+        if m and m.group(1) == f"{ID_OF[job['queue']]}{job['id']}":
+            return m.group(2)
     return None
 
 

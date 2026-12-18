@@ -107,7 +107,7 @@ if [ ! -e "$NEW_CONFIG/trackers" ]; then
 fi
 install -D -m 0644 bosun-watch.service "$UNITS/bosun-watch.service"
 install -D -m 0644 bosun-watch.timer "$UNITS/bosun-watch.timer"
-for f in server.py access.py eta.py resources.py kpi.py buildlog.py outside.py notify.py push.py waits.py question.py backends.py runs.py longjobs.py load.py store.py trackers.py github.py index.html app.js qr.js sw.js app.css icon-180.png icon-512.png manifest.webmanifest; do install -D -m 0644 "web/$f" "$HOME/.local/share/bosun/web/$f"; done
+for f in server.py access.py eta.py resources.py kpi.py buildlog.py outside.py notify.py push.py waits.py question.py backends.py runs.py longjobs.py boot.py load.py store.py trackers.py github.py index.html app.js qr.js sw.js app.css icon-180.png icon-512.png manifest.webmanifest; do install -D -m 0644 "web/$f" "$HOME/.local/share/bosun/web/$f"; done
 install -D -m 0644 bosun-web.service "$UNITS/bosun-web.service"
 # The page's notifications (#158) are signed with it; all else runs without.
 python3 -c 'import cryptography' 2>/dev/null ||

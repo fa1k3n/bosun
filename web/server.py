@@ -68,6 +68,7 @@ import backends  # noqa: E402  the backends sessions and builds are sent to, the
 import runs  # noqa: E402  the jobs of bosun run, which run in their caller's terminal (#128)
 import trackers  # noqa: E402  the trackers, where work is queued from (#132)
 import longjobs  # noqa: E402  a person's long-running jobs, outside the slots, their records and their pins (#143)
+import boot  # noqa: E402  since when the host is up, and what came back after its boot (#151)
 import load  # noqa: E402  the CPU and memory of each running job over its run (#159)
 import store  # noqa: E402  the database the load is kept in (#166)
 import push  # noqa: E402  Web Push: its key and the browsers subscribed (#158)
@@ -466,7 +467,7 @@ def long_now():
     for j in longjobs.jobs(longjobs.records(ROOT), longjobs.running(PROC)):
         out.append({'user': j['user'], 'label': j['label'], 'cmd': longjobs.shown_command(j), 'cwd': j['cwd'],
                     'start': j['start'], 'backend': j['backend'], 'unit': j['unit'], 'running': j['running'],
-                    'rss': j['rss'], 'cpu': j['cpu'], 'pinned': j['pinned'],
+                    'rss': j['rss'], 'cpu': j['cpu'], 'pinned': j['pinned'], 'restart': j['restart'],
                     'log': os.path.join(ROOT, 'logs', j['unit'] + '.log')})   # beside the builds' logs
     return out
 
@@ -1735,6 +1736,7 @@ def collect():
         'long': long_,   # a person's long-running jobs (#143), each person's together
         'long_pool': {'per_person': conf['long_per_person'], 'total': conf['long_total'],
                       'memory_gb': conf['long_memory_gb']},
+        'boot': boot.state(ROOT, PROC),   # since when the host is up, and which jobs came back after its boot (#151)
         'running': running, 'queued': queued, 'held': held, 'history': done, 'nest': nest(running, queued, done),
         'history_from': {'keep': KEEP, 'rows': HISTORY_ROWS, 'oldest': oldest,
                          'log_since': log[0]['t'] if log else None},

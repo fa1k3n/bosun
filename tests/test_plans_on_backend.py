@@ -17,6 +17,7 @@ from unittest import mock
 
 from helpers import CONFIG, NOW, on_samples, server
 import outside
+import test_backends_ui
 import test_session_window
 from test_backends_bosun import BOSUN, SSH, Base
 from test_outside import fake_proc
@@ -402,6 +403,35 @@ class Outside(unittest.TestCase):
                 f.write('laptop\n')
             got = outside.scan(d, tsp=tsp, panes=panes)
         self.assertEqual([(e['pid'], e['terminal']) for e in got], [(31, 'watchbill:plan-20')])
+
+
+@unittest.skipUnless(test_backends_ui.NODE, 'node is not installed')
+class Boxes(unittest.TestCase):
+    """The left panel: a round placed on the laptop holds a box of its session slots, marked as a round; one of before,
+    with no record, holds none of this machine's."""
+
+    def run_js(self, expr):
+        js = test_backends_ui.read('app.js')
+        lib = '\n'.join([test_backends_ui.const(js, 'QUEUE'), test_backends_ui.const(js, 'ID'),
+                         test_backends_ui.function(js, 'slotsOf')])
+        out = subprocess.run([test_backends_ui.NODE, '-e', lib + f'\nprocess.stdout.write(JSON.stringify({expr}));'],
+                             capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    def test_a_round_there_holds_a_session_box(self):
+        run = [{'queue': 'plans', 'id': 3, 'label': 'plan-20', 'backend': 'laptop'},
+               {'queue': 'plans', 'id': 2, 'label': 'plan-19', 'backend': 'nuc'},
+               {'queue': 'sessions', 'id': 50, 'label': 'issue-12', 'backend': 'nuc'}]
+        lap = test_backends_ui.backend('laptop', s=(1, 1), jobs=[{'queue': 'plans', 'id': 3, 'label': 'plan-20'}])
+        nuc = test_backends_ui.backend('nuc', True, s=(1, 2), jobs=[{'queue': 'sessions', 'id': 50, 'label': 'issue-12'}])
+        got = lambda b: self.run_js(f'slotsOf({json.dumps(b)}, "sessions", {json.dumps(run)}).map((j) => j && j.queue + j.id)')
+        self.assertEqual(got(lap), ['plans3'])
+        self.assertEqual(got(nuc), ['sessions50', None])
+
+    def test_its_box_is_a_rounds(self):
+        f = test_backends_ui.function(test_backends_ui.read('app.js'), 'slotBoxes')
+        self.assertIn('ID[j.queue]', f)
+        self.assertIn('QUEUE[j.queue]', f)
 
 
 @unittest.skipUnless(test_session_window.TMUX, 'tmux is not installed')

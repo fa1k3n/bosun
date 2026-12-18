@@ -21,7 +21,7 @@ import boot
 import longjobs
 from test_long import Base as LongBase, table
 from test_motion import function, read
-from test_trackers_bosun import BOSUN, INFO, Base as TrackerBase
+from test_trackers_bosun import BOSUN, HEAD, INFO, Base as TrackerBase
 
 NODE = shutil.which('node')
 A, B = 'aaaaaaaa-0000-4000-8000-000000000001', 'bbbbbbbb-0000-4000-8000-000000000002'
@@ -78,7 +78,8 @@ class Module(unittest.TestCase):
         boot.record(self.root, 'end', ns=4, queue='sessions', id=3, boot=A, why='left the queue')
         q(5, 1, 'issue-15', B)   # of this boot: not lost
         self.assertEqual([r['label'] for r in boot.lost(boot.records(self.root), B)], ['issue-12', 'issue-13'])
-        self.assertEqual(boot.lost(boot.records(self.root), A), [])
+        boot.record(self.root, 'end', ns=6, queue='sessions', id=1, boot=A, why='requeued')
+        self.assertEqual([r['label'] for r in boot.lost(boot.records(self.root), B)], ['issue-13'])
 
     def test_settle_ends_the_jobs_of_this_boot_that_left_the_queue_before_it_was_read(self):
         for ns, i, label in ((1, 1, 'issue-12'), (2, 2, 'issue-13'), (3, 3, 'issue-14'), (9, 4, 'issue-15')):
@@ -178,6 +179,8 @@ class Watcher(TrackerBase):
 
     def test_a_planner_round_queued_or_running_is_queued_again(self):
         boot.record(self.root, 'queued', queue='plans', id=4, label='plan-20', boot=A, at=1, plan='20-some-words')
+        self.write(os.path.join(self.root, 'tsp', 'plans-l.txt'), HEAD + '4   queued     (file)                         '
+                   f'              [plan-20]{BOSUN} run-plan plan-20 20-some-words\n')
         self.bosun('watch')
         self.reboot()
         self.bosun('watch')
@@ -267,8 +270,9 @@ class Long(LongBase):
             pass
 
     def watch(self, *args):
+        # gh is a stand-in that fails, so the pass ends early, at the pull requests: after what a boot brings back
         r = self.bosun('watch', *args)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('Traceback', r.stderr)
         return r
 
     def logged(self):

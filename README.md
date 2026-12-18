@@ -115,7 +115,9 @@ within a minute (`BOSUN_STOP_WAIT`, 60 seconds) is it stopped hard, `tsp -k` of 
 queued job is taken out of the queue (`tsp -r`); a queued issue's session is also unassigned from the bot, so that the
 watcher does not queue it again, and the bot comments `[dequeued] … stopped by the owner` on the issue. A planner
 job (`p<id>`) is taken out of the queue while it is queued (#174); a running round is refused: it is stopped through
-`wb stop` (fa1k3n/watchbill#534), which records the round as cancelled and takes its work back; until then, end it by hand with `bosun attach plan-<n>`, then `/exit` (on a backend over ssh, `attach` reaches it there, #147). Every stop is a line in the
+`wb stop` (fa1k3n/watchbill#534), which records the round as cancelled and takes its work back; until then, end it by hand with `bosun attach plan-<n>`, then `/exit` (on a backend over ssh, `attach` reaches it there, #147). A
+round whose job runs but still waits for a backend has no window yet, and a mark that says so (`<label>-p<id>.waiting`):
+it is stopped (`tsp -k`), as nothing of it runs. Every stop is a line in the
 watcher's log: the job, where it came from (the command line, or the page and its address), and the time.
 
 **A command run through the queue** (#128). `bosun run [--on <backend>] [--needs <word>,…] -- <command…>` runs a
@@ -370,15 +372,23 @@ of `<reports>/<label>-report.md` over ssh, reads its pane there for a stall or a
 out s<id>` reads its pane there.
 
 **A planner round on a backend over ssh** (#147) runs as a session there: its window `plan-<n>` is opened over ssh in
-`<checkouts>/watchbill`, and `wb start planner <plan>` typed into it under the small `sh` that writes the round's exit
+`<checkouts>/watchbill`. `wb plan -b` pushes the plan's ref to `origin`, and `wb start` fetches nothing, so the plans'
+refs are fetched there first, `git fetch origin 'refs/watchbill/plans/*:refs/watchbill/plans/*'`, with no force (a
+fetch that fails is said in the log, and the round starts with what that checkout has). Then `wb start planner <plan>` is typed into it under the small `sh` that writes the round's exit
 status (#173), to a file there, `<reports>/plan-<n>-p<id>.status`. The job asks over ssh every 30 seconds for that file
-and for the window, and ends with the round, or with its window; an ssh that fails is not the round ended: it is said
-once in the log, and the job goes on waiting. Its record, `<label>-p<id>.round`, holds after when it ended (`-` while it
+and for the window, and ends with the round, or with its window, the status read once more at its end; an ssh that fails
+is not the round ended: it is said once in the log, and the job goes on waiting. Where the round cannot be typed into
+its window there, the window is closed and the job fails, its line saying why (`failed: no window: …`). Its record, `<label>-p<id>.round`, holds after when it ended (`-` while it
 runs) the backend's name and host; a record with no host, as one of before, is this machine's. By it the watcher closes
 its window there after its `[end]`, and reads its idleness there (its panes, and `ps` of their terminals); `bosun out p<id>`,
 `bosun attach plan-<n>` and the page reach its window there, running or left open; `bosun` says "ended, window left
-open" from what tmux says there. A backend that does not answer has no window left open. The `[planned]` comment and the
-plans' refs are as before, read here.
+open" from what tmux says there. A backend that does not answer has no window left open in that line; but `bosun plan`
+refuses another round of the issue, as whether the last one's window is open there is not known, unless the watcher
+closed it. Where the backend does not answer at the pass that finds the round's `[end]`, `[planned]` is said all the
+same, the round is marked `<label>-p<id>.unclosed`, and each pass tries its window again until the backend answers,
+`<label>: closed the window of p<id> on <backend>, which answers again`. A record whose backend has not answered is kept
+a day after its round ended, then removed. Its load is read there, as a session's, and its transcript is not looked for
+here. The `[planned]` comment and the plans' refs are as before, read here.
 
 **A build on a backend over ssh** runs `ssh <host> 'cd <checkouts>/watchbill && systemd-run --user --scope -q
 --unit=bosun-b<id> -p MemoryMax=<build_memory_gb>G -p MemorySwapMax=0 -- <command>'` (no cap where its command has one of

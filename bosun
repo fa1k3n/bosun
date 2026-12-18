@@ -611,6 +611,15 @@ stop() {
   case $id in ''|*[!0-9]*) echo "$usage" >&2; return 2 ;; esac
   case $j in b*) sock=$B ;; s*) sock=$S ;; *) sock=$P ;; esac
   find_job "$sock" "$id" || { echo "bosun stop: no job $j" >&2; return 1; }
+  # A round that waits for a backend (#147), by its mark, has no window yet: it is killed, as nothing of it runs.
+  if [ "$j" = "p$id" ] && [ "$job_state" = running ] && plain "$job_label" && [ -e "$W/$job_label-p$id.waiting" ]; then
+    who="by the owner, from ${BOSUN_STOP_FROM:-the command line${SSH_CLIENT:+ (ssh from ${SSH_CLIENT%% *})}}"
+    q "$P" -k "$id" || { echo "bosun stop: $j $job_label could not be stopped (tsp -k)" >&2; return 1; }
+    rm -f "$W/$job_label-p$id.waiting"; log "$job_label: $j stopped $who: it waited for a backend, with no window; tsp -k"
+    python3 "$WEB/boot.py" end plans "$id" stopped
+    echo "stopped $j $job_label: it waited for a backend, with no window; tsp -k"
+    return 0
+  fi
   case $j:$job_state in p*:running)
     echo "bosun stop: $j ${job_label:-plan-<n>} is a running planner round of wb: it is stopped through wb stop (fa1k3n/watchbill#534), which records the round as cancelled and takes its work back. Until then, end it by hand: bosun attach ${job_label:-plan-<n>}, then /exit." >&2
     return 1 ;;
@@ -894,6 +903,12 @@ plan() {
   active "plan-$n" "$P" && { echo "bosun plan: plan-$n is already queued or running" >&2; return 1; }
   for f in "$W/plan-$n"-p*.round; do   # two windows of one name are never open: the round would fail
     ! left_open "$f" || { echo "bosun plan: the window of plan-$n's last round is still open; close it first (the watcher closes it, within 2 minutes, where the round has its [end])" >&2; return 1; }
+    # its backend does not answer (#147): unless the watcher closed that window, whether it is open is not known
+    k_=${f%.round}
+    if [ "$lo_" = 255 ] && { [ ! -e "$k_.planned" ] || [ -e "$k_.unclosed" ]; }; then
+      echo "bosun plan: whether the window of plan-$n's last round is still open on $r_on ($r_host) is not known: it does not answer; nothing is queued" >&2
+      return 1
+    fi
   done
   mk=0; there=0
   # A plan given that is there, by its name or a prefix of its hash as wb reads them, is started as it is, and nothing is
@@ -965,25 +980,37 @@ run_plan() { # [--on <backend>] $1 the window's name, $2 the plan
   on=-; [ "${1:-}" = --on ] && { on=$2; shift 2; }
   dry=0; id_=$(own_id "$P") || id_=""
   k_=$W/$1-p${id_:-x$$}
-  rm -f "$k_.round" "$k_.status" "$k_.planned" "$k_.unsaid" "$k_.quiet" "$k_.idle"   # a queue started anew gives its ids again
+  rm -f "$k_.round" "$k_.status" "$k_.planned" "$k_.unsaid" "$k_.quiet" "$k_.idle" "$k_.unclosed" "$k_.waiting"   # a queue started anew gives its ids again
+  # While it waits it has a mark, <window>-p<id>.waiting, by which bosun stop knows it has no window yet.
   said=""
   until pl=$(bk place "p$id_" "$on" -); do
-    [ -n "$said" ] || { log "$1: ${id_:+p$id_ }waits for a backend: $pl"; said=1; }
+    [ -n "$said" ] || { log "$1: ${id_:+p$id_ }waits for a backend: $pl"; said=1; [ -z "$id_" ] || : > "$k_.waiting"; }
     sleep "${BOSUN_POLL:-30}"
   done
+  rm -f "$k_.waiting"
   split_place "$pl"; ph_=""; sf_=$k_.status; co_=$CHECKOUT
   if [ "$pl_host" != - ]; then ph_=$pl_host; sf_=$REPORTS/${k_##*/}.status; co_=$pl_co; fi
   open_window "$ph_" "$1" "$co_" || exit 1
   r_="$(date +%s) ${server_:--} $w $2"
-  # With no id there is no record: the job ends with the round all the same, and its window is left to the person.
-  if [ -n "$id_" ]; then round_line "" > "$k_.round"; else echo "bosun run-plan: its id in the plans queue is not known; its window stays after its round" >&2; fi
   # shellcheck disable=SC2016  # the sh in the window expands it
   line_=$(shq sh -c 'trap : INT QUIT TERM; "$@"; echo $? > "$0.new" && mv "$0.new" "$0"' "$sf_" wb start planner "$2")
   if [ -n "$ph_" ]; then
-    rsh "$ph_" "mkdir -p $(shq "${sf_%/*}") && rm -f $(shq "$sf_") && tmux send-keys -t $w -l $(shq "$line_") && tmux send-keys -t $w Enter"
+    # wb start fetches nothing, and the plan may have been taken in here a moment ago (wb plan -b pushes its ref): the
+    # plans' refs are fetched from origin in the backend's checkout first, as its own fetch line would, with no force,
+    # so a ref there that origin does not have is left as it is. A fetch that fails is said, and the round starts.
+    rsh "$ph_" "git -C $(shq "$co_") fetch -q origin 'refs/watchbill/plans/*:refs/watchbill/plans/*'" < /dev/null ||
+      log "$1: the plans' refs could not be fetched in $co_ on $pl_name ($ph_); the round starts with what it has"
+    # Where the round cannot be typed into its window there, the window is closed, and the job fails saying why.
+    if ! rsh "$ph_" "mkdir -p $(shq "${sf_%/*}") && rm -f $(shq "$sf_") && tmux send-keys -t $w -l $(shq "$line_") && tmux send-keys -t $w Enter" < /dev/null; then
+      rsh "$ph_" "tmux kill-window -t $w" < /dev/null 2>/dev/null
+      echo "bosun: no window: the round could not be typed into its window on $pl_name ($ph_)" >&2
+      exit 1
+    fi
   else
     tmux send-keys -t "$w" -l "$line_"; tmux send-keys -t "$w" Enter
   fi
+  # With no id there is no record: the job ends with the round all the same, and its window is left to the person.
+  if [ -n "$id_" ]; then round_line "" > "$k_.round"; else echo "bosun run-plan: its id in the plans queue is not known; its window stays after its round" >&2; fi
   lost=""
   while :; do
     rc=$(on_host "$ph_" cat "$sf_" 2>/dev/null); there_=$?
@@ -998,6 +1025,8 @@ run_plan() { # [--on <backend>] $1 the window's name, $2 the plan
     fi
     sleep "${BOSUN_POLL:-30}"
   done
+  # Its status is read once more: the round may have written it just before its window closed. ssh's 255 keeps what was read.
+  if [ -z "$rc" ]; then rc_=$(on_host "$ph_" cat "$sf_" 2>/dev/null); there_=$?; [ $there_ = 255 ] || rc=$rc_; fi
   case $rc in ''|*[!0-9]*) rc="" ;; esac
   # Killed for memory, the round's status may come before systemd has ended the window.
   if [ "$rc" != 0 ] || ! window_there "$ph_"; then if oom_ended "$ph_" "$scope" "$1"; then rc=137; fi; fi
@@ -1015,8 +1044,10 @@ round_of() { r_start=""; server_=""; w=""; r_plan=""; r_end=""; r_on=""; r_host=
   if ! { [ -f "$1" ] && read -r r_start server_ w r_plan r_end r_on r_host < "$1" && [ -n "$r_plan" ]; }; then return 1; fi
   [ "$r_end" != - ] || r_end=""; }
 # Whether the round of the record $1 has ended and its window is still open, there where it is (a backend that does not
-# answer has none open).
-left_open() { round_of "$1" && [ -n "$r_end" ] && window_there "$r_host"; }
+# answer has none open); $lo_ is 255 where that backend did not answer, so it is not known.
+left_open() { lo_=1
+  if ! { round_of "$1" && [ -n "$r_end" ]; }; then return 1; fi
+  window_there "$r_host"; lo_=$?; [ $lo_ = 0 ]; }
 
 # The bot speaks on the issue as itself: $1 its account (a tracker's bot), then the words of gh.
 as_bot() { ab_=$1; shift; GH_TOKEN=$(gh auth token --user "$ab_") gh "$@"; }
@@ -1247,11 +1278,20 @@ watch_rounds() { # $asked is from before $pl_: a record begun since is of a job 
       ! printf '%s\n' "$live" | grep -q "^$id $name " || continue
       # a job that was killed wrote no end: it is now
       [ -n "$r_end" ] || { r_end=$asked; [ "$dry" = 1 ] || echo "$r_start $server_ $w $r_plan $asked${r_host:+ $r_on $r_host}" > "$f"; }
+      # a window that could not be closed there, its backend not answering (#147), is closed once it answers
+      if [ -e "$W/$k.unclosed" ] && [ "$dry" != 1 ]; then
+        window_there "$r_host"; t_=$?
+        if [ $t_ = 0 ] && on_host "$r_host" tmux kill-window -t "$w" 2>/dev/null; then
+          rm -f "$W/$k.unclosed"; log "$name: closed the window of p$id on $r_on, which answers again"
+        elif [ $t_ != 0 ] && [ $t_ != 255 ]; then rm -f "$W/$k.unclosed"; fi
+      fi
       # its record stays its hour, as it bounds the search for an earlier round's [end] (below), and while its window does,
-      # there where it is (#147): a backend that does not answer may still have it
+      # there where it is (#147): a backend that does not answer may still have it, for a day after the round's end
       if [ $((asked - r_end)) -gt 3600 ]; then
         window_there "$r_host"; t_=$?
-        [ $t_ = 0 ] || [ $t_ = 255 ] || [ "$dry" = 1 ] || rm -f "$f" "$W/$k.quiet" "$W/$k.idle" "$W/$k.unsaid"
+        if [ $t_ != 0 ] && { [ $t_ != 255 ] || [ $((asked - r_end)) -gt 86400 ]; }; then
+          [ "$dry" = 1 ] || rm -f "$f" "$W/$k.quiet" "$W/$k.idle" "$W/$k.unsaid" "$W/$k.unclosed"
+        fi
         continue
       fi
       [ ! -e "$W/$k.planned" ] || continue
@@ -1284,7 +1324,9 @@ watch_rounds() { # $asked is from before $pl_: a record begun since is of a job 
     # its window by its number: a later round of the issue has a window of the same name; there, on a backend over ssh,
     # where its record says it is (#147)
     t_=0; [ -z "$w" ] || { window_there "$r_host"; t_=$?; }
-    if [ -n "$r_host" ] && [ $t_ = 255 ]; then shut="its window could not be closed, $r_on ($r_host) does not answer"
+    if [ -n "$r_host" ] && [ $t_ = 255 ]; then   # tried again on each pass, till it answers
+      shut="its window could not be closed yet, $r_on ($r_host) does not answer; it is closed when it does"
+      [ "$dry" = 1 ] || : > "$key.unclosed"
     elif [ $t_ != 0 ]; then shut="its window was closed already"
     elif [ "$dry" != 1 ] && ! on_host "$r_host" tmux kill-window -t "${w:-watchbill:$name}" 2>/dev/null; then shut="its window could not be closed"; fi
     [ "$dry" = 1 ] && { log "$name: $over; $shut; said [planned] on #$n"; continue; }

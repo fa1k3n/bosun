@@ -823,11 +823,12 @@ def folder_of(path):
 
 
 def elsewhere():
-    """The sessions placed on a backend over ssh (#126), as (queue, id): their transcripts are there, not here. One
-    placed on a backend the file no longer names is taken to have run there too."""
+    """The sessions and planner rounds (#147) placed on a backend over ssh (#126), as (queue, id): their transcripts are
+    there, not here. One placed on a backend the file no longer names is taken to have run there too."""
     here = {name for name, raw in backends.load()[0] if backends.is_local(raw)} | {backends.this_host()}
-    return {('sessions', int(job[1:])) for job, name in backends.placed(BACKENDS_ROOT).items()
-            if job[0] == 's' and name not in here}
+    queue = {'s': 'sessions', 'p': 'plans'}
+    return {(queue[job[0]], int(job[1:])) for job, name in backends.placed(BACKENDS_ROOT).items()
+            if job[0] in queue and name not in here}
 
 
 def transcripts_of(sessions_, plans, logged, sessions):
@@ -2751,7 +2752,7 @@ def load_wants():
             if j['state'] != 'running':
                 continue
             ident = f"{ID_OF[q]}{j['id']}"
-            b = raw.get(where.get(ident)) if q != 'plans' else None
+            b = raw.get(where.get(ident))   # a planner round too, placed as a session is (#147)
             host = None if b is None or backends.is_local(b) else b['host']
             info = tsp_info(j)
             if info.get('lost'):

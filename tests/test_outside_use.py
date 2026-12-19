@@ -394,5 +394,57 @@ class PageWords(unittest.TestCase):
                          ['decimal', 'decimal', 'numeric', 'numeric'])
 
 
+@unittest.skipUnless(NODE, 'node is not installed')
+class PageSlotFacts(unittest.TestCase):
+    """A slots box's facts of what runs outside (f7 of review 2 of #183): a heavy build is the builds box's, the sessions'
+    room and count the sessions box's alone; the builds and plans boxes add what the sessions outside hold when they use
+    a counted core."""
+    @classmethod
+    def setUpClass(cls):
+        from test_motion import const, function, read
+        js = read('app.js')
+        cls.lib = '\n'.join([const(js, 'esc')] + [function(js, f) for f in ('outsideCores', 'outsideHolds', 'slotsOutsideFacts')])
+
+    def run_js(self, expr):
+        out = subprocess.run([NODE, '-e', self.lib + f'\nprocess.stdout.write(JSON.stringify({expr}));'],
+                             capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    # f7 of review 2 of #183: the sessions' fact belongs to the sessions box alone
+    IDLE = ('[{name: "memory", holders: [{queue: "outside", need: 0.3}]}, '
+            '{name: "cores", holders: [{queue: "outside", need: 0.02}]}]')
+    BUSY = ('[{name: "memory", holders: [{queue: "outside", need: 0.3}]}, '
+            '{name: "cores", holders: [{queue: "outside", need: 2.6}]}]')
+
+    def facts(self, box, rs):
+        return self.run_js(f'slotsOutsideFacts({box}, {rs})')
+
+    def test_a_heavy_build_outside_is_no_session(self):
+        box = '{name: "builds", outside: [{queue: "outside", kind: "build"}], room: 1}'
+        for rs in (self.IDLE, '[]'):
+            facts = self.facts(box, rs)
+            self.assertEqual([k for k, _ in facts], ['Outside the queue'])
+            self.assertIn('1 heavy build runs on the host that the builds queue did not start', facts[0][1])
+            self.assertNotIn('session', facts[0][1])
+
+    def test_a_heavy_build_and_sessions_that_use_cores(self):
+        box = '{name: "builds", outside: [{queue: "outside", kind: "build"}], room: 1}'
+        facts = self.facts(box, self.BUSY)
+        self.assertEqual([k for k, _ in facts], ['Outside the queue', 'Sessions outside'])
+        self.assertIn('1 session outside the queues holds 3 cores and 0.3 GiB', facts[1][1])
+
+    def test_builds_and_plans_with_nothing_outside_say_nothing_of_it(self):
+        for name in ('builds', 'plans'):
+            self.assertEqual(self.facts(f'{{name: "{name}", outside: [], room: 2}}', self.IDLE), [])
+
+    def test_the_sessions_box_says_what_the_sessions_outside_hold(self):
+        box = '{name: "sessions", outside: [{queue: "outside"}], room: 1}'
+        for rs in (self.IDLE, self.BUSY):
+            facts = self.facts(box, rs)
+            self.assertEqual([k for k, _ in facts], ['Outside the queue'])
+            self.assertIn('1 session run on the host that no queue started', facts[0][1])
+            self.assertIn('Room beside them: 1 slot.', facts[0][1])
+
+
 if __name__ == '__main__':
     unittest.main()

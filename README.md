@@ -866,7 +866,8 @@ History too, as removed, with the reason in its row (#91): `removed: <bot> is no
 `removed: <owner/name>#<n> is closed` (the watcher's line `<label>: taken out of the queue (s<id>): <reason>`, above),
 or `removed: stopped by the owner, from …` (`bosun stop` of a queued session). It has no length, never waits for you
 and is not failed; its notice says removed. As the other outcomes (#78), it is read from the watcher's log each time,
-and nothing is kept; a line whose session the queue still holds is not a removal. The history holds the newest `BOSUN_KEEP` (50) finished jobs of each queue,
+and nothing is kept; a line whose session the queue still holds, or that the same label then started as the same id
+before the next `host: booted`, is not a removal (task-spooler numbers its jobs again after a boot). The history holds the newest `BOSUN_KEEP` (50) finished jobs of each queue,
 as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
 and no build); the page says how far back each goes, and shows the newest 300. Every group is folded but Running by
 default, its heading alone with its count (Running's counts what runs: sessions, planner rounds and builds whose state

@@ -1457,27 +1457,36 @@ STOPPED_QUEUED_RE = re.compile(r'^(\S+): s(\d+) (stopped by the owner.*): taken 
 
 def removed_sessions(log):
     """Every session the watcher's log says was taken out of the queue before it started (#91): its id, label, when, and
-    the reason. One said twice (a watcher before #91 logged before it took it out) is one, at its last line."""
-    out = {}
+    the reason. One said twice in the same boot (a watcher before #91 logged before it took it out) is one, at its last
+    line. task-spooler numbers jobs from 0 again after a boot, which the log marks "host: booted" (#182): the same id in
+    another boot is another session. Each carries its boot's number, and whether the same label started as the same id
+    later in that boot: then it was not taken out (a watcher before #91 logged before tsp -r, which fails where the job
+    has just started)."""
+    out, boot = {}, 0
     for ln in log:
+        if ln['text'].startswith('host: booted'):
+            boot += 1
+            continue
         m = TAKEN_OUT_RE.match(ln['text']) or STOPPED_QUEUED_RE.match(ln['text'])
         if m:
-            out[int(m.group(2))] = {'id': int(m.group(2)), 'label': m.group(1), 'start': None, 'end': ln['t'],
-                                    'why': 'removed: ' + m.group(3)}
+            out[(boot, int(m.group(2)))] = {'id': int(m.group(2)), 'label': m.group(1), 'start': None, 'end': ln['t'],
+                                            'why': 'removed: ' + m.group(3), 'boot': boot, 'started': False}
+            continue
+        m = re.match(r'^\S+: started as s(\d+)', ln['text'])
+        x = m and out.get((boot, int(m.group(1))))
+        if x and x['label'] == ln['name']:
+            x['started'] = True
     return sorted(out.values(), key=lambda x: x['end'])
 
 
 def removed_only(sessions, log):
-    """The sessions taken out of the queue (#91) whose id the queue does not hold and the log never saw start: one it
-    holds, or one that started (a watcher before #91 logged before tsp -r, which fails where the job has just started),
-    was not taken out. The page shows them in History as removed, with the reason; nothing is kept but the log."""
-    gone = {j['id'] for j in sessions}
-    for ln in log:
-        m = re.match(r'^\S+: started as s(\d+)', ln['text'])
-        if m:
-            gone.add(int(m.group(1)))
-    return [dict(x, queue='sessions', state='removed', cmd='', source='log')
-            for x in removed_sessions(log) if x['id'] not in gone]
+    """The sessions taken out of the queue (#91) that did not start after: of the same label, as the same id, in the
+    same boot (removed_sessions); and whose id the queue does not hold. The page shows them in History as removed,
+    with the reason; nothing is kept but the log."""
+    held = {j['id'] for j in sessions}
+    return [dict({k: v for k, v in x.items() if k not in ('boot', 'started')},
+                 queue='sessions', state='removed', cmd='', source='log')
+            for x in removed_sessions(log) if not x['started'] and x['id'] not in held]
 
 
 PLAIN_LABEL = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')   # as bosun's plain(): no path is built from another

@@ -212,7 +212,7 @@ class Slots(unittest.TestCase):
     def test_none_held_is_as_before(self):
         self.assertEqual(res.fits(self.c, 31 * GIB, 8, []), {'builds': 1, 'sessions': 2, 'plans': 1})
 
-    def test_one_running_outside_takes_a_session_slot(self):
+    def test_one_running_outside_using_a_core_takes_a_session_slot(self):
         self.assertEqual(res.fits(self.c, 31 * GIB, 8, [(2, 1)]), {'builds': 1, 'sessions': 1, 'plans': 1})
 
     def test_two_leave_the_sessions_none(self):
@@ -229,13 +229,15 @@ class Slots(unittest.TestCase):
         self.assertEqual(res.fits(self.c, 14 * GIB, 8, [])['sessions'], 1)
         self.assertEqual(res.fits(self.c, 14 * GIB, 8, [(2, 0), (2, 0)])['sessions'], 0)
 
-    def test_slots_set_by_hand_give_one_up_for_each_running_outside(self):
+    def test_slots_set_by_hand_give_one_up_for_each_core_used_outside(self):
         c = res.parse('sessions_slots=3\n')
         self.assertEqual(res.fits(c, 31 * GIB, 8, [(2, 1), (2, 0)])['sessions'], 2)
 
     def test_held_from_the_sessions_found(self):
+        # what each uses (#150): its tree's memory, and the cores it used; a suspended one its memory alone
         found = [entry(), entry(pid=8, state='suspended'), entry(pid=9, kind='ollama', slot=False)]
-        self.assertEqual(outside.held(found, self.c), [(2, 1), (2, 0)])
+        using = {(7, NOW - 3600): 1.5, (8, NOW - 3600): 1.0, (9, NOW - 3600): 1.0}
+        self.assertEqual(outside.held(found, using), [(1.0, 1.5), (1.0, 0)])
 
 
 class Page(unittest.TestCase):
@@ -273,17 +275,21 @@ class Page(unittest.TestCase):
         s = self.r['sessions']
         self.assertEqual([h['key'] for h in s['outside']],
                          ['outside/202', 'outside/103', 'outside/302', 'outside/500'])
-        self.assertEqual(s['room'], 0)   # three running outside and one suspended leave the build server no room
+        # three running outside and one suspended, all idle (#150): they leave the build server its room
+        self.assertEqual(s['room'], 2)
         self.assertEqual(self.s['slots']['sessions'], {'used': 2, 'total': 2, 'outside': 4})
 
     def test_their_memory_and_cores_are_held(self):
         m, c = self.r['memory'], self.r['cores']
         out = [h for h in m['holders'] if h['queue'] == 'outside']
-        self.assertEqual([(h['id'], h['need']) for h in out], [(202, 2), (103, 2), (302, 2), (401, None), (500, 2)])
-        self.assertEqual(m['declared'], 16 + 4 * 2)
+        # what each uses (#150): the resident memory of its tree, GiB; the cores it used between the passes, none here
+        self.assertEqual([(h['id'], h['need']) for h in out],
+                         [(202, 0.72), (103, 0.52), (302, 0.02), (401, None), (500, 0.29)])
+        self.assertAlmostEqual(m['declared'], 16 + 0.72 + 0.52 + 0.02 + 0.29)
         # a suspended one holds no core, an Ollama runner none
-        self.assertEqual([h['id'] for h in c['holders'] if h['queue'] == 'outside'], [202, 302, 500])
-        self.assertEqual(c['declared'], 8 + 3)
+        self.assertEqual([(h['id'], h['need']) for h in c['holders'] if h['queue'] == 'outside'],
+                         [(202, 0.0), (302, 0.0), (500, 0.0)])
+        self.assertEqual(c['declared'], 8)
 
     def test_claude_and_ollama(self):
         self.assertEqual([h['key'] for h in self.r['claude']['holders'] if h['queue'] == 'outside'],
@@ -331,6 +337,9 @@ class Bosun(unittest.TestCase):
         return subprocess.run([os.path.join(REPO, 'bosun'), *args], env=self.env, capture_output=True, text=True, timeout=60)
 
     def test_the_listing(self):
+        # every count set by hand: what bosun says of the slots does not hang on the memory of the machine of the tests
+        with open(os.path.join(self.env['BOSUN_CONFIG'], 'resources'), 'w') as f:
+            f.write('builds_slots=2\nsessions_slots=2\nplans_slots=1\n')
         r = self.run_bosun('running')
         self.assertEqual(r.stderr, '')
         lines = r.stdout.splitlines()
@@ -352,8 +361,11 @@ class Bosun(unittest.TestCase):
         with open(os.path.join(self.env['BOSUN_CONFIG'], 'resources'), 'w') as f:
             f.write('builds_slots=2\nsessions_slots=2\nplans_slots=1\n')
         r = self.run_bosun('watch', '-n')
-        # the running one takes a slot of the two set by hand; the suspended one holds no core
-        self.assertEqual(r.stdout.splitlines()[0], 'would: sessions: 1 slots (were 2)')
+        # the running one uses no core, the suspended one holds none (#150): the counts set by hand stay, and no line
+        # of the slots is logged (review 1, f6: the pass itself is seen to run, its line of the outside wb start)
+        self.assertEqual([x for x in r.stdout.splitlines() if 'slots' in x], [])
+        self.assertNotIn('resources.py', r.stderr)   # the slots were read, not skipped for a fault
+        self.assertIn('would: outside: wb start coder demo-plan (pid 12 from ', r.stdout)
 
     def test_room(self):
         with open(os.path.join(self.env['BOSUN_CONFIG'], 'resources'), 'w') as f:
@@ -361,9 +373,8 @@ class Bosun(unittest.TestCase):
         room = lambda n: subprocess.run(['python3', os.path.join(WEB, 'resources.py'), 'room', n], env=self.env,
                                         capture_output=True, text=True, timeout=60)
         self.assertEqual(room('1').returncode, 0)
-        r = room('2')
-        self.assertEqual((r.returncode, r.stdout),
-                         (1, 'the host has no room for another session: 2 outside the queue hold 4 GiB and 1 core\n'))
+        # idle, the sessions outside take no slot set by hand (#150); test_outside_use has the refusal's words
+        self.assertEqual((room('2').returncode, room('2').stdout), (0, ''))
 
 
 NODE = shutil.which('node')

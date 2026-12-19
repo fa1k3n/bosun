@@ -1542,9 +1542,7 @@ function resourceBody(r) {
   } else if (r.kind === 'slots') {
     facts = [['Slots', `${r.capacity ?? '?'} <span class="text-slate-500">${r.by_hand ? 'set by hand' : 'what fits'}${r.fits != null && r.fits !== r.capacity ? `; ${r.fits} on the watcher's next pass` : ''}</span>`],
       ['A job needs', `${r.need.memory_gb} GiB, ${r.need.cores} core${r.need.cores === 1 ? '' : 's'}`]];
-    const outs = (r.outside || []).length;
-    if (outs && r.name === 'builds') facts.push(['Outside the queue', `${outs} heavy build${outs === 1 ? '' : 's'} run${outs === 1 ? 's' : ''} on the host that the builds queue did not start; each takes a slot, and a build of the queue waits for room beside ${outs === 1 ? 'it' : 'them'}.`]);
-    else if (outs) facts.push(['Outside the queue', `${r.outside.length} session${r.outside.length === 1 ? '' : 's'} run on the host that no queue started; each takes a slot, and holds a session's need of memory and, but a suspended one, of cores. ${r.room != null ? `Room beside them: ${r.room} slot${r.room === 1 ? '' : 's'}.` : ''}`]);
+    facts.push(...slotsOutsideFacts(r, state.resources || []));
   } else facts = [['Capacity', '1 job at a time']];
   if (r.warning) facts.unshift(['Warning', `${badge(r.warning)} <span class="whitespace-pre-line ${r.warning.level === 'over' ? 'text-red-300' : 'text-yellow-200'}">${esc(r.warning.text)}</span>`]);
   const needCol = (h) => (h.need != null ? `<span class="whitespace-nowrap tabular-nums text-slate-400">${h.need} ${unitOf(r, h.need)}</span>` : '') +
@@ -1554,6 +1552,30 @@ function resourceBody(r) {
     (r.outside && r.outside.length ? h3(`Outside the queue (${r.outside.length})`) + table(['Kind', 'Activity', 'Needs', ''], r.outside.map((h) => holderRow(h, needCol(h))), '') : '') +
     h3(`Waiting (${r.waiters.length})`) + table(['Kind', 'Activity', 'Needs', ''], r.waiters.map((h) => holderRow(h, needCol(h))), 'Nothing waits for it.') +
     `<div class="mb-1.5 mt-5 flex items-center justify-between"><span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Use over time</span><span class="flex gap-1">${rangeButtons()}</span></div>` + useChart(r);
+}
+// A slots box's facts of what runs outside its queue: a heavy build outside is the builds box's; the sessions outside, their
+// count and the room beside them, the sessions box's; and the builds and plans boxes say what the sessions outside hold
+// when they use a counted core, as it is taken from the host before their slots are fitted too.
+function slotsOutsideFacts(r, rs) {
+  const facts = [], outs = (r.outside || []).length;
+  if (outs && r.name === 'builds') facts.push(['Outside the queue', `${outs} heavy build${outs === 1 ? '' : 's'} run${outs === 1 ? 's' : ''} on the host that the builds queue did not start; each takes a slot, and a build of the queue waits for room beside ${outs === 1 ? 'it' : 'them'}.`]);
+  if (outs && r.name === 'sessions') facts.push(['Outside the queue', `${outs} session${outs === 1 ? '' : 's'} run on the host that no queue started; each is shown in a slot, and holds what it uses, its memory and, but a suspended one, the cores it uses now, taken from the host before the slots are fitted: ${esc(outsideHolds(rs))}. ${r.room != null ? `Room beside them: ${r.room} slot${r.room === 1 ? '' : 's'}.` : ''}`]);
+  // the cores the sessions outside use are taken from the host before the builds' and plans' slots are fitted too
+  else if (r.name !== 'sessions' && outsideCores(rs)) facts.push(['Sessions outside', `${esc(outsideHolds(rs))}, taken from the host before the slots are fitted: they may leave this queue fewer slots (bosun says which).`]);
+  return facts;
+}
+// The cores the sessions outside hold as the fit counts them: each one's whole cores, half up, added.
+function outsideCores(rs) {
+  return ((rs.find((r) => r.name === 'cores') || {}).holders || []).filter((h) => h.queue === 'outside' && h.need != null)
+    .reduce((a, h) => a + Math.round(h.need), 0);
+}
+// What the sessions outside hold, from the needs of their rows in the memory and cores resources: the cores as the fit
+// counts them, the memory as they use it.
+function outsideHolds(rs) {
+  const mem = ((rs.find((r) => r.name === 'memory') || {}).holders || []).filter((h) => h.queue === 'outside' && h.need != null);
+  const n = mem.length, k = outsideCores(rs);
+  const m = mem.reduce((a, h) => a + h.need, 0);
+  return `${n} session${n === 1 ? '' : 's'} outside the queues hold${n === 1 ? 's' : ''} ${k} core${k === 1 ? '' : 's'} and ${m.toFixed(1)} GiB`;
 }
 function renderResourcePane() {
   const r = state && res(resourceKey);
@@ -1843,7 +1865,7 @@ async function loadSettings() {
 // General keeps what is of the whole Bosun (#189); each machine's slots, what it keeps back and its warnings are its
 // backend's, under Backends; Claude's budget and its warning are under Models.
 const SETTING_GROUPS = [
-  ['What a job needs', 'The memory and cores each kind of job declares, on whichever machine it runs. A build\'s memory is also its cap.',
+  ['What a job needs', 'The memory and cores each kind of job declares, on whichever machine it runs. A build\'s memory is also its cap. A session\'s and a planner round\'s cores may be a fraction (0.25 a step): they wait on the model, and their builds run in the builds queue.',
     ['builds_memory_gb', 'builds_cores', 'sessions_memory_gb', 'sessions_cores', 'plans_memory_gb', 'plans_cores']],
   ['Long-running jobs', 'A person\'s jobs that run until stopped, outside the slots (bosun run --detach): how many may run at once, each person and in all (0: none), and the memory cap of each, with no swap.',
     ['long_per_person', 'long_total', 'long_memory_gb']],
@@ -1862,11 +1884,14 @@ const SETTING_LABEL = (k) => WARN_LABEL[k] || k.replace(/_gb$/, ' (GiB)').replac
 // The sliders' ranges (#189), [least, top, step]: a top is widened to a value set over it. Memory and cores go up to the
 // host's (64 GiB and 16 cores where they are not known); a count of slots, as the backends' sliders.
 const RANGE = { warn_load_pct: [1, 200, 1], warn_available_pct: [1, 100, 1], warn_swapin_per_s: [0, 1000, 10], warn_claude_pct: [1, 100, 1], warn_wait_min: [1, 240, 1], long_per_person: [0, 8, 1], long_total: [0, 16, 1], claude_budget_5h: [1e6, 1e8, 1e6], claude_budget_7d: [1e7, 1e9, 1e7] };
+// The cores of a session or a planner round may be a fraction (#150): a quarter of a core a step, from a quarter; a
+// smaller one set in the file widens the bottom. Every other setting is whole.
 function settingRange(k, v, host) {
   const h = host || {}, least = k.startsWith('reserve_') ? 0 : 1;
   const r = RANGE[k] || (/_memory_gb$/.test(k) ? [least, Math.max(1, Math.floor(h.memory_gb || 64)), 1]
+    : ['sessions_cores', 'plans_cores'].includes(k) ? [0.25, Math.max(1, h.cores || 16), 0.25]
     : /_cores$/.test(k) ? [least, Math.max(1, h.cores || 16), 1] : [0, 8, 1]);
-  return { min: r[0], max: Math.max(r[1], v ?? r[0]), step: r[2] };
+  return { min: v != null && v > 0 ? Math.min(r[0], v) : r[0], max: Math.max(r[1], v ?? r[0]), step: r[2] };
 }
 // A switch, as the Backends section's: attrs names what it changes.
 function switchHtml(attrs, on, ro, label) {

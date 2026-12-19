@@ -18,6 +18,8 @@
 #                                       "outside the queues", a line for each wb start, claude or Ollama runner running
 #                                       on the host that no queue started: its command, running or suspended, since when,
 #                                       its memory, its terminal (a tmux session:window, an ssh terminal) and its pid.
+#                                       Where a queue has fewer slots than with none of them, a line says so and
+#                                       what they hold, as they are counted by what they use (#150).
 #                                       Under "long-running jobs", each person's (#143): running or not, since when, its
 #                                       backend, and while it runs its memory and CPU time; pinned where it is, restart
 #                                       where it restarts after a boot. Last, since when the host is up, and which jobs
@@ -436,6 +438,9 @@ show() {
   if [ "$queues" != builds ] && { [ -z "$states" ] || [ "$states" = running ]; }; then
     o=$(python3 "$WEB/outside.py" list | { if [ -n "$word" ]; then grep -F -- "$word"; else cat; fi; })
     [ -n "$o" ] && { echo; echo "outside the queues:"; printf '%s\n' "$o"; }
+    # Where a queue has fewer slots than with none outside, a line: what the sessions outside hold (#150), as they are
+    # counted by what they use (web/resources.py has the rule).
+    if [ -n "$o" ] && [ -z "$word" ]; then python3 "$WEB/resources.py" why | sed 's/^/  /'; fi
   fi
   # A person's long-running jobs (#143), outside the queues' slots: running or not, a line each, from their records.
   if [ "$queues" = "builds sessions plans" ] && [ -z "$states" ]; then

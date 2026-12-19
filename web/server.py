@@ -476,6 +476,12 @@ def outside_now(now):
         return OUTSIDE.last
 
 
+def outside_using(outs, now):
+    """The cores each session outside uses, by (pid, start), from what the server has seen of it over its passes (#150)."""
+    with _outside_lock:
+        return OUTSIDE.using(outs, now)
+
+
 def doing_now(jobs, now):
     """(what each running session and planner round does, by its window (watchbill:<label>); the heavy builds outside the
     builds queue), from the process table and tmux's panes as they are now (outside.py, #153). jobs: the builds queue's.
@@ -1110,21 +1116,28 @@ def box(job, median, now):
             'eta': job['start'] + median if f is not None else None}
 
 
-def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=(), outs=(), room=None, heavy=()):
+def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=(), outs=(), room=None, heavy=(), using=None):
     """Each resource: its capacity, what holds it now, what waits for it, and its warning where it is over a
     threshold of the settings (resources.py's warn_*; the host's from the last sample, its 5-minute load, and the
     swap-in rates of the last three samples). The host's
     memory and cores are held by the needs the jobs declare; Claude by the jobs that use it; each queue's slots by its
     running jobs; Ollama, a GPU and a HIL rig, where a job or a runner names them, by the jobs that use them
     (capacity 1). The sessions outside the queues (outs) hold memory, cores (but a suspended one), Claude, and a slot
-    of the sessions queue each; an Ollama runner outside, its memory and Ollama. room: the sessions' slots that fit beside
-    them. heavy: the heavy builds outside the queue (#153), each in a slot of the builds queue."""
+    of the sessions queue each; an Ollama runner outside, its memory and Ollama. The need of a session outside is what
+    it uses (#150): the resident memory of its tree, GiB, and the cores it uses (using, by (pid, start), as
+    outside.Tracker gives them). room: the sessions' slots that fit beside them. heavy: the heavy builds outside the
+    queue (#153), each in a slot of the builds queue."""
     mem_total, cpus = host()
     ref = lambda j: {'key': f"{j['queue']}/{j['id']}", 'queue': j['queue'], 'id': j['id'], 'label': j['label'],
                      'icons': j.get('icons', [])}
 
     def need(j, what):
         return conf[f"{j['queue']}_{what}"]
+    held = dict(zip(((o['pid'], o['start']) for o in outs if o['slot']), outside.held(outs, using)))
+
+    def used_by(o, what):
+        h = held.get((o['pid'], o['start']))
+        return None if h is None else round(h[0] if what == 'memory_gb' else h[1], 2)
     out = []
     total = last.get('mem_total') or mem_total
     avail = last.get('mem_available', total - last['mem_used'] if last.get('mem_used') is not None else None)
@@ -1134,7 +1147,7 @@ def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=(), 
              round(last['mem_used'] / res.GIB, 1) if last.get('mem_used') is not None else None),
             ('cores', 'Cores', 'cores', cpus, 'cores', last.get('load5'))):
         hold = [{**ref(j), 'need': need(j, what)} for j in running]
-        hold += [{**outside_ref(o), 'need': conf[f'sessions_{what}'] if o['slot'] else None} for o in outs
+        hold += [{**outside_ref(o), 'need': used_by(o, what)} for o in outs
                  if name == 'memory' or (o['slot'] and o['state'] == 'running')]
         warn = (res.warn_memory(avail, total, rates, conf)
                 if name == 'memory' else res.warn_cores(last.get('load5'), cpus, conf))
@@ -1812,12 +1825,13 @@ def collect():
         med = eta.role_median(roles, o['role']) if o.get('role') else None
         if med:   # an outside wb start: the bar and the ETA of a session, from its role's earlier runs (#109)
             o.update(median=med, eta=o['start'] + med, over=now - o['start'] > med)
-    holds = outside.held(outs, conf)
+    using = outside_using(outs, now)
+    holds = outside.held(outs, using)
     fit = res.tsp_slots(conf, mem_total, cpus, holds)
     samples = SAMPLES.series(24)
     fits_now = res.fits(conf, mem_total, cpus, holds)
     resources_ = resource_list(running, queued, sl, fit, conf, samples['last'] or {}, claude_use(conf, now), now,
-                               samples.get('recent') or (), outs, fits_now['sessions'], heavy)
+                               samples.get('recent') or (), outs, fits_now['sessions'], heavy, using)
     # The backends (#126), and the backend each running job is on: this machine's slots, where the file does not set
     # them, are what fits now.
     backends_, on = backends.page(running, conf, fits_now, BACKENDS_ROOT, this=ssh_host(),

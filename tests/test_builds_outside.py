@@ -383,7 +383,9 @@ class Script(unittest.TestCase):
         self.assertIn('OUTSIDE', self.function(self.js, 'backendCard'))
 
     def test_the_resources_pane_says_what_they_are(self):
-        self.assertIn('the builds queue did not start', self.function(self.js, 'resourceBody'))
+        # the facts of what runs outside a slots box are slotsOutsideFacts, which resourceBody adds (f7 of #183)
+        self.assertIn('slotsOutsideFacts(r, ', self.function(self.js, 'resourceBody'))
+        self.assertIn('the builds queue did not start', self.function(self.js, 'slotsOutsideFacts'))
 
 
 if __name__ == '__main__':

@@ -617,7 +617,10 @@ def main(argv):
         needs = [] if needs in ('-', '') else [w.strip() for w in needs.split(',') if w.strip()]
         c = res.read()
         mem, cores = res.host()
-        held = res.outside_held(c)
+        outs = len(outside_builds()) if kind == 'b' else 0
+        # A build on this machine alone, beside no heavy build outside, goes where task-spooler runs it: the slots it
+        # has were set by the watcher, so the sessions outside are not sampled again for it (#150, a second's wait).
+        held = [] if kind == 'b' and not outs and not load()[1] else res.outside_held(c)
         fit = res.fits(c, mem, cores, held)
         d = os.path.join(rt, 'backends')
         os.makedirs(d, exist_ok=True)
@@ -635,7 +638,6 @@ def main(argv):
             if not there:   # one backend, this machine: nothing to choose between, and nothing it lacks
                 needs = []
             where = placed(rt) if there else {}
-            outs = len(outside_builds()) if kind == 'b' else 0
             if kind == 'b':
                 running, where = beside(me, running, where, rt)
             # with no file, a build runs here when task-spooler starts it, as before, but beside a build outside the queue;
@@ -645,10 +647,10 @@ def main(argv):
             else:
                 b, why = choose(kind, me or kind + '?', on, needs, bs, recs if there or kind == 's' else {}, where, running, outs)
             if b is None:
-                if not there and held and kind == 's':
-                    why = (f'the host has no room for another session: {len(held)} outside the queue hold '
-                           f'{sum(m for m, _ in held)} GiB and {sum(k for _, k in held)} '
-                           f'core{"" if sum(k for _, k in held) == 1 else "s"}')
+                # the sessions outside are named only where they cost the sessions a slot (#150): else the slots are
+                # taken by the queue's own, as choose says
+                if not there and held and kind == 's' and fit['sessions'] < res.fits(c, mem, cores)['sessions']:
+                    why = f'the host has no room for another session: {res.holding(held)}'
                 print(why)
                 return 1
             if me and there:

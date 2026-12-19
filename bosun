@@ -1438,7 +1438,9 @@ watch() {
   done 3<<EOF
 $TL
 EOF
-  # A queued issue that is closed, or no longer assigned to the bot, leaves the queue before it starts.
+  # A queued issue that is closed, or no longer assigned to the bot, leaves the queue before it starts. Once it has
+  # left, the log has one line of a fixed form, "<label>: taken out of the queue (s<id>): <reason>", which the page
+  # shows in History as removed, with the reason (#91); one that could not be taken out is tried again on the next pass.
   # A running one is left running: bosun never stops a session; it says so once in the log.
   jobs "$S" | while read -r id state rest; do
     name=$(label_of "$state" "$rest")
@@ -1451,10 +1453,14 @@ EOF
       OPEN*) gone="$t_bot is no longer assigned to $t_repo#$n" ;;
       *) gone="$t_repo#$n is closed" ;;
     esac
-    if [ "$state" = queued ]; then
+    if [ "$state" = queued ] && [ "$dry" = 1 ]; then
       log "$name: taken out of the queue (s$id): $gone"
-      [ "$dry" = 1 ] || { q "$S" -r "$id" && python3 "$WEB/boot.py" end sessions "$id" dequeued &&
-        as_bot "$t_bot" issue comment "$n" -R "$t_repo" --body "[dequeued] $name was taken out of the queue on $(hostname -s), session s$id: $gone." > /dev/null; }
+      review_off "$name" "taken out of the queue"
+    elif [ "$state" = queued ]; then
+      q "$S" -r "$id" > /dev/null || continue
+      log "$name: taken out of the queue (s$id): $gone"
+      python3 "$WEB/boot.py" end sessions "$id" dequeued &&
+        as_bot "$t_bot" issue comment "$n" -R "$t_repo" --body "[dequeued] $name was taken out of the queue on $(hostname -s), session s$id: $gone." > /dev/null
       review_off "$name" "taken out of the queue"
     elif [ ! -e "$W/$name-s$id.unwanted" ]; then
       log "$name: $gone, but it is running (s$id); left running"

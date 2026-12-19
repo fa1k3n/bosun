@@ -16,6 +16,11 @@ const $ = (id) => document.getElementById(id);
 const now = () => Date.now() / 1000 + skew;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// How long a finished job ran: its run, else from its start to its end; none where it never started (a session taken
+// out of the queue, #91), so dur gives ''.
+function lengthOf(j) {
+  return j.run ?? (j.start != null && j.end != null ? j.end - j.start : null);
+}
 function dur(s) {
   if (s == null || isNaN(s)) return '';
   s = Math.max(0, Math.round(s));
@@ -1167,7 +1172,7 @@ const since = (t) => `<span data-since="${t}" class="tabular-nums"></span>`;
 function runningCells(x) {
   const j = x.j, on = onBackend(j, state && state.backends);   // a job on a backend over ssh names it (#126)
   const head = [kindTag(j.queue, j), activity(x) + (on ? ` <span title="It runs on the backend ${esc(on)}" class="ml-1 whitespace-nowrap rounded border border-slate-700 px-1 text-[10px] text-slate-400">on ${esc(on)}</span>` : '') + doingNote(j.doing), icons(j), modelCell(j)];
-  if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', tokensCell(j), loadCell(j, true), outcomePill(j)]);
+  if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(lengthOf(j))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', tokensCell(j), loadCell(j, true), outcomePill(j)]);
   if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
   return head.concat([since(j.start), barCell(j), etaCell(j), tokensCell(j), loadCell(j),
     (j.queue === 'outside' ? outsideMark(j) : j.question ? pill('waits for you', 'bg-amber-950 text-amber-300') : j.idle ? pill('idle', 'bg-orange-950 text-orange-300') : j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
@@ -1191,7 +1196,7 @@ function historyCells(x) {
   const j = x.j, head = [kindTag(j.queue, j), activity(x), icons(j)];
   if (x.where === 'running') return head.concat(['', since(j.start), pill('running', 'bg-sky-950 text-sky-300'), '', '', loadCell(j), '']);
   if (x.where === 'queued') return head.concat(['', '', pill('queued', 'bg-slate-800 text-slate-400'), '', '', '', '']);
-  return head.concat([at(j.end), `<span class="tabular-nums">${dur(j.run ?? (j.end - j.start))}</span>`, outcomePill(j), whyCell(j), tokensCell(j), loadCell(j, true), prLink(j.pr)]);
+  return head.concat([at(j.end), `<span class="tabular-nums">${dur(lengthOf(j))}</span>`, outcomePill(j), whyCell(j), tokensCell(j), loadCell(j, true), prLink(j.pr)]);
 }
 // ---- Waits for you (#83): every finished session that stopped for the owner, until its piece moves on (server.py's
 // for_you works it out each time). A row: the session, its decision in one line, a link to the comment or the pull
@@ -3115,6 +3120,7 @@ function endingOf(j) {
     if (exit) return { kind: 'failed', tone: 'red', verb: 'failed', word: `failed (exit ${exit})` };
     return { kind: 'done', tone: 'neutral', verb: 'done', word: 'done' };
   }
+  if (/^removed: /.test(j.outcome || '')) return { kind: 'done', tone: 'amber', verb: 'removed', word: 'removed' };   // taken out of the queue (#91)
   if (/stopped by the owner/.test(j.outcome || '')) return { kind: 'done', tone: 'amber', verb: 'stopped', word: 'stopped' };
   if (exit || (j.exit == null && killed)) return { kind: 'failed', tone: 'red', verb: 'failed', word: `failed (${killed ? j.outcome : 'exit ' + exit})` };
   if (j.waits != null || /waits for the owner/.test(j.outcome || '')) return { kind: 'done', tone: 'red', verb: 'waits for you', word: 'waits for you' };

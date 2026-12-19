@@ -431,7 +431,7 @@ class Row(unittest.TestCase):
         js = cls.js = read('app.js')
         stubs = ''.join(f'const {n} = () => "{n}";\n' for n in (
             'activity', 'icons', 'onBackend', 'since', 'barCell', 'etaCell', 'modelCell', 'tokensCell', 'loadCell', 'doingNote',
-            'dur', 'at', 'whyCell', 'prLink', 'outcomePill', 'badge'))
+            'dur', 'at', 'whyCell', 'prLink', 'outcomePill', 'badge', 'lengthOf'))
         def part(take, name):   # one the script lacks fails the tests that run it, each on its own
             try:
                 return take(js, name)

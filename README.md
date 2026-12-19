@@ -255,6 +255,19 @@ Ollama, a GPU or a HIL rig where a runner's `uses:` names them (capacity 1). A p
 missing: a build 6 GiB and 4 cores (`builds_memory_gb`, `builds_cores`), a session 2 GiB and 1 core, a planner round 2 GiB
 and 1 core (`sessions_…`, `plans_…`); the host keeps back 4 GiB and 1 core (`reserve_memory_gb`, `reserve_cores`).
 
+**Of the whole Bosun, or of one machine** (#189). What a job needs, the pool of long-running jobs, the warning of a job
+waiting for a slot and Claude's budget and warning are of the whole Bosun, and stay in this file. What a machine keeps
+back, its slots and its warnings for the load, the memory available and the swapping are its own: they are set on its
+backend (`<name>.reserve_memory_gb`, `.reserve_cores`, `.sessions`, `.builds`, `.plans`, `.warn_load_pct`,
+`.warn_available_pct`, `.warn_swapin_per_s` in `~/.config/bosun/backends`, see Backends). This machine's, where its
+backend has none, are the keys of this file that held them before (`reserve_…`, `<queue>_slots`, `warn_…`), so an
+install of before works as it did, with no migration; `bosun backend set` of one on this machine moves it to its backend,
+and clears that key here. With no backends file they stay here: `bosun backend set` of this machine's own writes them
+here and makes no backends file, which would turn on the placement by backends (a key of the backends alone, as `has`,
+still writes the file, as before). `POST /api/settings` of one of them is saved here where no backend in the file is this
+machine, and refused (400, naming its backend and `POST /api/backend/set`) where one is, as it would not hold.
+`web/resources.py` reads them so for all that fits the slots and warns.
+
 **The slots** are what fits: each queue has one, then a slot more is given to each queue in turn (builds, sessions,
 plans) while every slot's need still fits in the host less its reserve, in memory and in cores. A queue is never left
 with none. `builds_slots`, `sessions_slots` or `plans_slots` sets a count by hand, which holds over what fits. The
@@ -271,7 +284,16 @@ more. `python3 web/resources.py slots` says what fits here.
 such a command: it keeps only those fields, in `/var/tmp/bosun/claude-limits.json`, and prints them. A person puts it in
 their own Claude Code settings, `"statusLine": {"type": "command", "command": "bosun statusline"}`; Bosun writes no
 settings of Claude's. Until a session has, the dashboard counts the tokens of
-the last 5 hours and 7 days from the transcripts against a budget (`claude_budget_5h`, `claude_budget_7d`).
+the last 5 hours and 7 days from the transcripts against a budget (`claude_budget_5h`, `claude_budget_7d`), and says
+the line to set.
+
+The figure is of when a status line last wrote it, and only a session that shows a status line does (one run with
+`claude -p` shows none), so the dashboard says its age beside it, "as of 12 minutes ago" (#188). Past an hour it is
+grey, with the time it is from, "as of Sat 11:59, 4 days ago", never shown as now: its per cent does not warn, and the
+chart of Claude's use takes no sample of it. Where no status line has written it for a day, `bosun watch` says so once
+in its log, with the line to put in Claude Code's settings, and says it again only when that changes; with no file at
+all, the day counts from the pass that first found none (a file that holds no time and no window is as none). Once a
+kept figure is over a day old, Claude on the dashboard has a yellow "!" saying the same.
 
 **Warnings.** A resource over its threshold is marked on the dashboard with a "!" in a yellow badge, red at or past
 100 % (the load at or over the cores, memory under 5 % available, Claude's limit reached), with a tooltip saying what is
@@ -280,19 +302,40 @@ of them (`warn_load_pct`); memory when available (`MemAvailable`) is under 15 % 
 when pages are swapped back in faster than 100 a second over each of the last two samples, so that one spike does not
 warn (`warn_swapin_per_s`, from `pswpin` of `/proc/vmstat`). The amount of swap in use does not warn: on zram it holds
 idle pages, harmless where they sit. `warn_memory_pct` and `warn_swap_gb`, of before, are ignored where a file still has
-them; Claude when the 5-hour window or the week is over 80 % (`warn_claude_pct`); a queue when a job has waited
+them; Claude when the 5-hour window or the week is over 80 % (`warn_claude_pct`), or when no status line has
+written its use for a day (#188); a queue when a job has waited
 longer than 30 minutes for a slot, from when it was queued (`warn_wait_min`). A warning only shows: it starts and stops nothing.
 
 **Sessions outside the queues** (#66). A `wb start <role> <plan>` or a `claude` run by hand, or an Ollama runner, holds
 memory, cores and Claude like a job of the queues, so Bosun finds them: in the process table, `/proc`, and nowhere else
-(no record of `wb` and no transcript is read; `web/outside.py`). A process is a queue's, and not outside, where it or a
+(no record of `wb` is read; `web/outside.py`). A process is a queue's, and not outside, where it or a
 parent of it is a running job of a queue (`tsp -p`), or where its terminal is a pane of a window Bosun made for a running
 session or planner round (one left open after its round ended is no running one's, #173; a window here of the name of
 one placed on a backend over ssh is not its, as its window is there, #147). Of a tree, only its top is a session: a `claude` under a `wb start` is that wb's, and its
-memory counts in it. Each is shown under Running, as **outside the queue**: its command, since when, its memory (the
-resident memory of its tree), its terminal (its tmux `session:window`, "an ssh terminal", or the terminal), and its
-state, running or **suspended** (state `T`, as after Ctrl-Z), with since when where the dashboard saw it stop. There is
-no Stop for them: they are not Bosun's to stop. `bosun` lists them too, under "outside the queues".
+memory counts in it. `bosun` lists them too, under "outside the queues".
+
+**Each is a row of Running** (#179), among the queues' jobs and in the same columns, as a session's row: its kind, `plan`
+for a `wb start planner`, `session` for another role, a `claude` or an Ollama runner, with a tag **outside** beside it, as
+no queue holds it; its activity, the plan's name and the role (`821-status-says-what · planner`), else its command, and
+`pid <pid>`; its model and tokens; its time, against its median, and its ETA (below); and its load line (#159, #162),
+sampled from its pid as a build's is from task-spooler's. Its model and tokens are those of its transcript, matched as a
+job's are (#170, Tokens below) in the folder its `claude` runs in alone, and from that claude's start (a `wb start` may
+take minutes before it starts one): `outside.py` reads both in the process table (`/proc/<pid>/cwd` of the first `claude`
+of its tree; before there is one, the `wb start`'s own folder and start; `outside.py` reads no transcript itself, the
+server does). A run whose folder cannot be read has no tokens, rather than another session's. There is no Stop for it: it is not
+Bosun's to stop, and the cell says **outside**, and **suspended** before it (state `T`, as after Ctrl-Z), with since
+when where the dashboard saw it stop, and its warnings (below). A click opens its pane, as a session's: its state, its
+command, its terminal (its tmux `session:window`, "an ssh terminal", or the terminal), its pid, its folder, its memory
+(the resident memory of its tree), its load and its tokens by model. The filter takes it by its kind and by the word
+`outside`. An outside `wb start` that ended goes into **History**, marked outside as in Running, with the same activity,
+from the watcher's log of it (below): from its start to the watcher's pass that no longer saw it, so up to a pass late;
+its exit is not known, and its outcome is "ended". Its tokens are those of the transcript in the folder and from the
+start of its claude that the log kept; a run logged before the log kept them has none. Its load line is kept as a
+session's is (#166). A run is its pid and its start: its row and its pane are `outside/<pid>@<start>`
+(`/api/job/outside/<pid>@<start>`), so a pid used again is another row. Of the runs that ended, only those History can
+still hold (the newest 300) are matched and sent. A row outside the queues gives no notice (Notices below): no queue
+started it, and an Ollama runner comes and goes at each load of a model. A `claude` or an Ollama runner run by hand is
+not logged, and leaves no entry. The resource boxes show each as taken ("outside"), and a click on one opens its pane.
 
 A `claude` in a window named `delegate`, or with `BOSUN_SESSION=delegate`, is outside the queues as any other: the First
 Mate left Bosun (#143), and Bosun no longer marks its session. A process under a person's long-running job's unit (its
@@ -300,8 +343,15 @@ cgroup, `/proc/<pid>/cgroup`) is that job's, and not outside the queues (see Lon
 
 An outside `wb start <role> …` has the bar "of its median" and an ETA, as a session has (#109), from the median length
 of that role's earlier runs as Bosun has seen them. The watcher's pass logs a line when it first sees one, `outside: wb
-start planner <plan> (pid <pid> from <start>): seen`, and one when it no longer sees it, `…: ended; planner ran
-<seconds>s`, the time from its first sight; a run under 5 minutes did no work and is left out. With fewer than three
+start planner <plan> (pid <pid> from <start>): seen`, once it sees its `claude`, `…: its claude from <start> in
+<folder>` (#179, for its tokens in History; a folder with a line break in its name is not logged, and that run has no tokens), and one when it no longer sees it, `…: ended; planner ran
+<seconds>s`, the time from its first sight. The command is the `wb start` up to its plan, options before its role and
+all, each word quoted as a shell would take it, so that a value of several words (`--needs_person 'a text'`) is one word
+again when it is read for History's activity and the role of the `ended` line, as Running reads the process table; an
+option longer than 40 characters, with its value, is cut with …, but never the role and plan, and a line break in a
+word is logged as a space, so that no value makes a line of its own. A line logged before the words were quoted is read
+at its spaces, as it was. A run under 5 minutes did no work and is left out of the median (History
+has it). With fewer than three
 runs of a role there is no bar and no ETA. Other outside commands (a `claude`, an Ollama runner) have none.
 
 They are counted. Each session outside takes a slot of the sessions queue, shown taken ("outside") in the resource
@@ -355,6 +405,9 @@ laptop.available=reachable always: it should answer; reachable: asleep or away, 
 laptop.has=gpu-free        the owner's words, beside what its check finds
 laptop.checkouts=/var/tmp  its checkout of the repository is <checkouts>/watchbill
 laptop.drain=1             what runs there finishes; nothing new is sent
+nuc.plans=1                this machine's planner rounds' slots: the plans queue is its (#189)
+nuc.reserve_memory_gb=4    what it keeps back, memory and cores (reserve_cores)
+nuc.warn_load_pct=90       its warnings: the load (% of its cores), warn_available_pct, warn_swapin_per_s
 ```
 
 With no file there is one backend: this machine, named by its short host name, available always, its slots those of
@@ -445,7 +498,10 @@ bosun backend                          one a line: name, reached by, state, sess
 bosun backend add <name> <user@host>   appended with sessions 1, builds 0, available reachable, checkouts /var/tmp,
                                        then checked; refused where the name is there (exit 1). The first write of the
                                        file puts this machine first, so it keeps its work
-bosun backend set <name> key=value…    sessions, builds, build_memory_gb, available, has, checkouts, host, drain; an
+bosun backend set <name> key=value…    sessions, builds, plans (this machine's), build_memory_gb, available, has,
+                                       checkouts, host, drain, reserve_memory_gb, reserve_cores, warn_load_pct,
+                                       warn_available_pct, warn_swapin_per_s; an empty value of a slot count, what it
+                                       keeps back or a warning unsets it (this machine's slots: what fits again); an
                                        unknown key, value or backend is refused (exit 2)
 bosun backend drain <name>             drain=1; bosun backend set <name> drain=0 undoes it
 bosun backend check <name>             check it now and say what holds; exit 1 where it is not online
@@ -463,12 +519,17 @@ bosun backend remove <name>            refused while a job runs there (exit 1)
 - `check`: its latest check, `{t, reachable, wb, matches, os, load, cores}`, or null before the first
 - `state`: `online`, `asleep`, `drained`, `wb differs` or `unchecked`
 - `jobs`: the running sessions and builds placed there, each `{queue, id, label}`
+- its own (#189): `plans`, `{slots, used}` of the plans queue on this machine's (null on another); `what_fits`, which of
+  this machine's `sessions`, `builds` and `plans` are what fits rather than set by hand (none on another); `reserve`,
+  `{memory_gb, cores}`; `warn`, `{load_pct, available_pct, swapin_per_s}`; `warning`, its load at its latest check over
+  its `load_pct` (`{level, text}`, as a resource's), or null
 
 and each row of `running` has `backend`, the name of the backend it runs on (a planner round, the one it was placed on,
 #147; one from before, this machine's). A round placed on a backend is in its `jobs`, with `queue` `plans`, and counts in
 its `sessions` used.
 `POST /api/backend/<add|set|drain|check|remove>`, with the token as Stop has it, runs `bosun backend` with a JSON body:
-`{"name": …}`, with `"host": "user@host"` for add and `"set": {key: value, …}` for set. Anything else is refused.
+`{"name": …}`, with `"host": "user@host"` for add and `"set": {key: value, …}` for set (an empty value unsets one of
+its slots, what it keeps back or a warning). Anything else is refused.
 
 ## Trackers
 
@@ -837,7 +898,7 @@ so it asks no network.
 
 In the middle, three groups by when, each holding every kind of activity (session, planner round, build), each row
 tagged with its kind: **Running** (time against the median of its label, orange past it, the ETA, and the job's model,
-tokens and load), **Queued** (queued and held, in the order they start), and **History** (finished,
+tokens and load; the sessions outside the queues among them, tagged outside, #179), **Queued** (queued and held, in the order they start), and **History** (finished,
 with why a failed job failed; a session ended on a report that waits for the owner is marked
 **waits for you**, with the report's first lines on hover). The history holds the newest `BOSUN_KEEP` (50) finished jobs of each queue,
 as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
@@ -927,7 +988,7 @@ since then:
   it ended before Bosun kept the load, has a dash, which says so on hover.
 
 **The load of a job** (`web/load.py`, #159) is that of its own processes: what runs under its window's shell, under the
-pid task-spooler gives for a build, or under the caller of a `bosun run`, with every process of a systemd scope it
+pid task-spooler gives for a build, under the caller of a `bosun run`, or under the pid of a session outside the queues (#179), with every process of a systemd scope it
 entered on the way (a build's cap, a window's own scope), so that a container's processes count too. A container podman
 started outside all of these is found by the name in the environment of its `conmon`: `BOSUN_JOB=b<id>`, which `bosun
 run-build` gives a build's processes, `BOSUN_JOB=s<id>` of a `bosun run`, or `BOSUN_SESSION=<label>` of a session's
@@ -1043,7 +1104,7 @@ the corner (bottom right; along the bottom on a phone): `issue-771 queued`, `b11
 corner only where a fault of the machine ended it (killed, out of memory, timed out, could not run, or ended abnormally,
 as with `ssh`'s 255 where it loses a backend), and is else in the bell alone, queued, stopped, done or `failed (exit
 101)`. A notice closes by itself after 5 seconds (a failure 10), or on its ×, and waits while the pointer is over it; a
-click on its words opens the row's pane. Red is a failure (a build's fault of the machine, or in the bell its exit other
+click on its words opens the row's pane. A session outside the queues gives none, as it starts or ends (#179). Red is a failure (a build's fault of the machine, or in the bell its exit other
 than 0, a session's or planner round's exit other than 0) and a session that ends waiting for you, amber a job the owner
 stopped, neutral the rest; the words say the same. At most three show at once; more in one moment become one per queue
 and outcome (`4 sessions done`). The first load gives none; after the stream was lost, what came meanwhile is one notice
@@ -1077,6 +1138,19 @@ on by itself, and each gets every one:
    screen may ask.
 4. Settings → Notifications, the button **Turn on notifications**, and allow them where the browser asks. The token is
    asked for once, and not at all of an owner logged in through Cloudflare Access. Where a browser cannot, its private window for one, the section says why.
+
+**A phone by a QR code** (#189). In a browser that keeps the token, not on a phone or a tablet (an iPhone's or iPad's, or
+any whose pointer is a finger alone, Android's too), Settings → Notifications shows a QR
+code of a pairing link (as Pair a device, #168: good for 5 minutes and once, a new one a tap away when it is out of
+time; its limits are those of Pair a device above). The phone's camera opens the page at the same address, with
+`&notifications` after the code: the page takes the code out of the address, keeps the token, opens Settings →
+Notifications and says that the device is paired, with the button **Turn on notifications**, the last tap. Open the page
+on the desk at its HTTPS address first, so that the link is one. On an iPhone or iPad Safari gives a page no push, and
+the app on the Home Screen keeps its own storage, apart from Safari's. So Safari, paired, shows under Settings →
+Notifications a pairing code for the app, made as the link's (good for 5 minutes and once, a new one a tap away), with
+Copy. Then Share, Add to Home Screen, open Bosun from there: its Settings → Notifications, with no token, asks to
+**Paste the pairing code**, which gives the app the token (`POST /api/pair`, the code in its body alone, never in an
+address); and the last tap is **Turn on notifications**.
 
 **Turn off** there ends it for that browser alone; the watcher's next push to it is answered as gone, and the server
 forgets it. Clearing the site's data, or removing the app from the home screen, does the same.
@@ -1188,20 +1262,28 @@ readable there.
 what waits for it, its warning, and its use over time (1 hour, 24 hours, 7 days): for the cores the load, its 5-minute
 average as the kernel gives it with the 1-minute as a thin line, against the cores; for memory, used and available
 against the total, and under it the pages swapped in a second against the warning's threshold (a sample of before the
-rate was kept has none: the line starts at the second sample that has it). **The settings** (`#settings`) show the needs, the reserve, the slot counts (with what fits), Claude's budget
-and the thresholds of the warnings. A session's median is its label's, as the ETA's; a
+rate was kept has none: the line starts at the second sample that has it). **The settings** (`#settings`) are in
+sections by what they are about (#189), each field a slider with its count or a switch, as Backends draws them, and
+each change saved as it is made, with the token: **General** keeps what is of the whole Bosun, what each kind of job
+needs, the pool of long-running jobs, the warning of a job waiting for a slot, and the version; **Models**
+(`#settings/models`) Claude's budget for 5 hours and 7 days (a switch: off, no budget) and the warning of Claude's use;
+each machine's slots, what it keeps back and its warnings are on its backend's card, under Backends. A session's median is its label's, as the ETA's; a
 build's is that of the builds of its kind that ended well (its label's last part, numbers as `#`); a planner round's,
 that of the rounds that ended. A box with no median does not fill.
 
-**Backends** (#126). The settings have a list of sections on the left: General (all of the above), Backends
-(`#settings/backends`) and Trackers (`#settings/trackers`, see Trackers above); on a phone the list is a row above, and Backends puts its cards over the settings. Backends has
+**Backends** (#126). The settings have a list of sections on the left: General, Backends
+(`#settings/backends`), Models, Trackers (`#settings/trackers`, see Trackers above) and Notifications; on a phone the list is a row above, and Backends puts its cards over the settings. Backends has
 a card for each backend, in the file's order: its name, "Bosun runs here" on this machine's, "when reachable" where it
 is available only then, how it is reached and its `wb`, its state with a dot (online with its load over its cores;
 asleep with the time of its check, the card ghosted; drained; wb differs; unchecked), its sessions and builds in use
 over their slots as small boxes (builds "off" where it runs none, with a build's memory where it runs them), and what it
 has. A click on a card chooses it, outlined, and its settings show beside the cards: its name (a backend is not
 renamed), reached by (this machine, or SSH to `user@host`), runs (a toggle for sessions and one for builds: off is 0
-slots), its session slots and build slots as sliders with the count, available (always, or when reachable), has (what
+slots), its session slots and build slots as sliders with the count (on this machine's, its plan slots too, and beside
+each a switch **What fits**: on, the slider shows the count that fits and is not set; off, the count is set by hand),
+**Kept back** (its memory and cores, as sliders), **Warnings** (the 5-minute load as a share of its cores, the memory
+available, the pages swapped in a second, as sliders; over SSH only its load is read, at each check, and it warns on its
+card with the "!" of a resource), available (always, or when reachable), has (what
 its check found, and the owner's words, with + add and a × on each), its checkouts' folder, and its `wb` against the pin.
 Check now, Drain (Undrain where it is drained) and Remove (asked first; refused by `bosun` while a job runs there, and the
 refusal is shown) are under them; "+ Add a backend" asks a name and `user@host`. Each change runs `bosun backend` on the
@@ -1228,7 +1310,9 @@ the dashboard reads only `timestamp`, `sessionId`, `message.model` and `message.
 reads, output). It never keeps, logs or serves the content of a message, a tool's input or output, or any other field. A
 transcript is a job's when it began within 2 minutes after the job's start (of a session known from the watcher's log
 alone, whose start there is late, 2 minutes before it too), in the folder the job works in: the one its command begins
-by going to (`cd <folder> && …`, as a tracker's command does), and the checkout for a planner round. A command with no
+by going to (`cd <folder> && …`, as a tracker's command does), the checkout for a planner round, and for a session
+outside the queues the folder its `claude` runs in, from that claude's start, as the process table says them, and once it
+ended as the watcher's log kept them (one whose folder is not known has none, #179). A command with no
 `cd` has the checkout's transcripts first, then any other's; where the folder cannot be told (a `cd` to a variable, a
 second `cd` or `pushd`, a session known from the log alone), every folder is looked in. Of two jobs started together in
 one folder, the first has the transcript that began first. A session on a backend over SSH has its transcript there, so
@@ -1282,8 +1366,8 @@ the lead time, per milestone, the 15-minute cache of the project), who may act w
 made in the test and a stand-in for the team's, and all that must refuse one; a pairing code; its QR code, held against
 libqrencode's and read back by a reader of the tests' own), the notifications, and those others ask for (sent to a
 stand-in push service on `127.0.0.1`, never the network; the signature checked against its public key, which needs
-`python3-cryptography`), the sessions and heavy builds outside the queues and what a session does (on a process table
-of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), its database (`BOSUN_DB`, always in a folder of the tests' own: the lines and samples written and read back, a restart, an id used again, the thinning, a file that is lost, corrupt, locked or full), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a planner round (#147), a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
+`python3-cryptography`), the sessions and heavy builds outside the queues and what a session does, and a session outside as a row of Running
+with no Stop and its entry in History (on a process table of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), its database (`BOSUN_DB`, always in a folder of the tests' own: the lines and samples written and read back, a restart, an id used again, the thinning, a file that is lost, corrupt, locked or full), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a planner round (#147), a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list, what Settings → Notifications says and does) and its
 service worker, with stand-ins of a browser, run in node where it is installed; `bosun` itself

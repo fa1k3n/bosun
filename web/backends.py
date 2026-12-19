@@ -16,7 +16,16 @@ The file is ~/.config/bosun/backends (BOSUN_CONFIG for the folder), key=value li
   <name>.checkouts=<folder>    where its checkout of the repository is, <folder>/watchbill (over ssh /var/tmp);
                                this machine's is BOSUN_CHECKOUT
   <name>.drain=1               what runs there finishes; nothing new is sent
+  <name>.plans=<n>             this machine's slots for planner rounds, 0 to 16, as the plans queue is its (what fits)
+  <name>.reserve_memory_gb=<n>, <name>.reserve_cores=<n>
+                               what it keeps back for itself (4, 1)
+  <name>.warn_load_pct=<n>, <name>.warn_available_pct=<n>, <name>.warn_swapin_per_s=<n>
+                               its warnings: the 5-minute load over this per cent of its cores (90), the memory available
+                               under this per cent (15), pages swapped in a second over this (100); see resources.py
 With no file there is one backend, this machine, named by its short host name, as Bosun was before backends.
+This machine's slots, what it keeps back and its warnings (#189) are its backend's where it sets them, else the keys of
+the resources file that held them before (resources.py's read); a change of one with bosun backend set moves it here,
+and clears that key there. With no file they are set there, and no file is made: it would turn on the placement. An empty value (sessions=) unsets one: this machine's slots are then what fits.
 
 What holds of a backend is its latest check, a record $BOSUN_ROOT/backends/<name>/check-<epoch>.json, written once and
 never changed; where a job was placed, a record $BOSUN_ROOT/backends/placed/<s|b|p><id>.<epoch> holding the backend's name.
@@ -55,7 +64,9 @@ NAME_RE = re.compile(r'^[a-z0-9-]+$')
 HOST_RE = re.compile(r'^([A-Za-z0-9._-]+@)?[A-Za-z0-9._-]+$')
 WORD_RE = re.compile(r'^[A-Za-z0-9._ -]+$')
 FOLDER_RE = re.compile(r'^/[A-Za-z0-9._/-]*$')
-KEYS = ('host', 'sessions', 'builds', 'build_memory_gb', 'available', 'has', 'checkouts', 'drain')
+KEYS = ('host', 'sessions', 'builds', 'plans', 'build_memory_gb', 'available', 'has', 'checkouts', 'drain',
+        'reserve_memory_gb', 'reserve_cores', 'warn_load_pct', 'warn_available_pct', 'warn_swapin_per_s')
+OWN = ('reserve_memory_gb', 'reserve_cores', 'warn_load_pct', 'warn_available_pct', 'warn_swapin_per_s')   # of a machine (#189)
 CHECK_EVERY = 600   # seconds: a check older than this is due
 SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5']
 KIND = {'s': 'sessions', 'b': 'builds'}
@@ -102,8 +113,10 @@ def this_host():
 def refusal(key, v):
     """Why a value is refused for a key; None where it is good."""
     v = str(v).strip()
-    if key in ('sessions', 'builds'):
+    if key in ('sessions', 'builds', 'plans'):
         return None if v.isdigit() and int(v) <= res.MAX_SLOTS else f'{key}: a whole number, 0 to {res.MAX_SLOTS}'
+    if key in OWN:
+        return res.refusal(key, v) if v else f'{key} needs a value'
     if key == 'build_memory_gb':
         return None if v.isdigit() and int(v) >= 1 else f'{key}: a whole number, at least 1'
     if key == 'available':
@@ -118,6 +131,14 @@ def refusal(key, v):
     if key == 'drain':
         return None if v in ('0', '1') else f'{key}: 0 or 1'
     return f'no key {key} ({", ".join(KEYS)})'
+
+
+def set_refusal(key, v):
+    """Why a value is refused for a key in bosun backend set; None where it is good. An empty value unsets a machine's
+    slots, what it keeps back or a warning of its (#189): then this machine's are what fits, or the resources' of before."""
+    if str(v).strip() == '' and (key in res.MACHINE):
+        return None
+    return refusal(key, v)
 
 
 def parse(text):
@@ -144,6 +165,17 @@ def load(p=None, this=None):
             return parse(f.read()), True
     except OSError:
         return [(this or this_host(), {'host': 'local'})], False
+
+
+def home_entry(p=None):
+    """(name, {key: value}) of this machine's backend in the file, the first that is this machine; None where there is
+    no file, or none in it is this machine."""
+    try:
+        with open(p or path(), encoding='utf-8') as f:
+            entries = parse(f.read())
+    except OSError:
+        return None
+    return next(((n, r) for n, r in entries if is_local(r)), None)
 
 
 def write(p, entries):
@@ -178,6 +210,10 @@ def resolve(entries, c, fit):
         b['checkouts'] = raw.get('checkouts') or (None if local else '/var/tmp')
         b['checkout'] = (b['checkouts'].rstrip('/') + '/watchbill') if b['checkouts'] else checkout()
         b['drain'] = raw.get('drain') == '1'
+        # what it keeps back and its warnings (#189): this machine's as read for it (its backend's, else the resources'
+        # of before, resources.py's read); another's, its own, else the defaults
+        for k in OWN:
+            b[k] = c[k] if local else int(raw[k]) if k in raw else res.KEYS[k][0]
         b['set'] = set(raw)
         out.append(b)
     return out
@@ -455,7 +491,17 @@ def page(running, c, fit, rt, this=None, outs=()):
             'has': {'found': found(rec), 'added': list(b['has'])},
             'checkouts': b['checkouts'], 'checkout': b['checkout'],
             'check': None if rec is None else {k: rec.get(k) for k in ('t', 'reachable', 'wb', 'matches', 'os', 'load', 'cores')},
-            'state': state(b, rec), 'jobs': mine})
+            'state': state(b, rec), 'jobs': mine,
+            # its own (#189): the plans queue's slots, this machine's; which of its slots are what fits; what it keeps
+            # back; its warnings, and the load's at its latest check against its own
+            'plans': {'slots': fit.get('plans'), 'used': sum(1 for j in running if j['queue'] == 'plans')}
+            if b['name'] == home(bs) else None,
+            'what_fits': [q for q in res.QUEUES if c[f'{q}_slots'] is None] if b['name'] == home(bs) else [],
+            'reserve': {'memory_gb': b['reserve_memory_gb'], 'cores': b['reserve_cores']},
+            'warn': {'load_pct': b['warn_load_pct'], 'available_pct': b['warn_available_pct'],
+                     'swapin_per_s': b['warn_swapin_per_s']},
+            'warning': res.warn_cores(rec.get('load'), rec.get('cores'), b)
+            if rec and rec.get('reachable') else None})
     return out, on
 
 
@@ -482,6 +528,20 @@ def said(b, rec):
         if rec.get('load') is not None and rec.get('cores'):
             line += f', load {rec["load"]:g} on {rec["cores"]} cores'
     return line + ('; drained' if b['drain'] else '')
+
+
+def moved(new):
+    """This machine's own, set on its backend (#189): the keys of the resources file that held them before are cleared
+    where the file has them, so that they no longer hold. The rest of that file is left as it is."""
+    keys = {res.MACHINE[k] for k in new if k in res.MACHINE}
+    try:
+        with open(res.path(), encoding='utf-8') as f:
+            held = {k.strip() for k, _, v in (ln.partition('=') for ln in f.read().splitlines()
+                                             if not ln.lstrip().startswith('#')) if v.strip()}
+    except OSError:
+        return
+    if keys & held:
+        res.write(res.path(), {**res.read_file(), **{k: None for k in keys & held}})
 
 
 def check_one(b, rt, now=None):
@@ -674,9 +734,12 @@ def main(argv):
         return 2
     if word == 'set':
         new = {}
+        here = next((n for n, r in entries if is_local(r)), None) == name
         for kv in args[1:]:
             k, sep, v = kv.partition('=')
-            why = refusal(k, v) if sep else f'{kv}: key=value'
+            why = set_refusal(k, v) if sep else f'{kv}: key=value'
+            if not why and k == 'plans' and not here:
+                why = "plans: the plans queue is this machine's"
             if why:
                 print(f'bosun backend set: {why}', file=sys.stderr)
                 return 2
@@ -684,9 +747,26 @@ def main(argv):
         if not new:
             print(usage, file=sys.stderr)
             return 2
-        entries[i][1].update(new)
+        if not there and all(k in res.MACHINE for k in new):
+            # no file of backends: this machine's own stay in the resources file, where they were, and no file is
+            # made, which would turn on the placement by backends (the review of #192)
+            r = res.read_file()
+            for k, v in new.items():
+                r[res.MACHINE[k]] = res.value(res.MACHINE[k], v) if v else None
+            res.write(res.path(), r)
+            print(f'set {name} {" ".join(f"{k}={v}" for k, v in new.items())}'
+                  f'{" (what fits)" if any(not v and k in res.QUEUES for k, v in new.items()) else ""} in {res.path()}')
+            return 0
+        for k, v in new.items():
+            if v:
+                entries[i][1][k] = v
+            else:
+                entries[i][1].pop(k, None)
         write(p, entries)
-        print(f'set {name} {" ".join(f"{k}={v}" for k, v in new.items())} in {p}')
+        if here:   # this machine's own are its backend's now (#189): the resources' of before no longer hold
+            moved(new)
+        print(f'set {name} {" ".join(f"{k}={v}" for k, v in new.items())}'
+              f'{" (what fits)" if here and any(not v and k in res.QUEUES for k, v in new.items()) else ""} in {p}')
         return 0
     if len(args) != 1:
         print(usage, file=sys.stderr)

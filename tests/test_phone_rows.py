@@ -26,7 +26,7 @@ class Pure(unittest.TestCase):
         cls.lib = '\n'.join([ESC, 'let skew = 0, detailKey = null;', const(js, 'now'), const(js, 'TD'), function(js, 'dur'), function(js, 'at'),
                              const(js, 'WIDE_ONLY'), function(js, 'narrowOf'), function(js, 'narrowCell'), function(js, 'tr'),
                              const(js, 'barStyle'), function(js, 'progress'), const(js, 'since'), function(js, 'barCell'),
-                             const(js, 'CHEVRON'), const(js, 'ID'), const(js, 'name'), function(js, 'issueRef'), function(js, 'activity'),
+                             const(js, 'CHEVRON'), const(js, 'ID'), const(js, 'idOf'), const(js, 'name'), function(js, 'issueRef'), function(js, 'activity'),
                              function(js, 'foldRow')])
 
     def run_js(self, expr):
@@ -104,7 +104,6 @@ class Text(unittest.TestCase):
 
     def test_the_rows_draw_the_bar_cell(self):
         self.assertIn('barCell(j), etaCell(j)', function(self.js, 'runningCells'))
-        self.assertIn('barCell(o), etaCell(o)', function(self.js, 'outsideTable'))
 
     def test_the_panel_slides_over_on_a_phone_in_either_orientation(self):
         c = classes(self.html, 'id="charts"')

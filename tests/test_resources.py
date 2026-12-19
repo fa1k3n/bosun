@@ -121,10 +121,10 @@ class Claude(unittest.TestCase):
     def test_the_windows_as_the_page_shows_them(self):
         kept = res.from_status(json.dumps(STATUS), NOW - 600)
         w = res.limits(kept, NOW)
-        self.assertEqual(w['five_hour'], {'used': 35, 'resets_at': NOW + 1200, 'as_of': NOW - 600, 'reset': False})
+        self.assertEqual(w['five_hour'], {'used': 35, 'resets_at': NOW + 1200, 'as_of': NOW - 600, 'reset': False, 'stale': False})
         # once a window has reset, what was used before is no longer known
         w = res.limits(kept, NOW + 1300)
-        self.assertEqual(w['five_hour'], {'used': None, 'resets_at': NOW + 1200, 'as_of': NOW - 600, 'reset': True})
+        self.assertEqual(w['five_hour'], {'used': None, 'resets_at': NOW + 1200, 'as_of': NOW - 600, 'reset': True, 'stale': False})
         self.assertEqual(w['seven_day']['used'], 46)
         self.assertIsNone(res.limits(None, NOW))
 

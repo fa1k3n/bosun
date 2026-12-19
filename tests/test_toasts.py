@@ -65,6 +65,16 @@ class Pure(unittest.TestCase):
         # each one a toast of its own: three are not grouped
         self.assertEqual(len(self.run_js(f'groupNotices(noticesOf({json.dumps(prev)}, {json.dumps(nxt)}))')), 3)
 
+    def test_a_session_outside_the_queues_gives_none(self):
+        # a claude or an Ollama runner run by hand, or a wb start from VS Code (#179): no queue started them, and their
+        # rows come and go with no notice; an Ollama runner comes at each load of a model
+        outs = [job('outside', '401@900', 'ollama runner --model m', pid=401, start=900, outside=True, kind='session'),
+                job('outside', '500@950', 'claude --model x', pid=500, start=950, outside=True, kind='session')]
+        ended = job('outside', '700@100', '821-x · planner', pid=700, start=100, end=1004, outcome='ended', outside=True, kind='plan')
+        self.assertEqual(self.notices(state(1000), state(1005, running=outs)), [])
+        self.assertEqual(self.notices(state(1005, running=outs), state(1010, history=[ended])), [])
+        self.assertEqual(self.notices(state(1005, running=[{**ended, 'end': None}]), state(1010, history=[ended])), [])
+
     def test_the_first_load_gives_none(self):
         nxt = state(1005, queued=[job('sessions', 51, 'issue-771')])
         self.assertEqual(self.notices(None, nxt), [])

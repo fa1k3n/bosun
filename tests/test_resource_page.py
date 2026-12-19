@@ -41,7 +41,8 @@ class Resources(unittest.TestCase):
     def test_claude_from_the_plans_own_usage(self):
         c = self.r['claude']
         self.assertEqual(c['source'], 'plan')
-        self.assertEqual(c['five_hour'], {'used': 35, 'resets_at': NOW + 1200, 'as_of': NOW - 600, 'reset': False})
+        self.assertEqual(c['five_hour'], {'used': 35, 'resets_at': NOW + 1200, 'as_of': NOW - 600, 'reset': False,
+                                             'stale': False})
         self.assertEqual([h['key'] for h in c['holders']], ['sessions/49', 'sessions/50'])
         self.assertEqual(c['tokens_5h'], {'claude-opus-5-5': 12 + 1200 + 150, 'claude-haiku-4-5': 7 + 70 + 70,
                                           'claude-sonnet-4-5': 10})
@@ -257,7 +258,8 @@ class Page(unittest.TestCase):
         self.assertIn('p.swapin', c)
 
     def test_the_settings_page_has_the_new_warnings_not_the_old(self):
-        groups = re.search(r'const SETTING_GROUPS = \[(.*?)\n\];', self.js, re.S).group(1)
+        # the warnings of a machine are its backend's (#189)
+        groups = re.search(r'function backendSettings\(b\) \{(.*?)\n\}', self.js, re.S).group(1)
         self.assertIn("'warn_available_pct'", groups)
         self.assertIn("'warn_swapin_per_s'", groups)
         self.assertNotIn('warn_swap_gb', self.js)

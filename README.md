@@ -242,14 +242,34 @@ longer than 30 minutes for a slot, from when it was queued (`warn_wait_min`). A 
 
 **Sessions outside the queues** (#66). A `wb start <role> <plan>` or a `claude` run by hand, or an Ollama runner, holds
 memory, cores and Claude like a job of the queues, so Bosun finds them: in the process table, `/proc`, and nowhere else
-(no record of `wb` and no transcript is read; `web/outside.py`). A process is a queue's, and not outside, where it or a
+(no record of `wb` is read; `web/outside.py`). A process is a queue's, and not outside, where it or a
 parent of it is a running job of a queue (`tsp -p`), or where its terminal is a pane of a window Bosun made for a running
 session or planner round (one left open after its round ended is no running one's, #173; a window here of the name of
 one placed on a backend over ssh is not its, as its window is there, #147). Of a tree, only its top is a session: a `claude` under a `wb start` is that wb's, and its
-memory counts in it. Each is shown under Running, as **outside the queue**: its command, since when, its memory (the
-resident memory of its tree), its terminal (its tmux `session:window`, "an ssh terminal", or the terminal), and its
-state, running or **suspended** (state `T`, as after Ctrl-Z), with since when where the dashboard saw it stop. There is
-no Stop for them: they are not Bosun's to stop. `bosun` lists them too, under "outside the queues".
+memory counts in it. `bosun` lists them too, under "outside the queues".
+
+**Each is a row of Running** (#179), among the queues' jobs and in the same columns, as a session's row: its kind, `plan`
+for a `wb start planner`, `session` for another role, a `claude` or an Ollama runner, with a tag **outside** beside it, as
+no queue holds it; its activity, the plan's name and the role (`821-status-says-what · planner`), else its command, and
+`pid <pid>`; its model and tokens; its time, against its median, and its ETA (below); and its load line (#159, #162),
+sampled from its pid as a build's is from task-spooler's. Its model and tokens are those of its transcript, matched as a
+job's are (#170, Tokens below) in the folder its `claude` runs in alone, and from that claude's start (a `wb start` may
+take minutes before it starts one): `outside.py` reads both in the process table (`/proc/<pid>/cwd` of the first `claude`
+of its tree; before there is one, the `wb start`'s own folder and start; `outside.py` reads no transcript itself, the
+server does). A run whose folder cannot be read has no tokens, rather than another session's. There is no Stop for it: it is not
+Bosun's to stop, and the cell says **outside**, and **suspended** before it (state `T`, as after Ctrl-Z), with since
+when where the dashboard saw it stop, and its warnings (below). A click opens its pane, as a session's: its state, its
+command, its terminal (its tmux `session:window`, "an ssh terminal", or the terminal), its pid, its folder, its memory
+(the resident memory of its tree), its load and its tokens by model. The filter takes it by its kind and by the word
+`outside`. An outside `wb start` that ended goes into **History**, marked outside as in Running, with the same activity,
+from the watcher's log of it (below): from its start to the watcher's pass that no longer saw it, so up to a pass late;
+its exit is not known, and its outcome is "ended". Its tokens are those of the transcript in the folder and from the
+start of its claude that the log kept; a run logged before the log kept them has none. Its load line is kept as a
+session's is (#166). A run is its pid and its start: its row and its pane are `outside/<pid>@<start>`
+(`/api/job/outside/<pid>@<start>`), so a pid used again is another row. Of the runs that ended, only those History can
+still hold (the newest 300) are matched and sent. A row outside the queues gives no notice (Notices below): no queue
+started it, and an Ollama runner comes and goes at each load of a model. A `claude` or an Ollama runner run by hand is
+not logged, and leaves no entry. The resource boxes show each as taken ("outside"), and a click on one opens its pane.
 
 A `claude` in a window named `delegate`, or with `BOSUN_SESSION=delegate`, is outside the queues as any other: the First
 Mate left Bosun (#143), and Bosun no longer marks its session. A process under a person's long-running job's unit (its
@@ -257,8 +277,15 @@ cgroup, `/proc/<pid>/cgroup`) is that job's, and not outside the queues (see Lon
 
 An outside `wb start <role> …` has the bar "of its median" and an ETA, as a session has (#109), from the median length
 of that role's earlier runs as Bosun has seen them. The watcher's pass logs a line when it first sees one, `outside: wb
-start planner <plan> (pid <pid> from <start>): seen`, and one when it no longer sees it, `…: ended; planner ran
-<seconds>s`, the time from its first sight; a run under 5 minutes did no work and is left out. With fewer than three
+start planner <plan> (pid <pid> from <start>): seen`, once it sees its `claude`, `…: its claude from <start> in
+<folder>` (#179, for its tokens in History; a folder with a line break in its name is not logged, and that run has no tokens), and one when it no longer sees it, `…: ended; planner ran
+<seconds>s`, the time from its first sight. The command is the `wb start` up to its plan, options before its role and
+all, each word quoted as a shell would take it, so that a value of several words (`--needs_person 'a text'`) is one word
+again when it is read for History's activity and the role of the `ended` line, as Running reads the process table; an
+option longer than 40 characters, with its value, is cut with …, but never the role and plan, and a line break in a
+word is logged as a space, so that no value makes a line of its own. A line logged before the words were quoted is read
+at its spaces, as it was. A run under 5 minutes did no work and is left out of the median (History
+has it). With fewer than three
 runs of a role there is no bar and no ETA. Other outside commands (a `claude`, an Ollama runner) have none.
 
 They are counted. Each session outside takes a slot of the sessions queue, shown taken ("outside") in the resource
@@ -794,7 +821,7 @@ so it asks no network.
 
 In the middle, three groups by when, each holding every kind of activity (session, planner round, build), each row
 tagged with its kind: **Running** (time against the median of its label, orange past it, the ETA, and the job's model,
-tokens and load), **Queued** (queued and held, in the order they start), and **History** (finished,
+tokens and load; the sessions outside the queues among them, tagged outside, #179), **Queued** (queued and held, in the order they start), and **History** (finished,
 with why a failed job failed; a session ended on a report that waits for the owner is marked
 **waits for you**, with the report's first lines on hover). The history holds the newest `BOSUN_KEEP` (50) finished jobs of each queue,
 as task-spooler keeps them, and, for sessions older than those, what the watcher's log holds (it logs no planner round
@@ -884,7 +911,7 @@ since then:
   it ended before Bosun kept the load, has a dash, which says so on hover.
 
 **The load of a job** (`web/load.py`, #159) is that of its own processes: what runs under its window's shell, under the
-pid task-spooler gives for a build, or under the caller of a `bosun run`, with every process of a systemd scope it
+pid task-spooler gives for a build, under the caller of a `bosun run`, or under the pid of a session outside the queues (#179), with every process of a systemd scope it
 entered on the way (a build's cap, a window's own scope), so that a container's processes count too. A container podman
 started outside all of these is found by the name in the environment of its `conmon`: `BOSUN_JOB=b<id>`, which `bosun
 run-build` gives a build's processes, `BOSUN_JOB=s<id>` of a `bosun run`, or `BOSUN_SESSION=<label>` of a session's
@@ -1000,7 +1027,7 @@ the corner (bottom right; along the bottom on a phone): `issue-771 queued`, `b11
 corner only where a fault of the machine ended it (killed, out of memory, timed out, could not run, or ended abnormally,
 as with `ssh`'s 255 where it loses a backend), and is else in the bell alone, queued, stopped, done or `failed (exit
 101)`. A notice closes by itself after 5 seconds (a failure 10), or on its ×, and waits while the pointer is over it; a
-click on its words opens the row's pane. Red is a failure (a build's fault of the machine, or in the bell its exit other
+click on its words opens the row's pane. A session outside the queues gives none, as it starts or ends (#179). Red is a failure (a build's fault of the machine, or in the bell its exit other
 than 0, a session's or planner round's exit other than 0) and a session that ends waiting for you, amber a job the owner
 stopped, neutral the rest; the words say the same. At most three show at once; more in one moment become one per queue
 and outcome (`4 sessions done`). The first load gives none; after the stream was lost, what came meanwhile is one notice
@@ -1185,7 +1212,9 @@ the dashboard reads only `timestamp`, `sessionId`, `message.model` and `message.
 reads, output). It never keeps, logs or serves the content of a message, a tool's input or output, or any other field. A
 transcript is a job's when it began within 2 minutes after the job's start (of a session known from the watcher's log
 alone, whose start there is late, 2 minutes before it too), in the folder the job works in: the one its command begins
-by going to (`cd <folder> && …`, as a tracker's command does), and the checkout for a planner round. A command with no
+by going to (`cd <folder> && …`, as a tracker's command does), the checkout for a planner round, and for a session
+outside the queues the folder its `claude` runs in, from that claude's start, as the process table says them, and once it
+ended as the watcher's log kept them (one whose folder is not known has none, #179). A command with no
 `cd` has the checkout's transcripts first, then any other's; where the folder cannot be told (a `cd` to a variable, a
 second `cd` or `pushd`, a session known from the log alone), every folder is looked in. Of two jobs started together in
 one folder, the first has the transcript that began first. A session on a backend over SSH has its transcript there, so
@@ -1239,8 +1268,8 @@ the lead time, per milestone, the 15-minute cache of the project), who may act w
 made in the test and a stand-in for the team's, and all that must refuse one; a pairing code; its QR code, held against
 libqrencode's and read back by a reader of the tests' own), the notifications, and those others ask for (sent to a
 stand-in push service on `127.0.0.1`, never the network; the signature checked against its public key, which needs
-`python3-cryptography`), the sessions and heavy builds outside the queues and what a session does (on a process table
-of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), its database (`BOSUN_DB`, always in a folder of the tests' own: the lines and samples written and read back, a restart, an id used again, the thinning, a file that is lost, corrupt, locked or full), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a planner round (#147), a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
+`python3-cryptography`), the sessions and heavy builds outside the queues and what a session does, and a session outside as a row of Running
+with no Stop and its entry in History (on a process table of the tests' own, `BOSUN_PROC`; every other test is given an empty one, whatever runs on the machine), the load of a job (which processes are its, the CPU between two samples, the buckets its run is kept in and their gaps, a backend over a stand-in `ssh`), its database (`BOSUN_DB`, always in a folder of the tests' own: the lines and samples written and read back, a restart, an id used again, the thinning, a file that is lost, corrupt, locked or full), that no line of Bosun's code starts a model, the backends (the file, a check's record, the states, the slots' sum, where a job is placed, and a session, a build, a planner round (#147), a stop and an attach on a backend over a stand-in `ssh` that answers as a host awake or asleep, never a real host), and a build's log (what failed, its sections, the
 paths it may be read from, what the server gives of it, over HTTP too); the page's pure functions (the cards' layout,
 ANSI colours to escaped HTML, the notices from two states, their grouping and the bell's list, what Settings → Notifications says and does) and its
 service worker, with stand-ins of a browser, run in node where it is installed; `bosun` itself

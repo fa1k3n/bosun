@@ -15,6 +15,7 @@ A job's processes are found from where it starts:
   a build on a backend   its scope there, bosun-b<id>.scope
   a session or a round   the shell of its window, watchbill:<label>, here or there, and the conmon with BOSUN_SESSION=<label>
   a job of bosun run     its caller's process here, and the conmon with BOSUN_JOB=s<id>; there, what has that name
+  a session outside      its pid (outside.py, #179): the queues did not start it
 and from there every process under them, and every process of a scope entered on the way (a build's cap, a window's own
 scope), with what is under those: so a container's processes count, which podman starts under a conmon beside its command,
 not under it. A process that is another job's is that job's alone.

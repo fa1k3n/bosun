@@ -212,7 +212,7 @@ class Group(unittest.TestCase):
         with open(os.path.join(WEB, 'app.js'), encoding='utf-8') as f:
             js = f.read()
         lib = '\n'.join(re.search(p, js, re.S | re.M).group(0) for p in (
-            r'^const esc = .*?;$', r'^function at\(.*?^\}', r'^const ID = .*?;$', r'^const name = .*?;$', r'^function issueRef\(.*?^\}', r'^function refOfUrl\(.*?^\}',
+            r'^const esc = .*?;$', r'^function at\(.*?^\}', r'^const ID = .*?;$', r'^const idOf = .*?;$', r'^const name = .*?;$', r'^function issueRef\(.*?^\}', r'^function refOfUrl\(.*?^\}',
             r'^const WHY = .*?;$',
             r'^function waitsRows\(.*?^\}', r'^function waitsCount\(.*?^\}', r'^function tabTitle\(.*?^\}'))
         out = subprocess.run([NODE, '-e', 'const now = () => 1796810400;\n' + lib +

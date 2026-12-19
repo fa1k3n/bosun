@@ -657,7 +657,7 @@ const resOpen = (n) => `resource/${n}` === paneKey();
 // A resource's one line: what is held of it against its capacity.
 function resLine(r) {
   if (r.kind === 'host') return `${fmtNum(r.declared)}/${fmtNum(r.capacity)} ${r.unit}` + (r.use != null ? ` <span class="text-slate-500">· ${r.name === 'cores' ? 'load ' + r.use.toFixed(2) : fmtNum(r.use) + ' used'}</span>` : '');   // load: the 5-minute average
-  if (r.kind === 'claude') return ['five_hour', 'seven_day'].map((w) => `${w === 'five_hour' ? '5h' : '7d'} ${pctOf(r[w])}`).join(' · ');
+  if (r.kind === 'claude') return claudeLine(r, now());
   // a build outside the queue is in the count (#153); a session outside is said beside it
   if (r.name === 'builds') return `${r.holders.length + (r.outside || []).length}/${r.capacity ?? '?'}`;
   return `${r.holders.length}/${r.capacity ?? '?'}` + (r.outside && r.outside.length ? ` <span class="text-slate-500">+${r.outside.length} outside</span>` : '');
@@ -665,10 +665,26 @@ function resLine(r) {
 const unitOf = (r, n) => r.unit === 'cores' && n === 1 ? 'core' : r.unit;
 const fmtNum = (v) => v == null ? '?' : Number.isInteger(v) ? String(v) : v.toFixed(1);
 const pctOf = (w) => w && w.used != null ? `${Math.round(w.used)}%` : w && w.reset ? 'reset' : '–';
+// How long ago, in words (#188): "just now", "12 minutes ago", "3 hours ago", "4 days ago".
+function ago(s) {
+  if (s == null || isNaN(s)) return '';
+  const n = (v, u) => `${v} ${u}${v === 1 ? '' : 's'} ago`;
+  return s < 60 ? 'just now' : s < 3600 ? n(Math.floor(s / 60), 'minute') : s < 86400 ? n(Math.floor(s / 3600), 'hour') : n(Math.floor(s / 86400), 'day');
+}
+// Claude's use is of when a status line wrote it (#188): its age is said beside it, and past an hour (stale) the time
+// it is from too, the figure grey, never shown as now. The budget's figures are of now, and have none.
+const asOf = (x, t) => x && x.as_of ? (x.stale ? `as of ${at(x.as_of)}, ${ago(t - x.as_of)}` : `as of ${ago(t - x.as_of)}`) : '';
+function claudeLine(r, t) {
+  const line = ['five_hour', 'seven_day'].map((w) => `${w === 'five_hour' ? '5h' : '7d'} ${pctOf(r[w])}`).join(' · ');
+  const x = ['five_hour', 'seven_day'].map((w) => r[w]).find((v) => v && v.as_of);
+  if (!x) return line;
+  return x.stale ? `<span class="text-slate-500">${line} · ${esc(asOf(x, t))}</span>` : `${line} <span class="text-slate-500">· ${esc(asOf(x, t))}</span>`;
+}
+const STATUS_LINE = '"statusLine": {"type": "command", "command": "bosun statusline"}';
 function claudeTitle(r) {
   const src = r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it" : 'tokens against the budget of the settings';
   return ['five_hour', 'seven_day'].map((w) => { const x = r[w] || {};
-    return `${w === 'five_hour' ? '5 hours' : '7 days'}: ${pctOf(x)}${x.resets_at ? ', resets ' + at(x.resets_at) : ''}${x.as_of ? ' (as of ' + at(x.as_of) + ')' : ''}`; }).join('\n') + '\nFrom ' + src + '.';
+    return `${w === 'five_hour' ? '5 hours' : '7 days'}: ${pctOf(x)}${x.resets_at ? ', resets ' + at(x.resets_at) : ''}${x.as_of ? ' (' + asOf(x, now()) + ')' : ''}`; }).join('\n') + '\nFrom ' + src + '.';
 }
 // The resources of the left column: one line each, and for each queue a box per slot; a click opens the resource.
 // A resource over its threshold: a "!" in a yellow badge, red at or past 100 %, its tooltip what is over and by how
@@ -705,6 +721,8 @@ function slotBoxes(r) {
   const boxes = Array.from({ length: n }, (_, i) => {
     const j = jobs[i];
     if (!j) return `<div class="anim-in flex h-9 min-w-0 items-center justify-center rounded border border-dashed border-slate-700 text-[11px] text-slate-600">free</div>`;
+    // a planner round in a backend's session slot (#147) keeps its own letter and colour
+    const q = QUEUE[j.queue] ? j.queue : r.name;
     const key = `${j.queue}/${j.id}`, text = `${ID[q]}${j.id} ${j.label}`, b = j.box || {};
     const [f, over] = b.median ? fillOf(j.start, b.median, now()) : [b.fill, b.over];
     return `<div data-job="${esc(key)}" data-box="${j.start ?? ''}" data-median="${b.median ?? ''}" data-colour="${QUEUE[q]}" data-text="${esc(text)}" title="${esc(text)}" class="anim-in relative flex h-9 min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden hover:brightness-125 rounded border px-2 text-xs text-slate-100${key === detailKey ? ' ring-1 ring-slate-300' : ''}" style="border-color:${QUEUE[q]};background:${QUEUE[q]}${f == null ? '26' : '14'}"><span data-fill class="slot-fill pointer-events-none absolute inset-y-0 left-0" style="${boxFill(QUEUE[q], f, over)}"></span><span class="relative inline-flex">${icons(j)}</span><span class="relative min-w-0 truncate" style="text-shadow:0 0 3px #020617,0 0 1px #020617">${esc(text)}</span></div>`;
@@ -724,9 +742,10 @@ function memText(b) {
   if (b == null) return '';
   return b >= 2 ** 30 / 10 ? (b / 2 ** 30).toFixed(1) + ' GiB' : Math.round(b / 2 ** 20) + ' MiB';
 }
-// A session outside: running, or suspended, with since when where the server saw it stop.
+// A session outside: running, or suspended, with since when where the server saw it stop. o: of the list the boxes have
+// (its state), or its row in Running (#179, suspended).
 function outsideState(o) {
-  if (o.state !== 'suspended') return 'running';
+  if (o.state !== 'suspended' && !o.suspended) return 'running';
   return o.suspended_since ? `suspended since ${at(o.suspended_since)}` : 'suspended';
 }
 function outsideTitle(o) {
@@ -735,25 +754,16 @@ function outsideTitle(o) {
 }
 // A box of a session outside, or of a heavy build outside (#153): taken, dashed, its command; a suspended one dimmed.
 function outsideBox(o) {
-  const full = (state.outside || []).find((x) => x.pid === o.id) || { ...o, cmd: o.label };
-  return `<div data-key="outside/${o.id}" title="${esc(outsideTitle(full))}" class="anim-in flex h-9 min-w-0 items-center gap-1.5 overflow-hidden rounded border border-dashed px-2 text-xs text-slate-300${o.state === 'suspended' ? ' opacity-60' : ''}" style="border-color:${OUTSIDE};background:${OUTSIDE}1a"><span class="inline-flex">${icons(o)}</span><span class="min-w-0 truncate">outside${o.state === 'suspended' ? ', suspended' : ''} · ${esc(o.label)}</span></div>`;
+  const session = (state.outside || []).find((x) => x.pid === o.id), full = session || { ...o, cmd: o.label };
+  return `<div data-key="outside/${o.id}"${session ? ` data-job="outside/${o.id}@${session.start}"` : ''} title="${esc(outsideTitle(full))}" class="anim-in flex h-9 min-w-0 items-center gap-1.5 overflow-hidden rounded border border-dashed px-2 text-xs text-slate-300${o.state === 'suspended' ? ' opacity-60' : ''}" style="border-color:${OUTSIDE};background:${OUTSIDE}1a"><span class="inline-flex">${icons(o)}</span><span class="min-w-0 truncate">outside${o.state === 'suspended' ? ', suspended' : ''} · ${esc(o.label)}</span></div>`;
 }
-// The table under Running: each session outside, its command, since when, memory, terminal and state, and its warnings.
-// An outside wb start of a role Bosun has seen run three times or more has the bar of its median and an ETA, as a
-// session (#109); the server sends median, eta and over for it alone.
-function outsideTable(list) {
-  const head = ['Kind', 'Command', 'Needs', 'Time', 'Of its median', 'ETA', 'Memory', 'Terminal', 'State'], n = columnsOf(head);
-  const rows = list.filter((o) => !filter.q || filter.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => `${o.cmd} ${o.terminal} pid ${o.pid} outside`.toLowerCase().includes(w)))
-    .map((o) => `<tr data-key="outside/${o.pid}" class="anim-in max-md:h-11">${[
-      `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${OUTSIDE};color:${OUTSIDE}">outside</span>`,
-      `<span class="text-slate-100">${esc(o.cmd)}</span> <span class="text-xs text-slate-500">pid ${o.pid}</span>`,
-      icons({ icons: o.kind === 'ollama' ? ['ollama'] : ['claude'] }),
-      `<span title="since ${esc(at(o.start))}">${since(o.start)}</span>`, barCell(o), etaCell(o),
-      `<span class="tabular-nums">${memText(o.rss)}</span>`, esc(o.terminal),
-      (o.state === 'suspended' ? pill(outsideState(o), 'bg-amber-950 text-amber-300') : pill('running', 'bg-slate-800 text-slate-300')) +
-        (o.warnings && o.warnings.length ? badge({ level: 'warn', text: o.warnings.join('\n') }) : '')].map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`);
-  if (!rows.length) return '';
-  return h3(`Outside the queue (${rows.length})`) + table(head, rows, '', n);
+// A session outside the queues is a row of Running (#179), in a session's cells: runningCells. Its last cell has no Stop,
+// as it is not Bosun's to stop (#66), but says "outside"; a suspended one says so, with since when, and its warnings
+// are beside it.
+function outsideMark(j) {
+  return (j.suspended ? pill(outsideState(j), 'bg-amber-950 text-amber-300') + ' ' : '') +
+    `<span title="Started outside the queues: not Bosun's to stop" class="rounded px-1.5 py-0.5 text-[11px] bg-slate-800 text-slate-400">outside</span>` +
+    (j.warnings && j.warnings.length ? badge({ level: 'warn', text: j.warnings.join('\n') }) : '');
 }
 // The fill of a box: the queue's colour, strong (about 56 %), up to how far the job is, over the box's own faint (8 %),
 // so that it is seen at a glance how far the job is; orange and full when over. The text has a shadow to read over
@@ -840,9 +850,11 @@ function tr(key, cells, sub, n) {
   return `<tr data-job="${esc(key)}"${sub ? ` data-parent="${esc(sub)}"` : ''} class="anim-in cursor-pointer hover:bg-slate-800/60${sel}${n ? ' max-md:h-11' : ''}${n && sub ? ' phone:hidden' : ''}">${cells.map((c, i) => `<td class="${TD}${narrowCell(n, i)}">${c}</td>`).join('')}</tr>`;
 }
 const ID = { builds: 'b', sessions: 's', plans: 'p', outside: 'pid ', long: 'l:' };
+// A job's id as a row says it: a session outside the queues (#179) by its pid, as its id is its run, <pid>@<start>.
+const idOf = (j) => j.queue === 'outside' && j.pid != null ? `pid ${j.pid}` : `${ID[j.queue] || ''}${j.id}`;
 // A job's name and id, and the issue it is of in its own tracker (#132), as fa1k3n/bosun#12: the page says where each
 // job came from.
-const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${ID[j.queue] || ''}${j.id}</span>${issueRef(j) ? ` <span class="whitespace-nowrap text-[11px] text-slate-500">${esc(issueRef(j))}</span>` : ''}`;
+const name = (j) => `<span class="text-slate-100">${esc(j.label)}</span> <span class="text-xs text-slate-500">${esc(idOf(j))}</span>${issueRef(j) ? ` <span class="whitespace-nowrap text-[11px] text-slate-500">${esc(issueRef(j))}</span>` : ''}`;
 // The issue a job is of, owner/name#n: its tracker (the server's, from its label) and the number of its label,
 // <label>-<n> or a build of it; '' where it is of none.
 function issueRef(j) {
@@ -930,7 +942,9 @@ const LOADS_ASK = 100;
 const LOADS_KEPT = 1000;
 let loadsOpen = true;   // whether the server's database answers
 // A run of a job: its id is used again, so its start too.
-const runKey = (j) => (j.start ? `${j.queue}/${j.id}@${j.start}` : null);
+const runKey = (j) => (j.start ? (j.queue === 'outside' ? `outside/${j.pid}@${j.start}` : `${j.queue}/${j.id}@${j.start}`) : null);
+// The job its samples are sent by: a session outside the queues (#179) by its pid alone, whose id is its run.
+const loadKey = (j) => j.queue === 'outside' ? `outside/${j.pid}` : `${j.queue}/${j.id}`;
 function missingLoads(rows, t) {
   const out = [];
   for (const j of rows) {
@@ -964,7 +978,7 @@ async function askLoads() {
 }
 // The samples of a job: those of its own run, not of another that had its id before or after.
 function loadsFor(d) {
-  const k = `${d.queue}/${d.id}`, first = (ps) => (ps.find((p) => p[2] != null) || ps[0])[0];
+  const k = loadKey(d), first = (ps) => (ps.find((p) => p[2] != null) || ps[0])[0];
   return keptLoads.get(runKey(d)) ||
     [loads[k], goneLoads.get(k)].find((ps) => ps && ps.length && ps[ps.length - 1][0] >= (d.start || 0) && (!d.end || first(ps) <= d.end));
 }
@@ -1029,11 +1043,11 @@ function loadPane(d) {
 }
 // A row's load: live of a job that runs; of one that ended its whole line, as it was at its end.
 const loadCell = (j, ended) => ended ? `<span class="block w-24">${sparkline(loadsFor(j), j) || (keptLoads.has(runKey(j)) && !loadsFor(j) ? `<span title="${NOT_KEPT}" class="text-xs text-slate-500">–</span>` : '')}</span>`
-  : `<span data-load="${esc(`${j.queue}/${j.id}`)}" class="block w-24">${sparkline(loads[`${j.queue}/${j.id}`])}</span>`;
+  : `<span data-load="${esc(loadKey(j))}" class="block w-24">${sparkline(loads[loadKey(j)])}</span>`;
 function drawLoads() {
   document.querySelectorAll('[data-load]').forEach((e) => morph(e, sparkline(loads[e.dataset.load])));
   const p = document.querySelector('[data-load-pane]');
-  if (p && lastDetail && p.dataset.loadPane === `${lastDetail.queue}/${lastDetail.id}`) morph(p, loadPane(lastDetail));
+  if (p && lastDetail && p.dataset.loadPane === loadKey(lastDetail)) morph(p, loadPane(lastDetail));
   askLoads();
 }
 const prLink = (pr) => pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">#${pr.number}</a> <span class="text-[11px] text-slate-500">${esc(pr.state.toLowerCase())}</span>` : '';
@@ -1056,8 +1070,15 @@ function barCell(j) {
   return bar + (j.eta ? `<span class="block text-[11px] leading-4 tabular-nums tight:block md:hidden${j.over ? ' text-orange-400' : ' text-slate-400'}">${j.over ? 'over' : '~' + at(j.eta)}</span>` : '');
 }
 const KIND = { sessions: 'session', plans: 'plan', builds: 'build', held: 'session', outside: 'outside' };
-const kindTag = (q) => { const c = q === 'outside' ? OUTSIDE : QUEUE[q === 'held' ? 'sessions' : q];
-  return `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${c};color:${c}">${KIND[q]}</span>`; };
+// A job's kind, as the filter has it: a session outside the queues (#179) is a plan or a session, as it runs.
+const kindOf = (j) => j.queue === 'outside' ? j.kind || 'session' : KIND[j.queue];
+// The tag of a row's kind, in its queue's colour; a session outside the queues (j, #179) has its own kind with the tag
+// outside beside it: no queue holds it.
+function kindTag(q, j) {
+  if (j && j.outside) return `<span class="whitespace-nowrap">${kindTag(j.kind === 'plan' ? 'plans' : 'sessions')} ${kindTag('outside')}</span>`;
+  const c = q === 'outside' ? OUTSIDE : QUEUE[q === 'held' ? 'sessions' : q];
+  return `<span class="rounded border px-1.5 py-0.5 text-[11px]" style="border-color:${c};color:${c}">${KIND[q]}</span>`;
+}
 // ---- a session's builds under it: the server nests them (server.py's nest), the page folds them ----
 // A session or planner round is a row, and the builds it started are indented rows under it, in its group whatever
 // their own state; a chevron on its row folds them. A running one's are open, a finished one's folded, until the
@@ -1150,11 +1171,11 @@ const since = (t) => `<span data-since="${t}" class="tabular-nums"></span>`;
 // than the group's: it says its own (a finished build in Running, a running one in History).
 function runningCells(x) {
   const j = x.j, on = onBackend(j, state && state.backends);   // a job on a backend over ssh names it (#126)
-  const head = [kindTag(j.queue), activity(x) + (on ? ` <span title="It runs on the backend ${esc(on)}" class="ml-1 whitespace-nowrap rounded border border-slate-700 px-1 text-[10px] text-slate-400">on ${esc(on)}</span>` : '') + doingNote(j.doing), icons(j), modelCell(j)];
+  const head = [kindTag(j.queue, j), activity(x) + (on ? ` <span title="It runs on the backend ${esc(on)}" class="ml-1 whitespace-nowrap rounded border border-slate-700 px-1 text-[10px] text-slate-400">on ${esc(on)}</span>` : '') + doingNote(j.doing), icons(j), modelCell(j)];
   if (x.where === 'history') return head.concat([`<span class="tabular-nums">${dur(lengthOf(j))}</span>`, '', j.end ? 'ended ' + at(j.end) : '', tokensCell(j), loadCell(j, true), outcomePill(j)]);
   if (x.where === 'queued') return head.concat([`waited ${since(j.enqueued)}`, '', '', '', '', pill('queued', 'bg-slate-800 text-slate-400')]);
   return head.concat([since(j.start), barCell(j), etaCell(j), tokensCell(j), loadCell(j),
-    (j.question ? pill('waits for you', 'bg-amber-950 text-amber-300') : j.idle ? pill('idle', 'bg-orange-950 text-orange-300') : j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
+    (j.queue === 'outside' ? outsideMark(j) : j.question ? pill('waits for you', 'bg-amber-950 text-amber-300') : j.idle ? pill('idle', 'bg-orange-950 text-orange-300') : j.state === 'stalled' ? pill('stalled', 'bg-orange-950 text-orange-300') : (j.window === false ? pill('no window', 'bg-slate-800 text-slate-400') : ''))]);
 }
 // What a running session or planner round does, in a few words, and for how long, from the server's look at its process
 // tree (#153); nothing where it cannot be told. In a row a line of its own in the Activity cell, beginning where the name
@@ -1166,13 +1187,13 @@ function doingNote(d, whole) {
   return `<span class="${cls} text-xs"${whole ? '' : ` title="${esc(d.text)}, ${dur(now() - d.since)}"`}>${esc(d.text)}, <span data-since="${d.since}" class="tabular-nums"></span></span>`;
 }
 function queuedCells(x) {
-  const j = x.j, head = [`<span class="inline-flex items-center whitespace-nowrap">${rowGrip(x)}${kindTag(j.queue)}</span>`, activity(x), icons(j)];
+  const j = x.j, head = [`<span class="inline-flex items-center whitespace-nowrap">${rowGrip(x)}${kindTag(j.queue, j)}</span>`, activity(x), icons(j)];
   if (x.where === 'running') return head.concat([`running ${since(j.start)}`, '']);
   if (x.where === 'history') return head.concat([outcomePill(j), '']);
   return head.concat([`waited ${since(j.enqueued)}`, j.eta ? `~${at(j.eta_start)} → ~${at(j.eta)}` : '']);
 }
 function historyCells(x) {
-  const j = x.j, head = [kindTag(j.queue), activity(x), icons(j)];
+  const j = x.j, head = [kindTag(j.queue, j), activity(x), icons(j)];
   if (x.where === 'running') return head.concat(['', since(j.start), pill('running', 'bg-sky-950 text-sky-300'), '', '', loadCell(j), '']);
   if (x.where === 'queued') return head.concat(['', '', pill('queued', 'bg-slate-800 text-slate-400'), '', '', '', '']);
   return head.concat([at(j.end), `<span class="tabular-nums">${dur(lengthOf(j))}</span>`, outcomePill(j), whyCell(j), tokensCell(j), loadCell(j, true), prLink(j.pr)]);
@@ -1216,8 +1237,8 @@ function drawTables() {
   drawWaits(s.waits_for_you || []);
   const run = arrange('running', byKey), rh = ['Kind', 'Activity', 'Needs', 'Model', 'Time', 'Of its median', 'ETA', 'Tokens', 'Load', ''], rn = columnsOf(rh);
   morph($('running'), table(rh,
-    run.rows.map((x) => x.fold ? foldRow(x, rh.length) : tr(x.key, withStop(runningCells(x), x), x.parent, rn)), empty('Nothing runs in the queues.', run.all), rn) +
-    longTable(s.long || []) + outsideTable(s.outside || []));
+    run.rows.map((x) => x.fold ? foldRow(x, rh.length) : tr(x.key, withStop(runningCells(x), x), x.parent, rn)), empty('Nothing runs.', run.all), rn) +
+    longTable(s.long || []));
   renderPins();
 
   const que = arrange('queued', byKey), hel = s.held.filter((j) => shows({ ...j, queue: 'held' }));
@@ -1423,11 +1444,11 @@ function writeFilter() {
   history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
 }
 function shows(j, finished) { return picks(j) && matches(j, finished); }
-function picks(j) { return !filter.kinds.size || filter.kinds.has(KIND[j.queue]); }
+function picks(j) { return !filter.kinds.size || filter.kinds.has(kindOf(j)); }
 // Every word of the text is found in the row: its label, issue (#n), id, command, the issue's labels or the outcome.
 function matches(j, finished) {
   if (filter.q) {
-    const hay = [j.label, j.issue ? '#' + j.issue : '', (ID[j.queue] || '') + j.id, j.cmd, ...(j.labels || []), j.outcome, j.fault, KIND[j.queue], j.waits != null ? (j.waits_aged ? 'left after 7 days' : 'waits for you') : '']
+    const hay = [j.label, j.issue ? '#' + j.issue : '', idOf(j), j.cmd, ...(j.labels || []), j.outcome, j.fault, kindOf(j), j.outside ? 'outside' : '', j.terminal, j.waits != null ? (j.waits_aged ? 'left after 7 days' : 'waits for you') : '']
       .join(' ').toLowerCase();
     if (!filter.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w))) return false;
   }
@@ -1501,6 +1522,15 @@ function useChart(r) {
   else { series = [{ values: pts.map((p) => (p.uses || {})[r.name] ?? null), colour: c, fill: true }]; ymax = 1; keys = [[c, 'jobs holding it (peak)']]; }
   return lineChart({ xs, h: 64, ymax, ref, series }) + legend(keys) + under;
 }
+// Claude's facts on its resource's pane: each window, grey with its time where it is stale (#188), and where it is from;
+// with the budget, the line to set to have the plan's own.
+function claudeFacts(r, t) {
+  const w = (k, l) => { const x = r[k] || {};
+    return [l, `${x.stale ? `<span class="text-slate-500">${pctOf(x)}</span>` : pctOf(x)}${x.resets_at ? ` <span class="text-slate-500">resets ${esc(at(x.resets_at))}</span>` : ''}${x.as_of ? ` <span class="text-slate-500">${esc(asOf(x, t))}</span>` : ''}`]; };
+  return [w('five_hour', '5 hours'), w('seven_day', '7 days'),
+    ['From', r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it (<code class=\"text-xs\">bosun statusline</code>)"
+      : `tokens against the budget of the settings (${r.budget_5h ? '5h ' + tok(r.budget_5h) : 'no 5h budget'}, ${r.budget_7d ? '7d ' + tok(r.budget_7d) : 'no 7d budget'}): no session has given the plan's usage yet. To have it, put <code class="text-xs">${esc(STATUS_LINE)}</code> in your Claude Code settings`]];
+}
 const holderRow = (h, extra) => h.queue === 'outside'
   ? `<tr data-key="${esc(h.key)}" title="${esc(outsideTitle(h))}" class="anim-in">${[kindTag('outside'), name(h), icons(h), extra ?? ''].map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`
   : tr(h.key, [kindTag(h.queue), name(h), icons(h), extra ?? '']);
@@ -1512,13 +1542,8 @@ function resourceBody(r) {
       ['Now', r.use != null ? (r.name === 'cores' ? `load ${r.use.toFixed(2)}, the 5-minute average`
         : `${fmtNum(r.use)} GiB used, ${fmtNum(r.available)} GiB available` + (r.swapin != null ? `; ${fmtNum(r.swapin)} pages swapped in a second` : '')) : '']];
   } else if (r.kind === 'claude') {
-    const w = (k, l) => { const x = r[k] || {};
-      return [l, `${pctOf(x)}${x.resets_at ? ` <span class="text-slate-500">resets ${esc(at(x.resets_at))}</span>` : ''}${x.as_of ? ` <span class="text-slate-500">as of ${esc(at(x.as_of))}</span>` : ''}`]; };
     const toks = (t) => Object.entries(t || {}).sort((a, b) => b[1] - a[1]).map(([m, n]) => `<span style="color:${modelColour(m)}">●</span> ${esc(m)} ${est(n)}`).join('<br>') || 'none';
-    facts = [w('five_hour', '5 hours'), w('seven_day', '7 days'),
-      ['From', r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it (<code class=\"text-xs\">bosun statusline</code>)"
-        : `tokens against the budget of the settings (${r.budget_5h ? '5h ' + tok(r.budget_5h) : 'no 5h budget'}, ${r.budget_7d ? '7d ' + tok(r.budget_7d) : 'no 7d budget'}): no session has given the plan's usage yet`],
-      ['Tokens, 5 hours', toks(r.tokens_5h)], ['Tokens, 7 days', toks(r.tokens_7d)]];
+    facts = [...claudeFacts(r, now()), ['Tokens, 5 hours', toks(r.tokens_5h)], ['Tokens, 7 days', toks(r.tokens_7d)]];
   } else if (r.kind === 'slots') {
     facts = [['Slots', `${r.capacity ?? '?'} <span class="text-slate-500">${r.by_hand ? 'set by hand' : 'what fits'}${r.fits != null && r.fits !== r.capacity ? `; ${r.fits} on the watcher's next pass` : ''}</span>`],
       ['A job needs', `${r.need.memory_gb} GiB, ${r.need.cores} core${r.need.cores === 1 ? '' : 's'}`]];
@@ -1557,7 +1582,7 @@ function renderResources() {
 // ---- the settings: shown to all; changed only with the token, asked once and kept in this browser ----
 const TOKEN_KEY = 'bosun-web.token';
 let settingsData = null, settingsNote = '';
-let settingsSection = 'general';   // the section of Settings shown: general, backends (#126), trackers (#132) or notifications (#158)
+let settingsSection = 'general';   // the section of Settings shown: general, backends (#126), models (#189), trackers (#132) or notifications (#158)
 const storedToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } };
 function forgetToken() {
   try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* nothing kept */ }
@@ -1629,29 +1654,48 @@ function tokenRow(ro) {
 // browser that opens it is given the token, as if it had been typed there. The code is in the link's fragment, which no
 // browser sends: so it is in no request's address, no proxy's log and no Referer; and it leaves the address at once. ----
 const pairNow = () => Date.now();
-// The code of a link's fragment: null where it is no pairing link, "" where the code is not whole.
+// The code of a link's fragment: null where it is no pairing link, "" where the code is not whole. A link of Settings →
+// Notifications (#189) has "&notifications" after its code.
 function pairCodeOf(hash) {
   if (!hash.startsWith('#pair=')) return null;
-  const code = hash.slice(6);
-  return /^[A-Za-z0-9_-]{16,128}$/.test(code) ? code : '';
+  const [code, to] = hash.slice(6).split(/&(.*)/s);
+  return /^[A-Za-z0-9_-]{16,128}$/.test(code) && (to === undefined || to === 'notifications') ? code : '';
+}
+// Where a pairing link leads, after the device is paired: "notifications" for the link of that section, else "".
+function pairForOf(hash) {
+  return pairCodeOf(hash) && /&notifications$/.test(hash) ? 'notifications' : '';
+}
+// What a device paired by the link of Settings → Notifications is told, and whether it is offered to turn them on: an
+// iPhone's Safari gives a page no push, only the app on the Home Screen does, so there the last tap is in the app.
+function pairedPush(h) {
+  const has = 'This browser has the token now. ';
+  if (h.phone && !h.standalone) return { push: false, text: has + 'On an iPhone or iPad, push comes only to the app on the Home Screen, which keeps its own storage, apart from Safari\'s. Under Settings → Notifications this page shows a pairing code for the app: copy it, choose Share, then Add to Home Screen, open Bosun from there, paste the code, and tap Turn on notifications (iOS 16.4 or later).' };
+  if (!h.secure) return { push: false, text: has + 'Notifications need the page over HTTPS: open it at its https address, and turn them on there.' };
+  if (!h.here) return { push: false, text: has + 'This browser, or its private window, gives a page no push notifications: open the page in a window that is not private, or in another browser.' };
+  return { push: true, text: has + 'Tap Turn on notifications, and allow them where the browser asks.' };
 }
 // Where the page was opened by a pairing link: the code leaves the address and the history before all else.
 function takePairing() {
   const code = pairCodeOf(location.hash);
   if (code === null) return false;
-  history.replaceState(null, '', location.pathname + location.search);
-  usePairing(code);
+  const to = pairForOf(location.hash);   // the section it leads to stays in the address, and is opened
+  history.replaceState(null, '', location.pathname + location.search + (to ? '#settings/' + to : ''));
+  usePairing(code, to);
   return true;
 }
-async function usePairing(code) {
+async function usePairing(code, to) {
   const gen = ++pairGen;
-  const say = (title, text) => { if (gen === pairGen) { pairing = { title, text }; renderPair(); } };
+  const say = (title, text, more = {}) => { if (gen === pairGen) { pairing = { title, text, ...more }; renderPair(); } };
   if (!code) { say('This device is not paired', 'The link is not whole. Make a new one on the device that has the token, and scan it again.'); return; }
   say('Pairing this device…', '');
   const x = await ask('POST', '/api/pair', '', { code });
   const token = x.ok && typeof x.a.token === 'string' ? x.a.token : '';
   if (token) keepToken(token);
-  if (token && storedToken() === token) {
+  if (token && storedToken() === token && to === 'notifications') {
+    const n = pairedPush(pushHere());
+    say('This device is paired', n.text, { push: n.push });
+    renderSettings();
+  } else if (token && storedToken() === token) {
     say('This device is paired', 'This browser has the token now, and is not asked for it again. An app on an iPhone\'s home screen keeps its own: pair it apart, or type the token there.');
     renderSettings();
     if (longKey && state) renderLongPane();
@@ -1679,20 +1723,25 @@ async function openPair() {
     : { title: 'Pair a device', text: `No code was made: ${x.error}.` };
   renderPair();
 }
+// A pairing link's QR code, the time it is good for, and the link as text.
+function pairQr(link, left) {
+  const m = qrMatrix(link), time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  return `${m ? `<div data-key="qr" class="mt-3 flex justify-center">${qrSvg(m)}</div>` : ''}
+      <p data-key="left" class="mt-2 text-center text-slate-400">Good for <span class="tabular-nums text-slate-200">${time}</span></p>
+      <p data-key="link" class="mt-3 text-[11px] text-slate-500">Or open this link there: <code class="select-all break-all text-slate-300">${esc(link)}</code></p>`;
+}
 function renderPair() {
   const p = pairing, dlg = $('pair-dialog');
   clearInterval(pairTimer);
   if (!p) return;
   const left = p.link ? Math.ceil((p.until - pairNow()) / 1000) : 0;
   if (p.link && left <= 0) { delete p.link; p.title = 'Pair a device'; p.text = 'The code is out of time.'; p.again = true; }
-  const buttons = `<div class="mt-3 flex justify-end gap-2">${p.again ? '<button type="button" data-pair class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Make a new one</button>' : ''}<button type="button" data-pair-close class="rounded px-3 py-1 text-slate-300 hover:bg-slate-800">Close</button></div>`;
+  const push = p.push ? '<button type="button" data-push-on data-pair-close class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600 phone:min-h-11">Turn on notifications</button>' : '';
+  const buttons = `<div class="mt-3 flex justify-end gap-2">${p.again ? '<button type="button" data-pair class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Make a new one</button>' : ''}${push}<button type="button" data-pair-close class="rounded px-3 py-1 text-slate-300 hover:bg-slate-800">Close</button></div>`;
   if (p.link) {
-    const m = qrMatrix(p.link), time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
     morph(dlg, `<h2 data-key="title" class="text-base font-semibold text-slate-100">Pair a device</h2>
       <p data-key="how" class="mt-2 text-slate-300">Scan this with the other device's camera, on the same network. It works once, and gives that browser the token: whoever opens it can do all that this page can.</p>
-      ${m ? `<div data-key="qr" class="mt-3 flex justify-center">${qrSvg(m)}</div>` : ''}
-      <p data-key="left" class="mt-2 text-center text-slate-400">Good for <span class="tabular-nums text-slate-200">${time}</span></p>
-      <p data-key="link" class="mt-3 text-[11px] text-slate-500">Or open this link there: <code class="select-all break-all text-slate-300">${esc(p.link)}</code></p>${buttons}`);
+      ${pairQr(p.link, left)}${buttons}`);
     pairTimer = setInterval(renderPair, 1000);
   } else {
     morph(dlg, `<h2 data-key="title" class="text-base font-semibold text-slate-100">${esc(p.title)}</h2><p data-key="text" class="mt-2 text-slate-300">${esc(p.text)}</p>${buttons}`);
@@ -1707,6 +1756,84 @@ function closePair() {
   dlg.innerHTML = '';
   if (dlg.open) dlg.close();
 }
+// Settings → Notifications (#189) shows a QR code of a pairing link that opens the page there, paired and offering to turn
+// the notifications on. It is made as the section is opened, with the token this browser keeps; not on a phone or a
+// tablet (an iPhone's, or any whose pointer is a finger alone), which is the device that scans it. One left out of time is
+// made again with a tap. On an iPhone push comes only to the app on the Home Screen, whose storage is apart from Safari's:
+// so Safari, paired, shows a one-use code to copy (made as the link's, good 5 minutes and once), and the app, with no
+// token, offers to paste it; then Turn on notifications is the last tap. The code is never in an address, and is sent only
+// in the body of POST /api/pair, as the link's is.
+let notifyPair = null, notifyTimer = 0, notifyGen = 0;   // the section's: {link, until}, {code, until}, {paste, error} or {text, again}
+async function loadNotifyPair() {
+  const gen = ++notifyGen, h = pushHere();
+  clearInterval(notifyTimer);
+  const say = (text, again = false) => { notifyPair = { text, again }; renderNotifyPair(); };
+  const iphone = h.phone && !h.standalone;   // Safari on an iPhone or iPad: a code for its app
+  if (!iphone && (h.phone || h.touch)) { notifyPair = h.standalone && !trusted() ? { paste: true } : null; renderNotifyPair(); return; }
+  if (iphone && !storedToken()) { notifyPair = null; renderNotifyPair(); return; }
+  if (!storedToken()) { say('The QR code is made with the token this browser keeps: give it under General, then open this section again.'); return; }
+  if (!iphone && !farHost(location.hostname)) { say(`This page is open at ${location.origin}, a forwarded port of this machine: another device cannot open that address. Open the page at the server's own address on the network for its QR code.`); return; }
+  say('Making a code…');
+  const x = await ask('POST', '/api/pair/new', storedToken());
+  if (gen !== notifyGen) return;
+  if (x.status === 401) forgetToken();
+  if (gen !== notifyGen) return;
+  if (!x.ok) { say(`No code was made: ${x.error}.`, true); return; }
+  const until = pairNow() + x.a.seconds * 1000;
+  notifyPair = iphone ? { code: x.a.code, until } : { link: `${location.origin}/#pair=${x.a.code}&notifications`, until };
+  renderNotifyPair();
+}
+function renderNotifyPair() {
+  const el = $('notify-pair'), p = notifyPair;
+  clearInterval(notifyTimer);
+  if (!el) { notifyPair = null; return; }   // the section was left: a new code when it is opened again
+  if (!p) { el.innerHTML = ''; return; }
+  const timed = p.link || p.code, left = timed ? Math.ceil((p.until - pairNow()) / 1000) : 0;
+  if (timed && left <= 0) { notifyPair = { text: 'The code is out of time.', again: true }; renderNotifyPair(); return; }
+  const time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  const again = p.again ? '<button type="button" data-notify-pair class="mt-3 rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800 phone:min-h-11">Make a new one</button>' : '';
+  const box = (title, body) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">${title}</h2>${body}</div>`;
+  if (p.paste) {
+    el.innerHTML = box('Pair this app', `<p class="mt-1 text-[11px] text-slate-500">This app on the Home Screen keeps its own storage, apart from Safari's. Copy the pairing code Safari shows under Settings → Notifications, and paste it here.</p>
+      <label class="mt-3 flex flex-wrap items-center gap-2"><span class="text-slate-300">Paste the pairing code</span><input id="pair-code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="the code from Safari" class="w-64 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>
+      <button type="button" data-pair-paste class="mt-3 rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600 phone:min-h-11">Pair this app</button>${p.error ? `<p class="mt-2 text-[11px] text-rose-300">${esc(p.error)}</p>` : ''}`);
+    return;
+  }
+  if (p.code) {
+    el.innerHTML = box('For the app on the Home Screen', `<p class="mt-1 text-[11px] text-slate-500">On an iPhone or iPad push comes only to the app on the Home Screen, which keeps its own storage. Copy this code, choose Share, then Add to Home Screen, open Bosun from there, paste the code in Settings → Notifications, and tap Turn on notifications. It works once.</p>
+      <div class="mt-3 flex flex-wrap items-center gap-3"><code class="select-all break-all rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100">${esc(p.code)}</code><button type="button" data-pair-copy class="rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800 phone:min-h-11">Copy</button></div>
+      <p class="mt-2 text-slate-400">Good for <span class="tabular-nums text-slate-200">${time}</span></p>`);
+  } else {
+    el.innerHTML = box('On a phone', `<p class="mt-1 text-[11px] text-slate-500">Scan this with the phone's camera, on the same network: it opens this page there, paired, with Turn on notifications. It works once, and gives that browser the token. On an iPhone push comes only to the app on the Home Screen: Safari, paired, shows a code to paste in the app, and the last tap is there.</p>`
+      + (p.link ? pairQr(p.link, left) : `<p class="mt-2 text-slate-300">${esc(p.text)}</p>${again}`));
+  }
+  if (timed) notifyTimer = setInterval(renderNotifyPair, 1000);
+}
+// The app on an iPhone's Home Screen pairs itself with the code Safari showed: the token, as a pairing link gives it.
+async function pastePair() {
+  const f = $('pair-code'), code = pairCodeOf('#pair=' + (f ? String(f.value || '').trim() : ''));
+  const again = (error) => { notifyPair = { paste: true, error }; renderNotifyPair(); };
+  if (!code) { again('The code is not whole: copy it again in Safari, under Settings → Notifications.'); return; }
+  const x = await ask('POST', '/api/pair', '', { code });
+  const token = x.ok && typeof x.a.token === 'string' ? x.a.token : '';
+  if (token) keepToken(token);
+  if (token && storedToken() === token) {
+    notifyPair = { text: 'This app is paired: tap Turn on notifications.' };
+    renderNotifyPair();
+    renderSettings();
+    return;
+  }
+  again(x.status === 410 ? 'The code is used, or out of time: make a new one in Safari, under Settings → Notifications.'
+    : token ? 'This app keeps nothing for this page.' : `It did not work: ${x.error || 'the server gave no token'}.`);
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-notify-pair]')) loadNotifyPair();
+  else if (e.target.closest('[data-pair-paste]')) pastePair();
+  else if (e.target.closest('[data-pair-copy]') && notifyPair && notifyPair.code && navigator.clipboard) {
+    const b = e.target.closest('[data-pair-copy]');
+    navigator.clipboard.writeText(notifyPair.code).then(() => { b.textContent = 'Copied'; }, () => { b.textContent = 'Select it and copy'; });
+  }
+});
 $('pair-dialog').addEventListener('close', () => { if (pairing) closePair(); });   // Escape too
 document.addEventListener('click', (e) => {
   if (e.target.closest('[data-pair-close]')) closePair();
@@ -1718,67 +1845,100 @@ async function loadSettings() {
   try { settingsData = await (await fetch('/api/settings')).json(); } catch (e) { settingsData = null; settingsNote = 'The settings could not be read.'; }
   renderSettings();
 }
+// General keeps what is of the whole Bosun (#189); each machine's slots, what it keeps back and its warnings are its
+// backend's, under Backends; Claude's budget and its warning are under Models.
 const SETTING_GROUPS = [
-  ['What a job needs', 'The memory and cores each kind of job declares. A build\'s memory is also its cap.',
+  ['What a job needs', 'The memory and cores each kind of job declares, on whichever machine it runs. A build\'s memory is also its cap.',
     ['builds_memory_gb', 'builds_cores', 'sessions_memory_gb', 'sessions_cores', 'plans_memory_gb', 'plans_cores']],
-  ['Kept back', 'What the host keeps for itself.', ['reserve_memory_gb', 'reserve_cores']],
-  ['Slots', 'A count set by hand holds over what fits; empty, the slots are what fits.', ['builds_slots', 'sessions_slots', 'plans_slots']],
-  ['Claude\'s budget', 'Tokens a window, used only while no session has given the plan\'s own usage; empty, none.', ['claude_budget_5h', 'claude_budget_7d']],
   ['Long-running jobs', 'A person\'s jobs that run until stopped, outside the slots (bosun run --detach): how many may run at once, each person and in all (0: none), and the memory cap of each, with no swap.',
     ['long_per_person', 'long_total', 'long_memory_gb']],
-  ['Warnings', 'A resource over its threshold gets a yellow "!" (red past 100 %). A warning only shows; it starts and stops nothing.',
-    ['warn_load_pct', 'warn_available_pct', 'warn_swapin_per_s', 'warn_claude_pct', 'warn_wait_min']],
+  ['Warnings', 'A queue gets a yellow "!" when a job has waited longer than this for a slot. A warning only shows; it starts and stops nothing.',
+    ['warn_wait_min']],
+];
+const MODEL_GROUPS = [
+  ['Claude\'s budget', 'Tokens a window, used only while no session has given the plan\'s own usage (bosun statusline); off, none.', ['claude_budget_5h', 'claude_budget_7d']],
+  ['Warnings', 'Claude gets a yellow "!" over this share of the 5 hours or the 7 days, red at the limit. A warning only shows; it starts and stops nothing.', ['warn_claude_pct']],
 ];
 const WARN_LABEL = { warn_load_pct: 'the 5-minute load, % of the cores', warn_available_pct: 'memory available under, % (red under 5)',
   warn_swapin_per_s: 'pages swapped in a second, two samples running',
   warn_claude_pct: 'Claude, 5 hours or 7 days, %', warn_wait_min: 'a job waiting for a slot (minutes)',
   long_per_person: 'running at once, each person', long_total: 'running at once, in all', long_memory_gb: 'memory cap of each (GiB)' };
 const SETTING_LABEL = (k) => WARN_LABEL[k] || k.replace(/_gb$/, ' (GiB)').replace(/_5h$/, ', 5 hours').replace(/_7d$/, ', 7 days').replace(/_/g, ' ');
+// The sliders' ranges (#189), [least, top, step]: a top is widened to a value set over it. Memory and cores go up to the
+// host's (64 GiB and 16 cores where they are not known); a count of slots, as the backends' sliders.
+const RANGE = { warn_load_pct: [1, 200, 1], warn_available_pct: [1, 100, 1], warn_swapin_per_s: [0, 1000, 10], warn_claude_pct: [1, 100, 1], warn_wait_min: [1, 240, 1], long_per_person: [0, 8, 1], long_total: [0, 16, 1], claude_budget_5h: [1e6, 1e8, 1e6], claude_budget_7d: [1e7, 1e9, 1e7] };
+function settingRange(k, v, host) {
+  const h = host || {}, least = k.startsWith('reserve_') ? 0 : 1;
+  const r = RANGE[k] || (/_memory_gb$/.test(k) ? [least, Math.max(1, Math.floor(h.memory_gb || 64)), 1]
+    : /_cores$/.test(k) ? [least, Math.max(1, h.cores || 16), 1] : [0, 8, 1]);
+  return { min: r[0], max: Math.max(r[1], v ?? r[0]), step: r[2] };
+}
+// A switch, as the Backends section's: attrs names what it changes.
+function switchHtml(attrs, on, ro, label) {
+  return `<label class="inline-flex cursor-pointer items-center gap-2"><input type="checkbox" ${attrs} ${on ? 'checked' : ''} ${ro ? 'disabled' : ''} class="peer sr-only"><span class="relative h-5 w-9 shrink-0 rounded-full bg-slate-700 transition-colors peer-checked:bg-sky-500 peer-disabled:opacity-60 after:absolute after:top-0.5 after:left-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4"></span>${label ? `<span class="text-[11px] text-slate-300">${label}</span>` : ''}</label>`;
+}
+// A setting of General or Models (#189): a slider with its count, as the Backends section's; Claude's budget, which may
+// be none, has a switch beside it.
+function settingField(k, ro) {
+  const d = settingsData, v = d.values[k], may = k.startsWith('claude_budget_'), on = v != null;
+  const r = settingRange(k, v, d.host), off = ro || (may && !on), shown = v ?? d.defaults[k] ?? r.min;
+  const count = may && !on ? 'none' : may ? tok(shown) : String(shown);
+  return `<div class="flex items-center justify-between gap-3 py-1.5 max-md:flex-col max-md:items-start max-md:gap-1"><span class="text-slate-400">${esc(SETTING_LABEL(k))}</span>
+    <span class="flex items-center gap-3">${may ? switchHtml(`data-setting-on="${k}" aria-label="A budget, ${esc(SETTING_LABEL(k))}"`, on, ro, '') : ''}<input type="range" min="${r.min}" max="${r.max}" step="${r.step}" value="${shown}" data-setting-num="${k}" aria-label="${esc(SETTING_LABEL(k))}" ${off ? 'disabled' : ''} class="w-48 accent-sky-500 max-md:w-40 ${off ? 'opacity-60' : ''}"><span data-setting-count class="w-12 text-right font-semibold tabular-nums text-slate-100">${esc(count)}</span></span></div>`;
+}
 function renderSettings() {
   if (view !== 'settings') return;
   // its sections in a list on the left, as the mock-up of the backends (#126); on a phone, a row over the section
   const item = (on) => `block rounded px-3 py-1.5 max-md:py-2 ${on ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'}`;
   const nav = `<nav aria-label="Sections of the settings" class="w-44 shrink-0 flex-wrap space-y-0.5 max-md:flex max-md:w-auto max-md:gap-1 max-md:space-y-0">
-    <a href="#settings" data-section="general" class="${item(settingsSection === 'general')}">General</a><a href="#settings/backends" data-section="backends" class="${item(settingsSection === 'backends')}">Backends</a><a href="#settings/trackers" data-section="trackers" class="${item(settingsSection === 'trackers')}">Trackers</a><a href="#settings/notifications" data-section="notifications" class="${item(settingsSection === 'notifications')}">Notifications</a></nav>`;
+    <a href="#settings" data-section="general" class="${item(settingsSection === 'general')}">General</a><a href="#settings/backends" data-section="backends" class="${item(settingsSection === 'backends')}">Backends</a><a href="#settings/models" data-section="models" class="${item(settingsSection === 'models')}">Models</a><a href="#settings/trackers" data-section="trackers" class="${item(settingsSection === 'trackers')}">Trackers</a><a href="#settings/notifications" data-section="notifications" class="${item(settingsSection === 'notifications')}">Notifications</a></nav>`;
   const page = (body) => { $('view-settings').innerHTML = `<div class="flex gap-6 max-md:flex-col max-md:gap-3">${nav}<div class="min-w-0 flex-1">${body}</div></div>`; };
   if (settingsSection === 'backends') { page('<div id="settings-backends"></div>'); renderBackends(); return; }
   if (settingsSection === 'trackers') { page('<div id="settings-trackers"></div>'); renderTrackers(); loadTrackers(); return; }
-  if (settingsSection === 'notifications') { page('<div id="settings-notifications"></div>'); renderPush(); loadPush(); return; }
-  const d = settingsData;
-  const notices = `<div class="mb-4 max-w-2xl">${noticeSettings(noticeKinds)}</div>` +
-    `<div class="mb-4 max-w-2xl rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">Version</div>
+  if (settingsSection === 'notifications') { page('<div class="mb-4 max-w-2xl">' + noticeSettings(noticeKinds) + '</div><div id="settings-notifications"></div><div id="notify-pair" class="mt-4 max-w-2xl"></div>'); renderPush(); loadPush(); if (notifyPair) renderNotifyPair(); else loadNotifyPair(); return; }
+  const models = settingsSection === 'models', d = settingsData;
+  const version = models ? '' : `<div class="max-w-2xl rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">Version</div>
     <div id="settings-about" class="mt-1 text-slate-400">${aboutHtml(state && state.about)}</div></div>`;
-  if (!d) { page(notices + `<p class="text-slate-500">${esc(settingsNote || 'Loading…')}</p>`); return; }
-  const ro = !d.writable, dis = ro ? 'disabled' : '';
-  const field = (k) => `<label class="flex items-center justify-between gap-3 py-1"><span class="text-slate-400">${esc(SETTING_LABEL(k))}</span>
-    <span class="flex items-center gap-2">${k.endsWith('_slots') ? `<span class="text-[11px] text-slate-500">fits ${d.fits[k.replace('_slots', '')]}</span>` : ''}
-    <input data-setting="${k}" value="${esc(d.values[k] ?? '')}" placeholder="${esc(d.defaults[k] ?? '')}" inputmode="numeric" ${dis}
-      class="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-right tabular-nums text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none disabled:opacity-60"></span></label>`;
-  page(notices + `<div class="max-w-2xl space-y-4">
-    <div class="flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Settings of the resources</h2>
+  if (!d) { page(`<p class="mb-4 text-slate-500">${esc(settingsNote || 'Loading…')}</p>` + version); return; }
+  const ro = !d.writable;
+  const group = ([title, note, keys]) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">${esc(title)}</div>
+      <div class="mb-1 text-[11px] text-slate-500">${esc(note)}</div>${keys.map((k) => settingField(k, ro)).join('')}</div>`;
+  page(`<div class="max-w-2xl space-y-4">
+    <div class="flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">${models ? 'Models' : 'General'}</h2>
       <a href="#resources" data-view="resources" class="text-xs text-sky-400 hover:underline">Resources</a></div>
-    <p class="text-[11px] text-slate-500">In <code>${esc(d.path)}</code>. This host: ${fmtNum(d.host.memory_gb)} GiB, ${d.host.cores} cores. The watcher sets the slots with tsp -S on its next pass (every 2 minutes); a running job is never stopped.</p>
-    ${SETTING_GROUPS.map(([title, note, keys]) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">${esc(title)}</div>
-      <div class="mb-1 text-[11px] text-slate-500">${esc(note)}</div>${keys.map(field).join('')}</div>`).join('')}
+    <p class="text-[11px] text-slate-500">In <code>${esc(d.path)}</code>. ${models ? 'Claude\'s usage is the plan\'s own where a session gives it through bosun statusline; else its tokens are counted against this budget.' : 'What is of the whole Bosun. Each machine\'s slots, what it keeps back and its warnings are its own, under <a href="#settings/backends" data-section="backends" class="text-sky-400 hover:underline">Backends</a>; Claude\'s budget is under Models.'} Each change is saved as it is made.</p>
+    ${(models ? MODEL_GROUPS : SETTING_GROUPS).map(group).join('')}
     ${tokenRow(ro)}
-    ${ro ? '' : '<button type="button" id="settings-save" class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Save</button>'}
-    <p id="settings-note" class="text-[11px] text-slate-400">${esc(settingsNote)}</p></div>`);
+    <p id="settings-note" class="text-[11px] text-slate-400">${esc(settingsNote)}</p>${version}</div>`);
 }
-async function saveSettings() {
+// A change of a setting, saved as it is made, with the token, as the backends' are.
+async function saveSettings(body) {
   const t = $('token') ? $('token').value.trim() : storedToken();
   if (!t && !owner) { settingsNote = 'The token is needed to change the settings.'; renderSettings(); return; }
-  const body = {};
-  document.querySelectorAll('[data-setting]').forEach((e) => { body[e.dataset.setting] = e.value.trim(); });
   const r = await ask('POST', '/api/settings', t, body);
   if (r.ok) {
     keepToken(t);
-    settingsData = r.a; settingsNote = 'Saved. The watcher sets the slots on its next pass.';
+    settingsData = r.a; settingsNote = 'Saved.';
   } else {
     if (r.status === 401) forgetToken();
     settingsNote = 'Not saved: ' + r.error;
   }
   renderSettings();
 }
+document.addEventListener('input', (e) => {
+  const s = e.target.closest && e.target.closest('[data-setting-num]');
+  if (!s) return;
+  const c = s.parentElement.querySelector('[data-setting-count]');
+  if (c) c.textContent = s.dataset.settingNum.startsWith('claude_budget_') ? tok(+s.value) : s.value;
+});
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el.matches && el.matches('[data-setting-num]')) saveSettings({ [el.dataset.settingNum]: +el.value });
+  else if (el.matches && el.matches('[data-setting-on]')) {
+    const k = el.dataset.settingOn, s = document.querySelector(`[data-setting-num="${k}"]`);
+    saveSettings({ [k]: el.checked ? +(s ? s.value : settingRange(k, null).min) : '' });
+  }
+});
 
 // ---- the backends (#126): Settings → Backends, a card per backend and the chosen one's settings. Each change runs
 // `bosun backend …` on the server with the token (POST /api/backend/<act>), as the settings do; the page shows its result
@@ -1824,8 +1984,11 @@ function onBackend(j, bs) {
 }
 // A backend's slots of a kind, its running jobs first, then the heavy builds outside the queue (#153), then null for each
 // free one; a job over its slots (they were set lower while it ran) keeps its box.
+// A planner round placed on a backend holds one of its session slots (#147): it is in the backend's jobs; one of before
+// is in none.
 function slotsOf(b, kind, running) {
-  const jobs = (running || []).filter((j) => j.queue === kind && j.backend === b.name).concat(b[kind].outside || []);
+  const round = (j) => kind === 'sessions' && j.queue === 'plans' && (b.jobs || []).some((x) => x.queue === 'plans' && x.id === j.id);
+  const jobs = (running || []).filter((j) => (j.queue === kind && j.backend === b.name) || round(j)).concat(b[kind].outside || []);
   return Array.from({ length: Math.max(b[kind].slots, jobs.length) }, (_, i) => jobs[i] || null);
 }
 // The left panel shows each backend's slots where there is more than one; with one, the queues' as before.
@@ -1836,7 +1999,7 @@ function backendRows(bs) {
 function backendPanel(b) {
   const st = backendState(b, at), kinds = ['sessions', 'builds'].filter((k) => b[k].slots > 0 || b[k].used > 0);
   const boxes = kinds.map((k) => { const outs = b[k].outside || [];
-    return slotBoxes({ name: k, capacity: b[k].slots, jobs: slotsOf(b, k, state.running).filter((j) => j && j.queue === k), outside: outs, room: Math.max(0, b[k].slots - outs.length) }); }).join('');
+    return slotBoxes({ name: k, capacity: b[k].slots, jobs: slotsOf(b, k, state.running).filter((j) => j && (j.queue === k || (k === 'sessions' && j.queue === 'plans'))), outside: outs, room: Math.max(0, b[k].slots - outs.length) }); }).join('');
   return `<div data-key="backend-${esc(b.name)}"${st.ghost ? ' class="opacity-50"' : ''}>
     <div title="${esc(b.name + ': ' + st.text)}" class="flex items-baseline justify-between gap-2 px-1 text-[11px]"><a href="#settings/backends" data-backend-open="${esc(b.name)}" class="text-slate-400 hover:text-slate-200 hover:underline"><span style="color:${BACKEND_TONE[st.tone] || '#94a3b8'}">●</span> ${esc(b.name)}</a><span class="tabular-nums text-slate-300">${kinds.map((k) => `${k} ${b[k].used}/${b[k].slots}`).join(' · ') || 'runs nothing'}</span></div>
     <div class="mt-0.5 grid grid-cols-2 gap-1.5">${boxes || '<span class="col-span-2 text-[11px] text-slate-600">no slot</span>'}</div></div>`;
@@ -1855,7 +2018,7 @@ function backendCard(b, chosen) {
   const tag = (t, cls) => `<span class="rounded-full border px-2 py-px text-[10px] ${cls}">${t}</span>`;
   return `<div role="button" tabindex="0" data-backend="${esc(b.name)}" data-key="backend-${esc(b.name)}" aria-pressed="${chosen}" class="cursor-pointer rounded-lg border bg-slate-900 p-3 ${chosen ? 'border-sky-400 ring-1 ring-sky-400' : 'border-slate-800 hover:border-slate-600'}${st.ghost ? ' opacity-50' : ''}">
     <div class="flex flex-wrap items-center justify-between gap-2"><span class="flex items-center gap-2"><span class="font-semibold text-slate-100">${esc(b.name)}</span>${b.local ? tag('Bosun runs here', 'border-sky-700 text-sky-300') : ''}${b.available === 'reachable' ? tag('when reachable', 'border-slate-700 text-slate-400') : ''}</span>
-      <span class="text-[11px]" style="color:${BACKEND_TONE[st.tone] || '#94a3b8'}">● ${esc(st.text)}</span></div>
+      <span class="text-[11px]" style="color:${BACKEND_TONE[st.tone] || '#94a3b8'}">● ${esc(st.text)}${badge(b.warning, true)}</span></div>
     <div class="mt-1 truncate font-mono text-[11px] text-slate-500">${esc(b.reached_by)}${wb.version ? ' · wb ' + esc(wb.version) : ''}</div>
     <div class="mt-2 flex gap-6 text-[11px] text-slate-400"><div>sessions <span class="font-semibold text-slate-100">${b.sessions.used}/${b.sessions.slots}</span>${boxes('sessions')}</div>
       <div>${b.builds.slots ? `builds <span class="font-semibold text-slate-100">${b.builds.used}/${b.builds.slots}</span> · ${b.build_memory_gb} GiB each${boxes('builds')}` : '<span>builds off</span>'}</div></div>
@@ -1868,7 +2031,15 @@ function backendSettings(b) {
   const row = (key, label, control) => `<div data-key="row-${key}" class="flex items-center gap-4 border-b border-slate-800 py-2.5 max-md:flex-col max-md:items-start max-md:gap-1.5"><span class="w-36 shrink-0 text-slate-400">${label}</span><div class="min-w-0 flex-1">${control}</div></div>`;
   const field = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none disabled:opacity-60';
   const toggle = (k, label) => { const on = b[k].slots > 0; return `<label data-key="runs-${k}-${on}-${g}" class="mr-5 inline-flex cursor-pointer items-center gap-2"><input type="checkbox" data-backend-runs="${k}" ${on ? 'checked' : ''} ${ro} class="peer sr-only"><span class="relative h-5 w-9 rounded-full bg-slate-700 transition-colors peer-checked:bg-sky-500 peer-disabled:opacity-60 after:absolute after:top-0.5 after:left-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4"></span><span class="text-slate-200">${label}</span></label>`; };
-  const slider = (k, more) => { const v = b[k].slots; return `<div data-key="slots-${k}-${v}-${g}" class="flex items-center gap-3"><input type="range" min="0" max="${Math.max(BACKEND_MAX, v)}" step="1" value="${v}" data-backend-slots="${k}" aria-label="${k === 'sessions' ? 'Session' : 'Build'} slots" ${ro} class="w-56 accent-sky-500 disabled:opacity-60 max-md:w-40"><span data-slots-count class="w-5 font-semibold tabular-nums text-slate-100">${v}</span><span class="text-[11px] text-slate-500">${more}</span></div>`; };
+  // this machine's slots may be what fits (#189): a switch beside the slider, which then shows the count that fits
+  const fits = (k) => b.local && (b.what_fits || []).includes(k);
+  const slider = (k, more) => { const v = (k === 'plans' ? b.plans : b[k]).slots, f = fits(k);
+    return `<div data-key="slots-${k}-${v}-${f}-${g}" class="flex flex-wrap items-center gap-3"><input type="range" min="0" max="${Math.max(BACKEND_MAX, v)}" step="1" value="${v}" data-backend-slots="${k}" aria-label="${{ sessions: 'Session', builds: 'Build', plans: 'Plan' }[k]} slots" ${f ? 'disabled' : ro} class="w-56 accent-sky-500 disabled:opacity-60 max-md:w-40"><span data-slots-count class="w-5 font-semibold tabular-nums text-slate-100">${v}</span>${b.local ? switchHtml(`data-backend-fit="${k}" aria-label="What fits, ${k}"`, f, !!ro, 'What fits') : ''}<span class="text-[11px] text-slate-500">${more}</span></div>`; };
+  // a number of its own (#189): what it keeps back, a warning's threshold
+  const host = b.local ? { memory_gb: ((state.resources || []).find((r) => r.name === 'memory') || {}).capacity, cores: state.cpus } : { memory_gb: null, cores: b.check && b.check.cores };
+  const own = { reserve_memory_gb: b.reserve.memory_gb, reserve_cores: b.reserve.cores, warn_load_pct: b.warn.load_pct, warn_available_pct: b.warn.available_pct, warn_swapin_per_s: b.warn.swapin_per_s };
+  const num = (k, label, unit) => { const v = own[k], r = settingRange(k, v, host);
+    return `<div data-key="num-${k}-${v}-${g}" class="flex flex-wrap items-center gap-3 py-0.5"><span class="w-44 shrink-0 text-[11px] text-slate-400">${label}</span><input type="range" min="${r.min}" max="${r.max}" step="${r.step}" value="${v}" data-backend-num="${k}" aria-label="${label}" ${ro} class="w-48 accent-sky-500 disabled:opacity-60 max-md:w-40"><span data-slots-count class="w-10 font-semibold tabular-nums text-slate-100">${v}</span><span class="text-[11px] text-slate-500">${unit}</span></div>`; };
   const ssh = !b.local || reachEdit[b.name];
   const radio = (v, label) => `<label class="mr-5 inline-flex cursor-pointer items-center gap-2"><input type="radio" name="available-${n}" value="${v}" data-backend-available ${b.available === v ? 'checked' : ''} ${ro} class="accent-sky-500"><span class="text-slate-200">${label}</span></label>`;
   const wb = wbLine(b);
@@ -1885,6 +2056,9 @@ function backendSettings(b) {
     ${row('runs', 'Runs', toggle('sessions', 'Sessions') + toggle('builds', 'Builds'))}
     ${row('sessions', 'Session slots', slider('sessions', `of up to ${Math.max(BACKEND_MAX, b.sessions.slots)}`))}
     ${row('builds', 'Build slots', slider('builds', `memory ${b.build_memory_gb} GiB each`))}
+    ${b.local && b.plans ? row('plans', 'Plan slots', slider('plans', 'the plans queue is this machine\'s') + '<p class="mt-1 text-[11px] text-slate-500">What fits: a slot more to each queue in turn while every slot\'s need fits in this machine less what it keeps back.</p>') : ''}
+    ${row('reserve', 'Kept back', num('reserve_memory_gb', 'memory', 'GiB') + num('reserve_cores', 'cores', 'cores') + `<p class="mt-1 text-[11px] text-slate-500">${b.local ? 'What this machine keeps for itself, taken from it before the slots are fitted.' : 'What it keeps for itself. Bosun fits the slots of this machine alone: over SSH they are set by hand.'}</p>`)}
+    ${row('warnings', 'Warnings', num('warn_load_pct', 'the 5-minute load', '% of the cores') + num('warn_available_pct', 'memory available under', '% (red under 5)') + num('warn_swapin_per_s', 'pages swapped in over', 'a second, two samples') + `<p class="mt-1 text-[11px] text-slate-500">${b.local ? 'A yellow "!" on the resources over its threshold; it only shows.' : 'Its load is read at each check, every 10 minutes, and warns on its card; its memory is not read over SSH yet.'}${b.warning ? ' ' + esc(b.warning.text) : ''}</p>`)}
     ${row('available', 'Available', `<div data-key="available-${b.available}-${g}">${radio('always', 'Always')}${radio('reachable', 'When reachable')}</div>
       <p class="mt-1 text-[11px] text-slate-500">When reachable: asleep or away, it is skipped with no error.</p>`)}
     ${row('has', 'Has', `<div class="flex flex-wrap items-center gap-1">${b.has.found.map((w) => wordChip(w)).join('')}${b.has.added.map((w) => wordChip(w, ro ? '' : ` <button type="button" data-backend-has-remove="${esc(w)}" aria-label="Remove ${esc(w)}" title="Remove ${esc(w)}" class="ml-0.5 text-slate-500 hover:text-rose-300">×</button>`)).join('')}${ro ? ''
@@ -1972,10 +2146,10 @@ document.addEventListener('keydown', (e) => {
   if (card) { e.preventDefault(); card.click(); }
 });
 document.addEventListener('input', (e) => {
-  const s = e.target.closest && e.target.closest('[data-backend-slots]');
+  const s = e.target.closest && e.target.closest('[data-backend-slots],[data-backend-num]');
   if (s) { const c = s.parentElement.querySelector('[data-slots-count]'); if (c) c.textContent = s.value; }
 });
-document.addEventListener('pointerdown', (e) => { if (e.target.closest && e.target.closest('[data-backend-slots]')) sliding = true; });
+document.addEventListener('pointerdown', (e) => { if (e.target.closest && e.target.closest('[data-backend-slots],[data-backend-num]')) sliding = true; });
 window.addEventListener('pointerup', () => { if (sliding) { sliding = false; renderBackends(); } });
 document.addEventListener('change', (e) => {
   const el = e.target;
@@ -1984,6 +2158,8 @@ document.addEventListener('change', (e) => {
   if (!b) return;
   if (el.matches('[data-backend-runs]')) setBackend(b, { [el.dataset.backendRuns]: el.checked ? 1 : 0 });
   else if (el.matches('[data-backend-slots]')) { sliding = false; setBackend(b, { [el.dataset.backendSlots]: +el.value }); }
+  else if (el.matches('[data-backend-fit]')) { const k = el.dataset.backendFit; setBackend(b, { [k]: el.checked ? '' : (k === 'plans' ? b.plans : b[k]).slots }); }
+  else if (el.matches('[data-backend-num]')) { sliding = false; setBackend(b, { [el.dataset.backendNum]: +el.value }); }
   else if (el.matches('[data-backend-available]')) setBackend(b, { available: el.value });
   else if (el.matches('[data-backend-reach]')) {
     if (el.value === 'local') { delete reachEdit[b.name]; setBackend(b, { host: 'local' }); }
@@ -2327,17 +2503,21 @@ function renderDetail(d) {
   lastDetail = d && !d.error ? d : null;
   if (!d || d.error) { morph($('pane'), closeBar('') + `<p class="text-slate-500">This job is no longer in its queue.</p>`); syncLog(null); return; }
   const stop = stopButton(`${d.queue}/${d.id}`, d.queue, d.state === 'queued' ? 'queued' : ['running', 'stalled'].includes(d.state) ? 'running' : '');
-  let html = closeBar(`${icons(d)} <span class="text-base font-semibold text-slate-100">${esc(d.label)}</span> <span class="text-slate-500">${esc(d.queue)} ${d.queue === 'held' ? '' : (ID[d.queue] || '') + d.id}</span>${stop ? ' <span class="ml-2 inline-block align-middle">' + stop + '</span>' : ''}`);
+  let html = closeBar(`${icons(d)} <span class="text-base font-semibold text-slate-100">${esc(d.label)}</span> <span class="text-slate-500">${esc(d.queue)} ${d.queue === 'held' ? '' : esc(idOf(d))}</span>${stop ? ' <span class="ml-2 inline-block align-middle">' + stop + '</span>' : ''}`);
   const len = d.end && d.start ? d.end - d.start : d.start ? now() - d.start : null;
   if (d.state === 'queued' && state && state.stop) html += paneMoves(`${d.queue}/${d.id}`, dragItems('rows', d.queue).map(itemId));
   html += dl([
-    ['State', esc(d.state) + (d.source === 'log' ? ' <span class="text-xs text-slate-500">(from the watcher\'s log: the queue no longer keeps this job)</span>' : '')],
+    ['State', esc(d.outside && d.state !== 'finished' ? outsideState(d) : d.state) +
+      (d.outside ? ' <span class="text-xs text-slate-500">(started outside the queues: not Bosun\'s to stop)</span>' : '') + (d.source === 'log' ? ' <span class="text-xs text-slate-500">(from the watcher\'s log: the queue no longer keeps this job)</span>' : '')],
     ['Doing', doingNote(d.doing, true)],
     ['Issue', d.issue_url ? `<a href="${esc(d.issue_url)}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">${esc(refOfUrl(d.issue_url, '#' + d.issue))}</a>` : ''],
     ['Pull request', d.pr ? `${prLink(d.pr)} <span class="text-xs text-slate-500">${esc(d.pr.branch)}</span>` : ''],
     ['Session', d.session ? `<a href="#job/${esc(d.session.key)}" class="text-sky-400 hover:underline">${esc(d.session.label)}</a> <span class="text-xs text-slate-500">${esc((ID[d.session.key.split('/')[0]] || '') + d.session.key.split('/')[1])}</span>` : ''],
     ['Window', d.window ? `<code class="text-xs">${esc(d.window)}</code>${d.backend ? ` on ${esc(d.backend)}` : ''} ${d.window_open ? pill('open', 'bg-emerald-950 text-emerald-300') : pill('closed', 'bg-slate-800 text-slate-400')}` : ''],
-    ['Terminal', d.attach ? `<code class="select-all break-all text-xs">${esc(d.attach)}</code>` : ''],   // on a backend over ssh (#126)
+    ['Terminal', d.attach ? `<code class="select-all break-all text-xs">${esc(d.attach)}</code>`   // on a backend over ssh (#126)
+      : d.terminal ? esc(d.terminal) : ''],   // a session outside the queues' (#179): its tmux session:window, an ssh terminal, …
+    ['Pid', d.outside ? String(d.pid) : ''], ['Folder', d.folder ? `<code class="break-all text-xs">${esc(d.folder)}</code>` : ''],
+    ['Memory', d.outside && d.rss != null ? memText(d.rss) : ''],
     ['Blocked by', d.blockers ? d.blockers.map((b) => '#' + b).join(', ') : ''],
     ['Queued', at(d.enqueued)], ['Started', at(d.start)], ['Ended', at(d.end)],
     ['Length', len != null ? dur(len) : ''],
@@ -2347,14 +2527,14 @@ function renderDetail(d) {
     ['Plan', d.plan ? `<code class="text-xs">${esc(d.plan)}</code>` : ''],
     ['Command', d.cmd ? `<code class="break-all text-xs text-slate-400">${esc(d.cmd)}</code>` : ''],
   ]);
-  html += `<div data-key="load-${esc(d.queue)}/${d.id}" data-load-pane="${esc(d.queue)}/${d.id}">${loadPane(d)}</div>`;   // each sample patches it (drawLoads)
+  html += `<div data-key="load-${esc(d.queue)}/${esc(d.id)}" data-load-pane="${esc(loadKey(d))}">${loadPane(d)}</div>`;   // each sample patches it (drawLoads)
   // its log (a build's) or its window's last lines (a session's, a planner round's), drawn by the log's own code
-  if (d.queue !== 'held') html += `<div data-key="log-${esc(d.queue)}/${d.id}" data-own="log-${esc(d.queue)}/${d.id}"></div>`;
+  if (d.queue !== 'held' && d.queue !== 'outside') html += `<div data-key="log-${esc(d.queue)}/${d.id}" data-own="log-${esc(d.queue)}/${d.id}"></div>`;
   if (d.tokens) {
     const rows = Object.entries(d.tokens).map(([m, v]) => `<tr><td class="${TD}"><span style="color:${modelColour(m)}">●</span> ${esc(m)}</td>${
       ['input', 'cache_write', 'cache_read', 'output'].map((k) => `<td class="${TD} text-right tabular-nums">${est(v[k])}</td>`).join('')}</tr>`);
     html += h3('Tokens by model') + table(['Model', 'Input', 'Cache write', 'Cache read', 'Output'], rows, '');
-  } else if (d.queue === 'sessions' || d.queue === 'plans') {
+  } else if (d.queue === 'sessions' || d.queue === 'plans' || d.outside) {
     html += h3('Tokens by model') + '<p class="text-slate-500">No transcript in its folder started within 2 minutes of this job.</p>';
   }
   if (d.builds) {
@@ -2738,9 +2918,9 @@ function fromHash() {
   const parts = location.hash.replace(/^#/, '').split(';');
   const was = view, wasSection = settingsSection, [v0, sub] = parts[0].split('/');
   view = VIEWS.includes(v0) ? v0 : 'main';
-  settingsSection = view === 'settings' && ['backends', 'trackers', 'notifications'].includes(sub) ? sub : 'general';   // #settings/backends (#126), #settings/trackers (#132), #settings/notifications (#158)
+  settingsSection = view === 'settings' && ['backends', 'models', 'trackers', 'notifications'].includes(sub) ? sub : 'general';   // #settings/backends (#126), #settings/models (#189), #settings/trackers (#132), #settings/notifications (#158)
   const pane = parts.find((p) => /^(job|resource|kpi|long)\//.test(p)) || '';
-  const m = pane.match(/^job\/((?:builds|sessions|plans|held)\/\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
+  const m = pane.match(/^job\/((?:builds|sessions|plans|held)\/\d+|outside\/\d+@\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
   detailKey = m ? m[1] : null;
   resourceKey = r ? r[1] : null;
   const kk = pane.match(/^kpi\/((?:defects|stops)\/[^/]+\/[a-z]+|pieces\/[^/]+)$/);
@@ -2789,7 +2969,6 @@ document.addEventListener('click', (e) => {
   if (eb) { const k = eb.dataset.earlier; if (earlierOpen.has(k)) earlierOpen.delete(k); else earlierOpen.add(k); renderTables(); return; }
   const v = e.target.closest('[data-view]');
   if (v) { e.preventDefault(); setHash(v.dataset.view, paneKey()); return; }
-  if (e.target.closest('#settings-save')) { e.preventDefault(); saveSettings(); return; }
   if (e.target.closest('#token-forget')) { forgetToken(); return; }
   if (e.target.closest('a')) return;
   if (e.target.closest('[data-close]')) { closePane(); return; }
@@ -2958,6 +3137,7 @@ function noticesOf(prev, next) {
     fault: j.queue === 'builds' && kind === 'failed' ? j.fault || null : null });
   for (const g of ['queued', 'running', 'history']) {
     for (const j of next[g] || []) {
+      if (j.queue === 'outside') continue;   // no queue started it, and its row comes and goes with no notice (#179)
       const before = was.get(key(j));
       if (g !== 'history') {
         if (before === undefined) out.push(note(j, 'added', 'neutral', 'queued', g === 'running' ? 'started' : 'queued'));
@@ -3137,7 +3317,8 @@ function pushHere() {
   const ua = navigator.userAgent || '';
   return { here: 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window, secure: !!window.isSecureContext,
     phone: /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1),   // an iPad says it is a Mac
-    standalone: window.matchMedia('(display-mode: standalone)').matches };
+    standalone: window.matchMedia('(display-mode: standalone)').matches,
+    touch: window.matchMedia('(pointer: coarse) and (hover: none)').matches };   // a phone or a tablet, Android's too
 }
 function pushView() {
   const h = pushHere(), p = pushState;

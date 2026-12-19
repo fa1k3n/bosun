@@ -22,7 +22,7 @@ def heads(js):
     draw = function(js, 'drawTables')
     out = {n: json.loads(re.search(r'\b%s = (\[.*?\])' % v, draw).group(1).replace("'", '"'))
            for n, v in (('running', 'rh'), ('queued', 'qh'), ('history', 'hh'))}
-    for n, f in (('outside', 'outsideTable'), ('long', 'longTable')):
+    for n, f in (('long', 'longTable'),):   # a session outside the queues is a row of Running (#179)
         out[n] = json.loads(re.search(r'const head = (\[.*?\])', function(js, f)).group(1).replace("'", '"'))
     return out
 
@@ -109,7 +109,7 @@ class Pure(unittest.TestCase):
     # ---- the phone, as it was ----
     def test_a_phone_shows_the_columns_it_did(self):
         phone = {'running': ['Kind', 'Activity', 'Of its median', ''], 'queued': ['Kind', 'Activity', 'Waits', ''],
-                 'history': ['Kind', 'Activity', 'Ended', 'Outcome'], 'outside': ['Kind', 'Command', 'Of its median', 'State'],
+                 'history': ['Kind', 'Activity', 'Ended', 'Outcome'],
                  'long': ['Kind', 'Long-running', 'Since', 'Backend', 'CPU', 'State', '']}
         for t, head in self.heads.items():
             hide = self.run_js(f'narrowOf({json.dumps(head)}).hide')
@@ -299,7 +299,7 @@ class Text(unittest.TestCase):
         self.assertIn('loadCell(', function(self.js, 'runningCells'))
 
     def test_every_table_of_the_activity_is_measured(self):
-        for f in ('drawTables', 'outsideTable', 'longTable'):
+        for f in ('drawTables', 'longTable'):
             self.assertIn('columnsOf(', function(self.js, f))
         self.assertIn("n ? '@container ' : ''", function(self.js, 'table'))
 

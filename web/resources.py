@@ -28,6 +28,13 @@ load at or over the cores, memory under 5 % available, Claude's limit reached). 
 on zram it holds idle pages, harmless where they sit; what slows the host is pages swapped back in because they are
 needed now (pswpin of /proc/vmstat).
 
+This machine's own (#189), its slots, what it keeps back and its warnings (the load, the memory available, the
+swapping), are its backend's: the first backend of ~/.config/bosun/backends that is this machine, where it sets them
+(<name>.sessions, .builds, .plans, .reserve_memory_gb, .reserve_cores, .warn_load_pct, .warn_available_pct,
+.warn_swapin_per_s; backends.py). read() takes them over the keys of this file that held them before, which stay this
+machine's where its backend has none, so that an install of before keeps working; a change of one through bosun backend
+moves it there. The rest of this file is of the whole Bosun.
+
 A key the file has that is not one of these, as warn_memory_pct and warn_swap_gb of before, or the First Mate's
 interval (#143), is ignored.
 
@@ -46,12 +53,22 @@ Run as a program:
   resources.py statusline <file>     a status line command for Claude Code: it reads the status line's input on
                                      standard input, keeps of it only rate_limits (the plan's usage of the 5-hour and
                                      7-day windows and when they reset), in <file>, and prints a short line
+  resources.py written <file>        exit 0 where a status line has written <file>: its time and a window; else 1
+  resources.py unwritten <file> <now> [<none since>]
+                                     where no status line has written <file> for a day (with none, a day from <none
+                                     since>), what to put in Claude Code's settings; else nothing (#188)
 """
 import hmac
 import json
 import os
 import sys
 import time
+
+# Its folder is where backends.py and outside.py are, imported where they are needed: added to the path once, as the
+# server reads the settings for each state it builds
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 
 QUEUES = ('builds', 'sessions', 'plans')
 GIB = 2 ** 30
@@ -72,6 +89,9 @@ MOST = {'warn_available_pct': 100}   # a key's most allowed, where it has one
 UNIT = {}   # the unit a refusal names with the range, where it has one
 RED_AVAILABLE_PCT = 5
 WINDOWS = ('five_hour', 'seven_day')
+STALE_S = 3600        # Claude's use read longer ago than this is no longer of now: the page shows it grey, with its time
+UNWRITTEN_S = 86400   # no status line has written it for this long: what to set is said (#188)
+STATUS_LINE = '"statusLine": {"type": "command", "command": "bosun statusline"}'
 
 
 def config_dir():
@@ -134,12 +154,39 @@ def parse(text):
     return c
 
 
-def read(p=None):
+def read_file(p=None):
+    """The settings of the resources file alone, as the page's settings change it."""
     try:
         with open(p or path(), encoding='utf-8') as f:
             return parse(f.read())
     except OSError:
         return parse('')
+
+
+# A key of this machine's backend (#189), and the key of this file that held it before
+MACHINE = {'sessions': 'sessions_slots', 'builds': 'builds_slots', 'plans': 'plans_slots',
+           'reserve_memory_gb': 'reserve_memory_gb', 'reserve_cores': 'reserve_cores', 'warn_load_pct': 'warn_load_pct',
+           'warn_available_pct': 'warn_available_pct', 'warn_swapin_per_s': 'warn_swapin_per_s'}
+
+
+def this_machine(c):
+    """The settings with this machine's own over them, as its backend sets them (backends.py, beside this file); where
+    it sets none, or there is no file of backends, they are as they were."""
+    import backends
+    raw = (backends.home_entry() or (None, {}))[1]
+    out = dict(c)
+    for k, old in MACHINE.items():
+        try:
+            if k in raw:
+                out[old] = value(old, raw[k])
+        except ValueError:
+            pass
+    return out
+
+
+def read(p=None):
+    """The settings: the resources file's, with this machine's own as its backend sets them."""
+    return this_machine(read_file(p))
 
 
 def change(c, new):
@@ -311,7 +358,7 @@ def status_line(kept):
 
 def limits(kept, now):
     """Each window as the page shows it: the per cent used, when it resets, when it was read; a window that has reset
-    since it was read has a use no longer known."""
+    since it was read has a use no longer known. Read over an hour ago it is stale (#188): of then, not of now."""
     if not kept:
         return None
     out = {}
@@ -321,8 +368,32 @@ def limits(kept, now):
             continue
         reset = x['resets_at'] is not None and x['resets_at'] <= now
         out[w] = {'used': None if reset else x['used_percentage'], 'resets_at': x['resets_at'], 'as_of': kept['t'],
-                  'reset': reset}
+                  'reset': reset, 'stale': now - kept['t'] > STALE_S}
     return out or None
+
+
+def written_at(kept):
+    """When a status line wrote what is kept, where it holds its time and a window; else None, a file of no use."""
+    t = kept.get('t') if isinstance(kept, dict) else None
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not any(isinstance(kept.get(w), dict) for w in WINDOWS):
+        return None
+    return t
+
+
+def unwritten(kept, now, none_since=None):
+    """Where no status line has written Claude's use for a day, what to set, else None (#188). Kept, the day counts
+    from when it was written; with none (or a file of no use), from none_since, when the watcher first found none."""
+    t = written_at(kept)
+    if t is not None:
+        if now - t <= UNWRITTEN_S:
+            return None
+        when = 'since ' + time.strftime('%Y-%m-%d %H:%M', time.localtime(t))
+    elif none_since is not None and now - none_since > UNWRITTEN_S:
+        when = 'for a day'
+    else:
+        return None
+    return (f"Claude: no status line has written its use {when}; to have it, put {STATUS_LINE} in your Claude Code "
+            "settings (~/.claude/settings.json)")
 
 
 def read_limits(p):
@@ -397,11 +468,13 @@ def warn_memory(available, total, rates, c):
 
 
 def warn_claude(claude, c):
-    """Claude: the 5-hour window or the week, each its per cent used."""
-    out = []
+    """Claude: the 5-hour window or the week, each its per cent used; and no status line that has written it for a day.
+    A stale window's per cent is of then, not of now, and does not warn (#188)."""
+    out = [{'level': 'warn', 'text': claude['unwritten']}] if claude.get('unwritten') else []
     for w, name in (('five_hour', '5 hours'), ('seven_day', '7 days')):
-        used = (claude.get(w) or {}).get('used')
-        if used is not None:
+        x = claude.get(w) or {}
+        used = x.get('used')
+        if used is not None and not x.get('stale'):
             out.append(warning(used, c['warn_claude_pct'], f'Claude: {name} at {used:.0f} %, over '
                                                            f'{c["warn_claude_pct"]} %'
                                                            + (', the limit reached.' if used >= 100 else '.')))
@@ -435,7 +508,6 @@ def fill(start, median, now):
 def outside_held(c):
     """The needs the sessions outside the queues hold now (outside.py, beside this file). Where they cannot be read, none
     is held, and that is said: a fault there never holds a queue."""
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     try:
         import outside
         return outside.held(outside.scan(), c)
@@ -483,7 +555,16 @@ def main(argv):
                 pass
         print(status_line(kept))
         return 0
-    print('resources.py slots | room <running> | get <key> | check <key> <value> | statusline <file>', file=sys.stderr)
+    if len(argv) == 2 and argv[0] == 'written':
+        return 0 if written_at(read_limits(argv[1])) is not None else 1
+    if len(argv) in (3, 4) and argv[0] == 'unwritten' and argv[2].isdigit():
+        since = argv[3] if len(argv) == 4 and argv[3].isdigit() else None
+        why = unwritten(read_limits(argv[1]), int(argv[2]), since and int(since))
+        if why:
+            print(why)
+        return 0
+    print('resources.py slots | room <running> | get <key> | check <key> <value> | statusline <file> | '
+          'written <file> | unwritten <file> <now> [<none since>]', file=sys.stderr)
     return 2
 
 

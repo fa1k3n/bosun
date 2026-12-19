@@ -30,7 +30,7 @@ _bosun() {
   local cur=${COMP_WORDS[COMP_CWORD]} first=${COMP_WORDS[1]:-}
   local filters="builds sessions plans running queued done -v -f"
   if [ "$COMP_CWORD" -eq 1 ]; then
-    COMPREPLY=($(compgen -W "show out stop attach clear move enqueue plan watch web statusline build --version buildwait session run queue backend tracker help $filters" -- "$cur")); return
+    COMPREPLY=($(compgen -W "show out stop attach clear move enqueue plan role watch web statusline build --version buildwait session run queue backend tracker help $filters" -- "$cur")); return
   fi
   case $first in
     move) if [ "$COMP_CWORD" -eq 3 ]; then COMPREPLY=($(compgen -W "before after" -- "$cur"))
@@ -46,6 +46,8 @@ _bosun() {
               else COMPREPLY=($(compgen -W "--on --needs --" -- "$cur")); fi ;;
          esac ;;
     queue) COMPREPLY=($(compgen -W "--mine --format json" -- "$cur")) ;;
+    role) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "-n coder reviewer fixer" -- "$cur"))
+          [ "$COMP_CWORD" -eq 3 ] && [ "${COMP_WORDS[2]}" = -n ] && COMPREPLY=($(compgen -W "coder reviewer fixer" -- "$cur")) ;;
     build|buildwait) case ${COMP_WORDS[COMP_CWORD-1]} in
                --on) COMPREPLY=($(compgen -W "$(_bosun_backends)" -- "$cur")) ;;
                --needs) ;;

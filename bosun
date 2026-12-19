@@ -3,7 +3,8 @@
 #   builds:   cargo, the containers, rpm.sh
 #   sessions: a person's commands, each in a tmux window of the session "watchbill", made where it is not
 #   plans:    planner rounds of wb (wb start planner), each in a window plan-<issue>; the job ends with its round, as
-#             wb start planner did, though its window may stay open (#173)
+#             wb start planner did, though its window may stay open (#173); unattended where BOSUN_UNATTENDED_CHECKOUT is
+#             set (#181)
 # Each queue's slots are what fits the host, from what each kind of job needs (~/.config/bosun/resources), or a count
 # set there by hand; the watcher sets them on each pass. Bosun never starts a model itself (#143): it runs commands,
 # wb start and builds and a person's own. Sessions and builds are placed on backends (#126): this
@@ -137,7 +138,26 @@
 #                                       The job ends when wb start planner does, with its exit status, and the next
 #                                       plan starts. The watcher closes the window after the round's [end] and comments
 #                                       [planned]; while it is open, bosun done says "ended, window left open", and
-#                                       another round of the issue is refused
+#                                       another round of the issue is refused. Where BOSUN_UNATTENDED_CHECKOUT is set
+#                                       (#181), the round is unattended, on this machine, whose checkout it is (--on
+#                                       another backend is refused): in that checkout, whose git config holds the host's
+#                                       key with the role unattended, its branches and refs/watchbill/* are fetched from
+#                                       origin, then what only the person's checkout (BOSUN_CHECKOUT) holds from it, and
+#                                       wb start planner <plan> --unattended runs there, with no environment of git (wb
+#                                       strips GIT_*): it ends by itself. What is said on standard error shows in its
+#                                       window as it runs. A round wb refuses, or whose fetch fails, ends its job with its
+#                                       status, wb's first line (else the last said) its outcome (the watcher's log, the
+#                                       page's History), and its window is closed; it is never queued again
+# bosun role [-n] coder|reviewer|fixer <issue> [<plan>]
+#                                       queue one round of the role, unattended as above (#181), in the sessions queue,
+#                                       on this machine (whose checkout it is), in a window <role>-<issue>: wb start <role>
+#                                       <plan> --unattended in the unattended checkout, after its fetch, as above, on
+#                                       the plan that holds the issue, as bosun plan finds it, or
+#                                       the plan given; nothing is taken in. The window and the job end with the round,
+#                                       with its exit status; a refusal of wb is its outcome, as above, never retried.
+#                                       The tester is refused: it is a person's gate (#758), and wb refuses it
+#                                       unattended. Without BOSUN_UNATTENDED_CHECKOUT every role is refused: wb start with
+#                                       no terminal is refused (#65). -n says what it would do
 # bosun --version                       the revision of bosun that is installed
 # bosun watch [-n]                      once: of each tracker, start an issue assigned to its bot or a review requested
 #                                       from it, with the tracker's brief, command and needs (a tracker without a
@@ -167,7 +187,14 @@
 # BOSUN_KEEP (finished jobs a queue keeps, the newest, 50), BOSUN_WEB_DIR (where the dashboard and eta.py are,
 # ~/.local/share/bosun/web), BOSUN_ROOT (the queues' sockets and the watcher's files, /var/tmp/bosun; the tests set it),
 # BOSUN_REPORTS (where the sessions write their reports, /var/tmp; the tests set it), BOSUN_USER (the user bosun run and
-# queue --mine take, id -un; the tests set it), BOSUN_RUN_POLL (seconds between two looks of bosun run, 1)
+# queue --mine take, id -un; the tests set it), BOSUN_RUN_POLL (seconds between two looks of bosun run, 1),
+# BOSUN_UNATTENDED_CHECKOUT (a checkout of this machine's own for unattended rounds, e.g.
+# ~/Documents/github/watchbill-unattended, whose git config holds watchbill.signingkey, the host's own key with the role
+# unattended: bosun plan's and bosun role's rounds run unattended there, #181; unset, a planner round is a person's, and
+# bosun role refuses). It is one of Bosun's settings: where the environment has none, it is read from
+# ~/.config/bosun/bosun.env (BOSUN_CONFIG), a line BOSUN_UNATTENDED_CHECKOUT=<folder>, which the command line, the
+# queues' jobs and the watcher all read, so a planner round the watcher queues again after a boot stays unattended. A
+# queued job reads it in the environment of the command that queued it (task-spooler runs a job in its client's).
 set -u
 VERSION=dev  # install.sh writes the revision here
 ROOT=${BOSUN_ROOT:-/var/tmp/bosun}
@@ -177,6 +204,16 @@ B=$ROOT/builds.sock; S=$ROOT/sessions.sock; P=$ROOT/plans.sock; export TMPDIR="$
 W=$ROOT/watch; mkdir -p "$W"
 TL=""; R=""; BOT=""   # the trackers, and the one labelled issue's repository and bot: load_trackers sets them
 CHECKOUT=${BOSUN_CHECKOUT:-$HOME/Documents/github/watchbill}; STALL=${BOSUN_STALL:-30}
+# The checkout of unattended rounds (#181): from the environment, else Bosun's settings file bosun.env (KEY=value lines,
+# as systemd's EnvironmentFile), which the command line, the queues' jobs and the watcher all read; a leading ~/ is the
+# home. Unset, or set empty, every round is a person's.
+if [ -n "${BOSUN_UNATTENDED_CHECKOUT+x}" ]; then UCO=$BOSUN_UNATTENDED_CHECKOUT
+else
+  UCO=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}BOSUN_UNATTENDED_CHECKOUT=//p' \
+    "${BOSUN_CONFIG:-$HOME/.config/bosun}/bosun.env" 2>/dev/null | tail -n 1 | tr -d '\r' \
+    | sed -e 's/^[[:space:]]*//' -e "s/^\"\([^\"]*\)\".*/\1/" -e "s/^'\([^']*\)'.*/\1/" -e 's/[[:space:]]\{1,\}#.*$//' -e 's/[[:space:]]*$//')
+fi
+case $UCO in \~/*) UCO=$HOME/${UCO#\~/} ;; esac
 SIZES=${BOSUN_SIZES:-feature enhancement defect}; KEEP=${BOSUN_KEEP:-50}
 WEB=${BOSUN_WEB_DIR:-$HOME/.local/share/bosun/web}; REPORTS=${BOSUN_REPORTS:-/var/tmp}
 q() { TS_SOCKET=$1; export TS_SOCKET; shift; tsp "$@"; }
@@ -899,6 +936,11 @@ plan() {
   load_trackers
   n=${1:-}; p=${2:-}
   case $n in ''|*[!0-9]*) echo "$usage" >&2; return 2 ;; esac
+  # An unattended round (#181) runs on this machine, whose checkout it is: pinned to another, it is refused.
+  if [ -n "$UCO" ]; then
+    unattended_on || return 1
+    [ -z "$on" ] || [ "$on" = "$uon" ] || { echo "bosun plan: a round runs unattended on this machine ($uon), whose checkout BOSUN_UNATTENDED_CHECKOUT is, not on $on; nothing is queued" >&2; return 2; }
+  fi
   # The branch pattern issue-{plan} would double the prefix (fa1k3n/watchbill#703).
   case $p in issue-*) echo "bosun plan: a plan's name starts with the issue's number, not issue- (issue-$p would be its branch)" >&2; return 2 ;; esac
   active "plan-$n" "$P" && { echo "bosun plan: plan-$n is already queued or running" >&2; return 1; }
@@ -941,7 +983,13 @@ plan() {
   # Where the round would go now (#147), as its job places it when it starts: with no file of backends, here, as before.
   if [ $dry = 1 ]; then
     [ $mk = 0 ] || echo "would: wb plan -b $p --from github $n"
-    if ! python3 "$WEB/backends.py" file; then
+    if [ -n "$UCO" ]; then
+      u_="wb start planner $p --unattended"; a_="in $UCO, after git fetch from origin and $CHECKOUT"
+      if [ "$uon" = - ]; then echo "would: queue in plans: window plan-$n, $u_, $a_"
+      elif pl=$(bk place p "$uon" -); then echo "would: queue in plans: window plan-$n, $u_, on $uon $a_"
+      else echo "would: queue in plans: window plan-$n, $u_, $a_; it waits for a backend: $pl"
+      fi
+    elif ! python3 "$WEB/backends.py" file; then
       echo "would: queue in plans: window plan-$n, wb start planner $p, in $CHECKOUT"
     elif pl=$(bk place p "${on:--}" -); then
       split_place "$pl"; [ "$pl_host" != - ] || pl_co=$CHECKOUT
@@ -953,11 +1001,13 @@ plan() {
   fi
   if [ $mk = 1 ]; then (cd "$CHECKOUT" && wb plan -b "$p" --from github "$n") || return 1; fi
   id=$(queue_plan "plan-$n" "$p" "$on") || return 1
-  echo "queued in plans as p$id: window plan-$n, wb start planner $p${on:+, on $on}"
+  echo "queued in plans as p$id: window plan-$n, wb start planner $p${UCO:+ --unattended}${on:+, on $on}"
 }
 
 # A planner round in the plans queue, $1 its window's name, $2 the plan, $3 the backend it is pinned to, or none: its id.
-# Its record is written once (#151), so that the watcher's first pass after a boot queues it again.
+# Its record is written once (#151), so that the watcher's first pass after a boot queues it again. Its words are the
+# same whether the round is unattended or not (#181): the plan is the last, where the page and the watcher read it, and
+# the key is read as the round runs.
 queue_plan() {
   qp_=$(q "$P" -L "$1" "$0" run-plan ${3:+--on "$3"} "$1" "$2") || return 1
   case $qp_ in ''|*[!0-9]*) ;; *) python3 "$WEB/boot.py" record plans "$qp_" "$1" "$2" ||
@@ -977,11 +1027,16 @@ queue_plan() {
 # window is opened there, in that backend's checkout, the round's status is written there ($REPORTS/<window>-p<id>.status),
 # and both are asked for over ssh; an ssh that fails is not the round ended: it is said once in the log, and the job goes
 # on waiting. Its record then holds, after when it ended (- while it runs), the backend's name and its host.
+# Where Bosun has a key of unattended rounds (#181), the round is unattended: it ends by itself, and what wb says of a
+# refusal is its outcome. Its window is closed where it did not end well: nobody is to read it, and an open one would hold
+# the issue's next round; what wb said is in the watcher's log.
 run_plan() { # [--on <backend>] $1 the window's name, $2 the plan
   on=-; [ "${1:-}" = --on ] && { on=$2; shift 2; }
+  # An unattended round runs on this machine, whose checkout it is, as one the watcher queues again after a boot.
+  if [ -n "$UCO" ]; then unattended_on || exit 1; on=$uon; fi
   dry=0; id_=$(own_id "$P") || id_=""
   k_=$W/$1-p${id_:-x$$}
-  rm -f "$k_.round" "$k_.status" "$k_.planned" "$k_.unsaid" "$k_.quiet" "$k_.idle" "$k_.unclosed" "$k_.waiting"   # a queue started anew gives its ids again
+  rm -f "$k_.round" "$k_.status" "$k_.status.err" "$k_.status.part" "$k_.status.done" "$k_.planned" "$k_.unsaid" "$k_.quiet" "$k_.idle" "$k_.unclosed" "$k_.waiting"   # a queue started anew gives its ids again
   # While it waits it has a mark, <window>-p<id>.waiting, by which bosun stop knows it has no window yet.
   said=""
   until pl=$(bk place "p$id_" "$on" -); do
@@ -990,11 +1045,15 @@ run_plan() { # [--on <backend>] $1 the window's name, $2 the plan
   done
   rm -f "$k_.waiting"
   split_place "$pl"; ph_=""; sf_=$k_.status; co_=$CHECKOUT
-  if [ "$pl_host" != - ]; then ph_=$pl_host; sf_=$REPORTS/${k_##*/}.status; co_=$pl_co; fi
+  if [ "$pl_host" != - ]; then ph_=$pl_host; sf_=$REPORTS/${k_##*/}.status; co_=$pl_co; elif [ -n "$UCO" ]; then co_=$UCO; fi
   open_window "$ph_" "$1" "$co_" || exit 1
   r_="$(date +%s) ${server_:--} $w $2"
-  # shellcheck disable=SC2016  # the sh in the window expands it
-  line_=$(shq sh -c 'trap : INT QUIT TERM; "$@"; echo $? > "$0.new" && mv "$0.new" "$0"' "$sf_" wb start planner "$2")
+  if [ -n "$UCO" ]; then
+    line_=$(shq sh -c "$ALONE" "$sf_" "$0" run-unattended planner "$2")
+  else
+    # shellcheck disable=SC2016  # the sh in the window expands it
+    line_=$(shq sh -c 'trap : INT QUIT TERM; "$@"; echo $? > "$0.new" && mv "$0.new" "$0"' "$sf_" wb start planner "$2")
+  fi
   if [ -n "$ph_" ]; then
     # wb start fetches nothing, and the plan may have been taken in here a moment ago (wb plan -b pushes its ref): the
     # plans' refs are fetched from origin in the backend's checkout first, as its own fetch line would, with no force,
@@ -1032,12 +1091,117 @@ run_plan() { # [--on <backend>] $1 the window's name, $2 the plan
   # Killed for memory, the round's status may come before systemd has ended the window.
   if [ "$rc" != 0 ] || ! window_there "$ph_"; then if oom_ended "$ph_" "$scope" "$1"; then rc=137; fi; fi
   if [ -n "$id_" ]; then round_line "$(date +%s)" > "$k_.round.new" && mv "$k_.round.new" "$k_.round"; fi
-  rm -f "$k_.status" "$k_.quiet" "$k_.idle"
+  if [ -n "$UCO" ] && [ "${rc:-0}" != 0 ]; then
+    wb_said "$1: p${id_:-?}" "$rc" "$k_.status.err"
+    ! window_there "" || tmux kill-window -t "$w" 2>/dev/null
+  fi
+  rm -f "$k_.status" "$k_.status.err" "$k_.status.part" "$k_.status.done" "$k_.quiet" "$k_.idle"
   [ -z "$ph_" ] || rsh "$ph_" "rm -f $(shq "$sf_")" 2>/dev/null
   exit "${rc:-0}"
 }
 # The line of a round's record, $1 when it ended or nothing: on a backend over ssh, its name and host after it.
 round_line() { if [ -n "$ph_" ]; then echo "$r_ ${1:--} $pl_name $ph_"; else echo "$r_${1:+ $1}"; fi; }
+# An unattended round of wb (#181). Its line, run by sh in its window: what is said on standard error shows in the
+# window as it comes, and is kept in "$0.err". The round's standard error is that file, which a loop beside it shows
+# from where it last read; once the round has returned, the loop shows the rest, all of it however slow the showing is,
+# and ends, so a process the round leaves behind does not hold the job. The round's exit status is written to $0, whole.
+# The sh outlives an interrupt that the round gets too, as a person's round's does.
+# shellcheck disable=SC2016  # the sh in the window expands it
+ALONE='trap : INT QUIT TERM; : > "$0.err"; rm -f "$0.done"; exec 3>&2; { o=0; while :; do d=; [ ! -e "$0.done" ] || d=1; tail -c +$((o + 1)) "$0.err" > "$0.part"; n=$(wc -c < "$0.part"); o=$((o + n)); cat "$0.part" >&3; [ -z "$d" ] || break; sleep 0.2; done; rm -f "$0.part" "$0.done"; } 2>/dev/null & t=$!; "$@" 2>>"$0.err" 3>&-; r=$?; : > "$0.done"; wait $t; echo "$r" > "$0.new" && mv "$0.new" "$0"'
+# The round ALONE runs (bosun run-unattended <role> <plan>), in the checkout of unattended rounds, whose git config holds
+# the host's key with the role unattended: what origin holds of the branches and of refs/watchbill/*, then what only the
+# person's checkout holds (a plan taken in there, a branch never pushed), and wb start <role> <plan> --unattended there.
+# No environment of git is given: wb strips every GIT_* before the git calls that decide trust (the owner's finding on
+# #185). A fetch that fails is said, and wb is not run: it is the round's outcome.
+run_unattended() { # $1 the role, $2 the plan
+  [ -n "$UCO" ] || { echo "bosun: BOSUN_UNATTENDED_CHECKOUT is not set; wb start was not run" >&2; exit 1; }
+  cd "$UCO" 2>/dev/null || { echo "bosun: the checkout of unattended rounds $UCO is not there; wb start was not run" >&2; exit 1; }
+  # One round's fetch at a time in the checkout: two at once would each fail on the other's locks of the same refs.
+  lock_refs || exit 1
+  take_refs origin origin && { [ "$(cd "$CHECKOUT" 2>/dev/null && pwd -P)" = "$(pwd -P)" ] || take_refs "$CHECKOUT" checkout; }
+  t_=$?; unlock_refs
+  [ $t_ = 0 ] || exit 1
+  exec wb start "$1" "$2" --unattended
+}
+# The lock of the fetch in the checkout here: flock on a file in its git folder where there is flock (util-linux), held
+# by fd 9 till unlock_refs; else a folder made by mkdir, which holds the pid of its holder, and is taken over where that
+# process is gone.
+lock_refs() { lk_=$(git rev-parse --git-common-dir)/bosun-fetch.lock || return 1
+  if command -v flock >/dev/null 2>&1; then exec 9>"$lk_" && flock 9; return; fi
+  until mkdir "$lk_.d" 2>/dev/null; do
+    h_=$(cat "$lk_.d/pid" 2>/dev/null)
+    if [ -n "$h_" ] && ! kill -0 "$h_" 2>/dev/null; then rm -rf "$lk_.d"; else sleep 1; fi
+  done
+  echo $$ > "$lk_.d/pid"; }
+unlock_refs() { if [ -d "$lk_.d" ]; then rm -rf "$lk_.d"; else exec 9>&-; fi; }
+# The branches and refs/watchbill/* of $1 (origin, or a folder) into the checkout here: fetched whole into a place of
+# Bosun's own, refs/bosun/$2/, then each made where it is not, or moved on where it is behind, never moved back, and never
+# one checked out in a worktree (its files would not follow). One that is ahead there, or elsewhere, stays as it is: what
+# to make of it is wb's. --refmap= keeps the fetch to these refspecs alone: a checkout of wb's has its own fetch line,
+# +refs/watchbill/plans/*:refs/watchbill/plans/*, which would move a plan's ref there back to origin's.
+take_refs() { # $1 where from, $2 its name in refs/bosun
+  ns_=refs/bosun/$2
+  git fetch -q --no-tags --prune --refmap= "$1" "+refs/heads/*:$ns_/heads/*" "+refs/watchbill/*:$ns_/watchbill/*" ||
+    { echo "bosun: git fetch from $1 in $UCO failed; wb start was not run" >&2; return 1; }
+  held_=$(git worktree list --porcelain | sed -n 's/^branch //p')
+  git for-each-ref --format='%(objectname) %(refname)' "$ns_/" | while read -r o_ f_; do
+    t_=refs/${f_#"$ns_"/}; c_=$(git rev-parse -q --verify "$t_")
+    if [ -z "$c_" ]; then git update-ref "$t_" "$o_" ""
+    elif [ "$c_" != "$o_" ] && ! printf '%s\n' "$held_" | grep -qxF "$t_" && git merge-base --is-ancestor "$c_" "$o_" 2>/dev/null; then
+      git update-ref "$t_" "$o_" "$c_"
+    fi
+  done
+}
+# The backend of an unattended round (#181) into $uon: this machine's, whose checkout it is; - where there is no file of
+# backends, so that the round is here, as every round is then.
+unattended_on() { uon=-; python3 "$WEB/backends.py" file || return 0
+  uon=$(python3 "$WEB/backends.py" home) || { echo "bosun: no backend is this machine (bosun backend lists them), whose checkout of unattended rounds BOSUN_UNATTENDED_CHECKOUT is" >&2; return 1; }; }
+# A round that did not end well: what wb said ($3, the file, with what its runner said) gives its outcome, wb's own first
+# line ("wb ..."), else the last line said, a line of the watcher's log "<name>: <job> wb ended with <status>: <line>",
+# which the page's History reads. It is never queued again.
+wb_said() { # $1 "<name>: <job>", $2 the exit status, $3 the file of what wb said
+  [ "$2" != 0 ] || return 0
+  l_=$(grep -m 1 '^wb ' "$3" 2>/dev/null | tr -d '\r')
+  [ -n "$l_" ] || l_=$(grep -v '^[[:space:]]*$' "$3" 2>/dev/null | tail -n 1 | tr -d '\r')
+  [ -z "$l_" ] || log "$1 wb ended with $2: $l_"
+}
+
+# bosun role (#181): one round of the coder, reviewer or fixer, unattended, in the sessions queue, on this machine, whose
+# checkout of unattended rounds it is. The plan is the one that holds the issue, as bosun plan finds it, or the one given; nothing is taken in. Its
+# window runs the round with exec, so that the window, and the job, end with it; the job ends with the round's status.
+role() {
+  dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
+  usage='bosun role [-n] coder|reviewer|fixer <issue> [<plan>]'
+  r=${1:-}; n=${2:-}; p=${3:-}
+  case $r in
+    coder|reviewer|fixer) ;;
+    tester) echo "bosun role: the tester is not queued: it is a person's gate (#758), and wb refuses it unattended; start it at a terminal (wb start tester <plan>)" >&2; return 1 ;;
+    planner) echo "bosun role: a planner round is queued by bosun plan <issue>; $usage" >&2; return 2 ;;
+    *) echo "$usage" >&2; return 2 ;;
+  esac
+  case $n in ''|*[!0-9]*) echo "$usage" >&2; return 2 ;; esac
+  [ $# -le 3 ] || { echo "$usage" >&2; return 2; }
+  [ -n "$UCO" ] || { echo "bosun role: a round is queued only unattended, and BOSUN_UNATTENDED_CHECKOUT is not set: wb start with no terminal is refused (#65). Set it to this machine's checkout of unattended rounds, whose git config holds the host's key with the role unattended, or start the round at a terminal (bosun run -- wb start $r <plan>)" >&2; return 1; }
+  load_trackers
+  if [ -n "$p" ]; then
+    no=$( (cd "$CHECKOUT" && wb plan show "$p") 2>&1 >/dev/null) || { echo "bosun role: ${no:-wb does not show the plan $p}" >&2; return 1; }
+  else
+    held=$(holding "$n") || return 1
+    case $held in
+      '') echo "bosun role: no plan holds github $n, and none is taken in here: bosun plan $n takes it in, and plans it" >&2; return 1 ;;
+      *"
+"*) echo "bosun role: github $n is in more than one plan, name the one: $(printf '%s\n' "$held" | paste -sd' ')" >&2; return 1 ;;
+      *) p=$held ;;
+    esac
+  fi
+  name=$r-$n
+  home=$(python3 "$WEB/backends.py" home) || { echo "bosun role: no backend is this machine (bosun backend lists them), whose checkout of unattended rounds it is" >&2; return 1; }
+  if [ $dry = 1 ]; then
+    echo "would: queue in sessions: window $name on $home, wb start $r $p --unattended, in $UCO, after git fetch from origin and $CHECKOUT"; return 0
+  fi
+  id=$("$0" session "$name" --on "$home" -- exec sh -c "$ALONE" "$W/$name.status" "$0" run-unattended "$r" "$p") || return 1
+  echo "queued in sessions as s$id: window $name, wb start $r $p --unattended"
+}
 # The record of a round ($1, the file) into r_start, $server_ and $w (as window_there takes them), r_plan and r_end, which is empty while
 # its job runs, and r_on and r_host, the backend over ssh its window is on, empty where it is this machine's (a record of
 # before #147 has none); false where there is none.
@@ -1621,13 +1785,22 @@ case "${1:-show}" in
       oom_ended "$pl_host" "$scope" "$n" && exit 137
       exit 0
     fi
+    rm -f "$W/$n.status" "$W/$n.status.err"
     open_window "" "$n" "$CHECKOUT" || exit 1
     tmux send-keys -t "$w" -l "$line"; tmux send-keys -t "$w" Enter
     while window_there ""; do sleep "${BOSUN_POLL:-30}"; done
-    if oom_ended "" "$scope" "$n"; then exit 137; fi ;;
+    if oom_ended "" "$scope" "$n"; then exit 137; fi
+    # A round bosun role queued (#181) leaves its exit status in $W/<name>.status: the job ends with it.
+    rc=$(cat "$W/$n.status" 2>/dev/null); case $rc in ''|*[!0-9]*) exit 0 ;; esac
+    wb_said "$n: s${me:-?}" "$rc" "$W/$n.status.err"
+    rm -f "$W/$n.status" "$W/$n.status.err"
+    exit "$rc" ;;
   run-plan) # the job of a planner round, run by tsp: its window is held by its server and id, never by name
     shift; run_plan "$@" ;;
+  run-unattended) # the round of an unattended job (#181), run by ALONE in its window
+    run_unattended "$2" "$3" ;;
   plan) shift; plan "$@" ;;
+  role) shift; role "$@" ;;
   enqueue) shift; dry=0; [ "${1:-}" = -n ] && { dry=1; shift; }
          # The issue's tracker (#132): <n> is the tracker labelled issue's, as before; <name>#<n> or <owner/name>#<n>
          # another's. Its session is <label>-<n>, its brief the tracker's, {n} its number and {repo} its owner/name. Its

@@ -21,7 +21,7 @@ from helpers import WEB, server
 import test_plan
 import test_planner_round_ends
 import test_session_window
-from test_backends_bosun import Base
+from test_backends_bosun import BOSUN, Base
 
 UCO = '/home/someone/Documents/github/watchbill-unattended'
 KEY = '/home/someone/.ssh/wb-unattended.pub'   # the setting of before the owner's finding: it is no setting now
@@ -86,8 +86,9 @@ class Queued(Base):
     def test_with_the_setting_the_round_is_queued_and_its_plan_stays_its_last_word(self):
         rc, out, err = self.run_('plan', '796')
         self.assertEqual((rc, err), (0, ''))
-        # the job's words are a person's round's: the setting is read when the round runs, and the plan is the last
-        # word, where the page (plan_of) and the watcher (rounds_running) read it
+        # the job's words are a person's round's: the setting is read when the round runs, in the environment of who
+        # queued it (task-spooler runs a job in its client's), and the plan is the last word, where the page (plan_of)
+        # and the watcher (rounds_running) read it
         self.assertEqual(self.queued()[-3:], ['run-plan', 'plan-796', 'person-wait'])
         self.assertNotIn(UCO, self.queued())
         self.assertEqual(server.plan_of({'queue': 'plans', 'cmd': ' '.join(self.queued())}), 'person-wait')
@@ -119,6 +120,7 @@ class Queued(Base):
     def test_without_it_the_round_is_queued_as_before(self):
         self.assertEqual(self.run_('plan', '796', uco=None)[0], 0)
         self.assertEqual(self.queued()[-3:], ['run-plan', 'plan-796', 'person-wait'])
+
 
     # ---- on this machine (#147 places a planner round on a backend) ----
 
@@ -273,6 +275,8 @@ class Rounds(test_planner_round_ends.Watched, test_session_window.Real):
         git('update-ref', 'refs/watchbill/plans/20-some-plan', 'HEAD', cwd=self.checkout)
         self.only_here = git('rev-parse', 'HEAD', cwd=self.checkout)
         git('clone', '-q', self.origin, self.uco)
+        # wb init and wb upgrade give a checkout this fetch line (f10)
+        git('config', '--add', 'remote.origin.fetch', '+refs/watchbill/plans/*:refs/watchbill/plans/*', cwd=self.uco)
         git('config', 'watchbill.signingkey', KEY, cwd=self.uco)   # the checkout's own git config holds the key
         git('config', 'user.name', 'The Host', cwd=self.uco)
         git('config', 'user.email', 'host@example.org', cwd=self.uco)
@@ -338,6 +342,76 @@ class Rounds(test_planner_round_ends.Watched, test_session_window.Real):
         self.assertEqual(refs['refs/watchbill/plans/20-some-plan'], ahead)
         self.put('round-ends', '0\n')
         self.assertEqual(self.exit_of(job, 'plans'), '0')
+
+    def refs_wb_found(self):
+        return dict(x.split(' ', 1) for x in self.read('wb-refs').splitlines())
+
+    def test_f13_a_ref_behind_there_is_moved_on_and_one_ahead_stays_with_wbs_fetch_line(self):
+        seed = os.path.join(self.root, 'seed')
+        first = git('rev-parse', 'HEAD', cwd=seed)
+        # the unattended checkout holds the plan 21 and a branch "old" at first; origin moves both on
+        git('fetch', '-q', 'origin', 'refs/watchbill/*:refs/watchbill/*', cwd=self.uco)
+        git('branch', 'old', first, cwd=self.uco)
+        git('commit', '-q', '--allow-empty', '-m', 'second', cwd=seed)
+        second = git('rev-parse', 'HEAD', cwd=seed)
+        git('push', '-q', self.origin, 'HEAD:refs/heads/old', 'HEAD:refs/watchbill/plans/21-other-plan', cwd=seed)
+        # a plan's ref there truly ahead of origin's: a descendant, as a round's stamp that origin refused
+        git('update-ref', 'refs/watchbill/plans/22-ahead', first, cwd=seed)
+        git('push', '-q', self.origin, 'refs/watchbill/plans/22-ahead', cwd=seed)
+        git('fetch', '-q', 'origin', 'refs/watchbill/plans/22-ahead:refs/watchbill/plans/22-ahead', cwd=self.uco)
+        git('checkout', '-q', '--detach', first, cwd=self.uco)
+        git('commit', '-q', '--allow-empty', '-m', 'a stamp origin refused', cwd=self.uco)
+        ahead = git('rev-parse', 'HEAD', cwd=self.uco)
+        git('update-ref', 'refs/watchbill/plans/22-ahead', ahead, cwd=self.uco)
+        git('checkout', '-q', 'main', cwd=self.uco)
+        job = self.queue('plan', '20', letter='p')
+        self.ran('wb-ran', job, 'plans')
+        refs = self.refs_wb_found()
+        self.assertEqual(refs['refs/heads/old'], second)
+        self.assertEqual(refs['refs/watchbill/plans/21-other-plan'], second)
+        self.assertEqual(refs['refs/watchbill/plans/22-ahead'], ahead)
+        self.put('round-ends', '0\n')
+        self.assertEqual(self.exit_of(job, 'plans'), '0')
+
+    def test_f11_two_rounds_started_together_both_fetch_and_run(self):
+        seed = os.path.join(self.root, 'seed')
+        names = [f'b{i}' for i in range(40)]
+        git('push', '-q', self.origin, *[f'HEAD:refs/heads/{b}' for b in names], cwd=seed)
+        git('fetch', '-q', 'origin', cwd=self.uco)   # the checkout has them all, then origin moves them all on
+        git('commit', '-q', '--allow-empty', '-m', 'second', cwd=seed)
+        git('push', '-q', '-f', self.origin, *[f'HEAD:refs/heads/{b}' for b in names], cwd=seed)
+        self.put('round-ends', '0\n')   # the stand-in wb ends at once
+        ps = [subprocess.Popen([BOSUN, 'run-unattended', role, '20-some-plan'], env=self.env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+              for role in ('coder', 'reviewer', 'fixer')]
+        for p in ps:
+            out, err = p.communicate(timeout=60)
+            self.assertEqual(p.returncode, 0, err)
+            self.assertNotIn('failed', err)
+
+    def test_f12_the_queuers_setting_decides_its_round_not_the_queues(self):
+        # the plans queue's server runs without the setting, as one the watcher started; the queuer has it: task-spooler
+        # runs a job in the environment of the client that queued it, not in its server's
+        self.start_plans_without_the_setting()
+        job = self.queue('plan', '20', letter='p')
+        self.assertEqual(self.ran('wb-ran', job, 'plans'), 'wb start planner 20-some-plan --unattended\n')
+        self.assertEqual(self.read('wb-cwd'), self.uco + '\n')
+
+    def test_f12_set_empty_by_the_queuer_its_round_is_a_persons(self):
+        self.write('config/bosun.env', f'BOSUN_UNATTENDED_CHECKOUT={self.uco}\n')
+        self.start_plans_without_the_setting()
+        self.env['BOSUN_UNATTENDED_CHECKOUT'] = ''
+        r = self.bosun('plan', '-n', '20')
+        self.assertNotIn('--unattended', r.stdout)
+        job = self.queue('plan', '20', letter='p')
+        self.assertEqual(self.ran('wb-ran', job, 'plans'), 'wb start planner 20-some-plan\n')
+        self.assertEqual(self.read('wb-cwd'), self.checkout + '\n')
+
+    def start_plans_without_the_setting(self):
+        env = {k: v for k, v in self.env.items() if k != 'BOSUN_UNATTENDED_CHECKOUT'}
+        r = subprocess.run(['tsp', '-S', '1'], env={**env, 'TS_SOCKET': os.path.join(self.root, 'plans.sock'),
+                                                    'TMPDIR': self.root}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_a_fetch_that_fails_is_the_jobs_outcome_and_wb_is_not_run(self):
         shutil.rmtree(self.origin)

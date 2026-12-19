@@ -258,7 +258,8 @@ class Page(unittest.TestCase):
         self.assertIn('p.swapin', c)
 
     def test_the_settings_page_has_the_new_warnings_not_the_old(self):
-        groups = re.search(r'const SETTING_GROUPS = \[(.*?)\n\];', self.js, re.S).group(1)
+        # the warnings of a machine are its backend's (#189)
+        groups = re.search(r'function backendSettings\(b\) \{(.*?)\n\}', self.js, re.S).group(1)
         self.assertIn("'warn_available_pct'", groups)
         self.assertIn("'warn_swapin_per_s'", groups)
         self.assertNotIn('warn_swap_gb', self.js)

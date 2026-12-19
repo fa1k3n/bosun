@@ -25,7 +25,7 @@ class Pure(unittest.TestCase):
         cls.lib = '\n'.join(
             [ESC, 'let skew = 0, loads = {}, loadsOf = null, loadsOpen = true;'] +
             [const(js, n) for n in ('now', 'CW', 'coresText', 'QUEUE', 'RES_COLOUR', 'resColour', 'h3', 'goneLoads', 'LOADS_GONE',
-                                        'keptLoads', 'askedLoads', 'LOADS_ASK', 'LOADS_KEPT', 'runKey', 'NOT_KEPT', 'loadCell')] +
+                                        'keptLoads', 'askedLoads', 'LOADS_ASK', 'LOADS_KEPT', 'runKey', 'loadKey', 'NOT_KEPT', 'loadCell')] +
             [function(js, n) for n in ('at', 'frame', 'memText', 'spanText', 'loadOf', 'loadLines', 'sparkline', 'newLoads', 'loadsFor', 'loadPane',
                                         'missingLoads', 'takeLoads')])
 

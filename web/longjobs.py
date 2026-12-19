@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A person's long-running jobs (#143): a command that runs until it is stopped, outside the work slots, started with
-`bosun run --detach --label <label> [--pin] -- <command...>`. The one place their rules are kept: bosun runs it, and the
+`bosun run --detach --label <label> [--pin] [--restart] -- <command...>`. The one place their rules are kept: bosun runs it, and the
 dashboard (server.py) imports it. Python's standard library only; it asks no network.
 
 A long-running job is a person's (the user bosun run takes, BOSUN_USER or id -un: [A-Za-z0-9._-]+, not starting with a
@@ -9,11 +9,15 @@ service, its unit bosun-long-<user>:<label> (a colon is in neither), under the p
 caller's folder. It never takes a slot of a queue. The pool is IT's, in the resources settings (resources.py):
 long_per_person running at once for each person, long_total running at once in all, and long_memory_gb the cap of each.
 
-No state is kept, only data. Each start, and each pin or unpin, is a record, written once, in $BOSUN_ROOT/long:
+No state is kept, only data. Each start, each pin or unpin, its mark to restart and its stop are records, written once,
+in $BOSUN_ROOT/long:
   <ns>-start-<pid>.json   kind, user, label, command, cwd, start (epoch), backend, unit, ns
   <ns>-pin-<pid>.json     kind, user, label, ns; and the same of an unpin
+  <ns>-restart-<pid>.json kind, user, label, ns, path (the PATH it was started with): started again after a boot (#151)
+  <ns>-stop-<pid>.json    kind, user, label, ns: stopped by bosun stop, so not started again after a boot
 A job is its user and label; its newest start is what it is. It is pinned where the newest pin or unpin record since
-that start is a pin: a new start is unpinned until it is pinned again. Whether it runs, and its memory and CPU time, are
+that start is a pin: a new start is unpinned until it is pinned again. It restarts after a boot where a restart record
+follows that start, and it was stopped where a stop record does. Whether it runs, and its memory and CPU time, are
 read from the process table each time (/proc, BOSUN_PROC for another): a process whose cgroup is the job's unit is
 the job's. So it works the same for any person's job, whatever systemd user manager it runs in.
 
@@ -21,8 +25,13 @@ Run as a program:
   longjobs.py check <user> <label>    exit 0 where the pool takes it now; else 1, and which limit and what holds it
   longjobs.py record start <user> <label> <backend> -- <command...>
                                       write the record of a start (its folder the current one)
-  longjobs.py record pin|unpin <user> <label>
-                                      write a pin or an unpin; refused (1) where the job has no start
+  longjobs.py record pin|unpin|restart|stop <user> <label>
+                                      write a pin, an unpin, a mark to restart or a stop; refused (1) where the job has
+                                      no start
+  longjobs.py boot <btime> <user> <bosun> [-n]
+                                      after a boot at <btime>: each job started before it that does not run and was not
+                                      stopped, a line each for the watcher's log; the user's own marked to restart are
+                                      started again, with bosun run --detach, under the pool's limits, with their pin
   longjobs.py state <user> <label>    "running <unit>" or "not running <unit>"; exit 1 where there is no such job
   longjobs.py list [<word>]           a line each, for bosun's listing; with a word, only the lines that hold it
   longjobs.py mine <user> [json]      the user's own, for bosun queue --mine: lines under a heading, or a JSON list
@@ -31,6 +40,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
 
@@ -43,7 +53,7 @@ PREFIX = 'bosun-long-'
 LABEL_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 # A user may have a dot (john.doe), not at its start; no colon, which parts the user from the label in a unit (#145 f8).
 USER_RE = re.compile(r'^[A-Za-z0-9_-][A-Za-z0-9._-]*$')
-KINDS = ('start', 'pin', 'unpin')
+KINDS = ('start', 'pin', 'unpin', 'restart', 'stop')
 
 
 def root():
@@ -140,20 +150,28 @@ def running(proc=None, procs=None):
 def jobs(recs, run):
     """Each job, by its user then its label: its newest start, whether it is pinned, and whether it runs now (run:
     running()), with its memory and CPU time where it does."""
-    start, pin = {}, {}
+    start, pin, restart, stopped = {}, {}, {}, {}
     for r in recs:
         k = (r['user'], r['label'])
         if r['kind'] == 'start':
             start[k] = r
-            pin.pop(k, None)
-        elif k in start:
+            for d in (pin, restart, stopped):
+                d.pop(k, None)
+        elif k not in start:
+            continue
+        elif r['kind'] in ('pin', 'unpin'):
             pin[k] = r['kind'] == 'pin'
+        elif r['kind'] == 'restart':
+            restart[k] = r
+        else:
+            stopped[k] = True
     out = []
     for k in sorted(start):
         r, now = start[k], run.get(k)
         out.append({'user': k[0], 'label': k[1], 'command': r.get('command') or [], 'cwd': r.get('cwd'),
                     'start': r.get('start'), 'backend': r.get('backend'), 'unit': r.get('unit') or unit(*k),
-                    'pinned': pin.get(k, False), 'running': now is not None,
+                    'pinned': pin.get(k, False), 'restart': k in restart, 'stopped': stopped.get(k, False),
+                    'path': restart[k].get('path') if k in restart else None, 'running': now is not None,
                     'rss': now['rss'] if now else None, 'cpu': now['cpu'] if now else None,
                     'pids': now['pids'] if now else []})
     return out
@@ -196,6 +214,8 @@ def line(j):
         words += [f'{outside.memory(j["rss"]):>9}', f'cpu {outside.dur(j["cpu"])}']
     if j['pinned']:
         words.append('pinned')
+    if j.get('restart'):
+        words.append('restart')
     return ' '.join(words).rstrip()
 
 
@@ -219,11 +239,16 @@ def main(argv):
         record(rt, 'start', argv[2], argv[3], command=argv[6:], cwd=os.getcwd(), start=int(time.time()),
                backend=argv[4])
         return 0
-    if word == 'record' and len(argv) == 4 and argv[1] in ('pin', 'unpin'):
+    if word == 'record' and len(argv) == 4 and argv[1] in ('pin', 'unpin', 'restart', 'stop'):
         if not any(r['kind'] == 'start' and (r['user'], r['label']) == (argv[2], argv[3]) for r in records(rt)):
             print(f'no long-running job {argv[3]} of {argv[2]}', file=sys.stderr)
             return 1
-        record(rt, argv[1], argv[2], argv[3])
+        more = {'path': os.environ.get('PATH', '')} if argv[1] == 'restart' else {}
+        record(rt, argv[1], argv[2], argv[3], **more)
+        return 0
+    if word == 'boot' and len(argv) in (4, 5) and argv[1].isdigit() and argv[4:] in ([], ['-n']):
+        for ln in after_boot(rt, int(argv[1]), argv[2], argv[3], dry=argv[4:] == ['-n']):
+            print(ln)
         return 0
     if word == 'state' and len(argv) == 3:
         j = next((j for j in now_jobs(rt) if (j['user'], j['label']) == (argv[1], argv[2])), None)
@@ -248,6 +273,46 @@ def main(argv):
         return 0
     print('longjobs.py check|record|state|list|mine: see the top of web/longjobs.py', file=sys.stderr)
     return 2
+
+
+# ---- after a boot (#151) ----
+
+def after_boot(rt, btime, me, bosun, dry=False, proc=None):
+    """The lines of the watcher's log after a boot at btime: of each job started before it that does not run and was not
+    stopped by bosun stop. The user me's own marked to restart are started again, as bosun run --detach in their folder,
+    with the PATH they were marked with, so under the pool's limits; with --pin where they were pinned. Each that came
+    back is a record of boot.py's. Another person's job is theirs to start: it is said, and left."""
+    import boot  # noqa: E402  the records of what came back after a boot
+    out = []
+    for j in now_jobs(rt, proc):
+        if j['running'] or j['stopped'] or not j['start'] or j['start'] >= btime:
+            continue
+        who = f'l:{j["user"]}:{j["label"]}'
+        if not j['restart']:
+            out.append(f'{who}: not running after the boot, and not marked --restart; it stays stopped')
+            continue
+        if j['user'] != me:
+            out.append(f'{who}: marked --restart, but the watcher runs as {me}; it stays stopped')
+            continue
+        if dry:
+            out.append(f'{who}: started again after the boot')   # the log says would
+            continue
+        env = {**os.environ, 'BOSUN_USER': j['user']}
+        if j.get('path'):
+            env['PATH'] = j['path']
+        args = [bosun, 'run', '--detach', '--restart', *(['--pin'] if j['pinned'] else []), '--label', j['label'], '--',
+                *j['command']]
+        try:
+            p = subprocess.run(args, cwd=j['cwd'] or '/', env=env, capture_output=True, text=True, timeout=120)
+            ok, why = p.returncode == 0, (p.stderr.strip().splitlines() or [f'exit {p.returncode}'])[-1]
+        except (OSError, subprocess.SubprocessError) as e:
+            ok, why = False, str(e)
+        if ok:
+            boot.record(rt, 'back', queue='long', label=j['label'], user=j['user'], boot=boot.boot_id(proc))
+            out.append(f'{who}: started again after the boot')
+        else:
+            out.append(f'{who}: not started again after the boot: {why}')
+    return out
 
 
 def shown_command(j):

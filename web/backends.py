@@ -19,8 +19,9 @@ The file is ~/.config/bosun/backends (BOSUN_CONFIG for the folder), key=value li
 With no file there is one backend, this machine, named by its short host name, as Bosun was before backends.
 
 What holds of a backend is its latest check, a record $BOSUN_ROOT/backends/<name>/check-<epoch>.json, written once and
-never changed; where a job was placed, a record $BOSUN_ROOT/backends/placed/<s|b><id>.<epoch> holding the backend's name.
-The plans queue stays on this machine. A heavy build that runs on this machine outside the queue (#153, outside.py) takes
+never changed; where a job was placed, a record $BOSUN_ROOT/backends/placed/<s|b|p><id>.<epoch> holding the backend's name.
+A planner round (p<id>, #147) is placed as a session is, and takes one of its backend's session slots while it runs; one
+from before, with no record, takes none. With no file a round runs on this machine, and nothing is recorded. A heavy build that runs on this machine outside the queue (#153, outside.py) takes
 one of its slots for builds: in what is used, and where a build is placed.
 
 Run as a program (BOSUN_RUNNING: the running jobs, s<id> and b<id>, as bosun gives them):
@@ -29,11 +30,12 @@ Run as a program (BOSUN_RUNNING: the running jobs, s<id> and b<id>, as bosun giv
   backends.py set <name> <key=value>…   change one; drain <name>; check <name>; remove <name>
   backends.py slots                     the slots of each queue, "<queue> <n>" a line, for the watcher's tsp -S
   backends.py pass [-n]                 the watcher's checks, of the backends whose latest is over 10 minutes old
-  backends.py place <s|b><id> <on|-> <needs|->
+  backends.py place <s|b|p><id> <on|-> <needs|->
                                         where a job goes now: "<name> <host|-> <checkout> <build_memory_gb>", and its
-                                        record; else exit 1 and why
-  backends.py where <s|b><id>           "<name> <host>" where the job was placed over ssh; nothing where here
+                                        record; else exit 1 and why. p, with no id, says where a round would go
+  backends.py where <s|b|p><id>         "<name> <host>" where the job was placed over ssh; nothing where here
   backends.py known <name>              exit 0 where the backend is in the file (or is this machine with no file)
+  backends.py file                      exit 0 where there is a file of backends
   backends.py home                      the name of this machine's backend; exit 1 where the file has none
   backends.py can <name> <needs|->      exit 0 where the backend runs sessions and has every word; else 1, and why
   backends.py needs <word>,…            exit 0 where the words are good words of has
@@ -57,6 +59,7 @@ KEYS = ('host', 'sessions', 'builds', 'build_memory_gb', 'available', 'has', 'ch
 CHECK_EVERY = 600   # seconds: a check older than this is due
 SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5']
 KIND = {'s': 'sessions', 'b': 'builds'}
+SLOT = {**KIND, 'p': 'sessions'}   # a planner round takes a session slot (#147)
 ONE = {'sessions': 'session', 'builds': 'build'}
 # One call finds all a check needs; the first line says the shell ran there. wb check, in the checkout, exits 0 where
 # its wb matches the pin of the repository.
@@ -321,7 +324,7 @@ def placed(rt):
     except OSError:
         return {}
     for f in fs:
-        m = re.fullmatch(r'([sb]\d+)\.(\d+)', f)
+        m = re.fullmatch(r'([sbp]\d+)\.(\d+)', f)
         if m and int(m.group(2)) >= newest.get(m.group(1), (-1, ''))[0]:
             newest[m.group(1)] = (int(m.group(2)), f)
     out = {}
@@ -340,19 +343,22 @@ def home(bs):
 
 
 def on_of(job, bs, where):
-    """The backend a running job is on: its record, else this machine (a job from before backends)."""
-    return where.get(job) or home(bs)
+    """The backend a running job is on: its record, else this machine (a job from before backends). A planner round
+    with no record ran on this machine outside the backends' slots, as before #147: it is on none."""
+    return where.get(job) or (None if job[:1] == 'p' else home(bs))
 
 
 def in_use(name, kind, bs, where, running, me=None):
-    return sum(1 for j in running if j[0] == kind and j != me and on_of(j, bs, where) == name)
+    """The running jobs on a backend that take a slot of the kind's: a session's slots are taken by sessions and rounds."""
+    return sum(1 for j in running if SLOT.get(j[:1]) == SLOT[kind] and j != me and on_of(j, bs, where) == name)
 
 
 def choose(kind, me, on, needs, bs, recs, where, running, outs=0):
-    """Where a job of the kind (s or b) goes now: (backend, None), or (None, why). The backend it is pinned to, else
-    the first in the file's order that may take work, runs that kind, has a slot free and has every word needed.
+    """Where a job of the kind (s, b, or p for a planner round, which takes a session slot) goes now: (backend, None), or
+    (None, why). The backend it is pinned to, else the first in the file's order that may take work, runs that kind, has
+    a slot free and has every word needed.
     outs: the heavy builds on this machine outside the queue (#153), each of which takes one of its slots for builds."""
-    q = KIND[kind]
+    q = SLOT[kind]
     tried = [b for b in bs if b['name'] == on] if on else bs
     if on and not tried:
         return None, f'no backend {on}'
@@ -427,11 +433,13 @@ def page(running, c, fit, rt, this=None, outs=()):
     entries, there = load(this=this)
     bs = resolve(entries, c, fit)
     where = placed(rt) if there else {}
-    key = {'sessions': 's', 'builds': 'b'}
+    key = {'sessions': 's', 'builds': 'b', 'plans': 'p'}
     jobs = [(f'{key[j["queue"]]}{j["id"]}', j) for j in running if j['queue'] in key]
+    # a planner round is on the backend it was placed on (#147); one with no record, on this machine, in no slot
+    jobs = [(k, j) for k, j in jobs if k[0] != 'p' or k in where]
     on = {(j['queue'], j['id']): on_of(k, bs, where) for k, j in jobs}
     here = home(bs) or this or this_host()
-    on.update({(j['queue'], j['id']): here for j in running if j['queue'] not in key})
+    on.update({(j['queue'], j['id']): here for j in running if (j['queue'], j['id']) not in on})
     out = []
     for b in bs:
         rec = latest(rt, b['name'])
@@ -440,7 +448,7 @@ def page(running, c, fit, rt, this=None, outs=()):
         out.append({
             'name': b['name'], 'host': b['host'], 'reached_by': 'this machine' if b['local'] else b['host'],
             'local': b['local'], 'available': b['available'], 'drain': b['drain'],
-            'sessions': {'slots': b['sessions'], 'used': sum(1 for j in mine if j['queue'] == 'sessions')},
+            'sessions': {'slots': b['sessions'], 'used': sum(1 for j in mine if j['queue'] in ('sessions', 'plans'))},
             'builds': {'slots': b['builds'], 'used': sum(1 for j in mine if j['queue'] == 'builds') + len(theirs),
                        **({'outside': theirs} if theirs else {})},
             'build_memory_gb': b['build_memory_gb'],
@@ -453,7 +461,7 @@ def page(running, c, fit, rt, this=None, outs=()):
 
 def running_env(rt=None):
     """The running jobs bosun gives; with rt, without the builds held for room, which run nowhere yet."""
-    ids = [j for j in os.environ.get('BOSUN_RUNNING', '').split() if re.fullmatch(r'[sb]\d+', j)]
+    ids = [j for j in os.environ.get('BOSUN_RUNNING', '').split() if re.fullmatch(r'[sbp]\d+', j)]
     return ids if rt is None else [j for j in ids if j[0] != 'b' or held_build(rt, j) is None]
 
 
@@ -500,6 +508,8 @@ def main(argv):
         for q in res.QUEUES:
             print(q, tsp[q])
         return 0
+    if word == 'file' and not args:
+        return 0 if load()[1] else 1
     if word == 'known' and len(args) == 1:
         return 0 if any(n == args[0] for n, _ in load()[0]) else 2
     if word == 'needs' and len(args) == 1:
@@ -540,8 +550,8 @@ def main(argv):
     if word == 'place' and len(args) == 3:
         job, on, needs = args
         kind = job[:1]
-        if kind not in KIND:
-            print('place: s<id> or b<id>')
+        if kind not in SLOT:
+            print('place: s<id>, b<id> or p<id>')
             return 2
         on = None if on in ('-', '') else on
         needs = [] if needs in ('-', '') else [w.strip() for w in needs.split(',') if w.strip()]
@@ -570,8 +580,9 @@ def main(argv):
             where = placed(rt) if there else {}
             if kind == 'b':
                 running, where = beside(me, running, where, rt)
-            # with no file, a build runs here when task-spooler starts it, as before, but beside a build outside the queue
-            if not there and kind == 'b' and not outs:
+            # with no file, a build runs here when task-spooler starts it, as before, but beside a build outside the queue;
+            # and a planner round, as before #147
+            if not there and kind != 's' and not outs:
                 b, why = bs[0], None
             else:
                 b, why = choose(kind, me or kind + '?', on, needs, bs, recs if there or kind == 's' else {}, where, running, outs)

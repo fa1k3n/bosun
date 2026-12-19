@@ -152,7 +152,8 @@
 #                                       After a boot (#151): queue again each session and planner round that was queued or
 #                                       running and has no report and no end, once each ("requeued after boot", and
 #                                       [requeued] where it said [enqueued]); start again your long-running jobs marked
-#                                       --restart. A review request is taken off once its session has started
+#                                       --restart. A review request is taken off once its session has started. Where no
+#                                       status line has written Claude's use for a day, it says once what to set (#188)
 # bosun statusline                      a status line command for Claude Code, to put in your own Claude Code settings
 #                                       ("statusLine": {"type": "command", "command": "bosun statusline"}): it keeps the
 #                                       plan's usage Claude Code gives it (the 5-hour and 7-day windows), for the dashboard
@@ -1371,6 +1372,16 @@ watch() {
   if [ "$why" != "$(cat "$W/trackers-why" 2>/dev/null)" ]; then
     [ -z "$why" ] || printf '%s\n' "$why" | while IFS= read -r line; do log "$line"; done
     [ "$dry" = 1 ] || { if [ -n "$why" ]; then printf '%s\n' "$why" > "$W/trackers-why"; else rm -f "$W/trackers-why"; fi; }
+  fi
+  # Claude's use (#188): where no status line has written it for a day, the line to put in Claude Code's settings is said
+  # once in the log, until that changes. With none (or a file of no use), the day counts from the pass that first found none.
+  now_=$(date +%s)
+  if python3 "$WEB/resources.py" written "$ROOT/claude-limits.json"; then [ "$dry" = 1 ] || rm -f "$W/claude-none"
+  elif [ ! -e "$W/claude-none" ] && [ "$dry" != 1 ]; then echo "$now_" > "$W/claude-none"; fi
+  cw_=$(python3 "$WEB/resources.py" unwritten "$ROOT/claude-limits.json" "$now_" "$(cat "$W/claude-none" 2>/dev/null)")
+  if [ "$cw_" != "$(cat "$W/claude-why" 2>/dev/null)" ]; then
+    [ -z "$cw_" ] || log "$cw_"
+    [ "$dry" = 1 ] || { if [ -n "$cw_" ]; then printf '%s\n' "$cw_" > "$W/claude-why"; else rm -f "$W/claude-why"; fi; }
   fi
   # What a boot lost comes back (#151), before anything is queued from GitHub: what is queued again is not queued twice.
   after_boot

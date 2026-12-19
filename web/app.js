@@ -652,7 +652,7 @@ const resOpen = (n) => `resource/${n}` === paneKey();
 // A resource's one line: what is held of it against its capacity.
 function resLine(r) {
   if (r.kind === 'host') return `${fmtNum(r.declared)}/${fmtNum(r.capacity)} ${r.unit}` + (r.use != null ? ` <span class="text-slate-500">· ${r.name === 'cores' ? 'load ' + r.use.toFixed(2) : fmtNum(r.use) + ' used'}</span>` : '');   // load: the 5-minute average
-  if (r.kind === 'claude') return ['five_hour', 'seven_day'].map((w) => `${w === 'five_hour' ? '5h' : '7d'} ${pctOf(r[w])}`).join(' · ');
+  if (r.kind === 'claude') return claudeLine(r, now());
   // a build outside the queue is in the count (#153); a session outside is said beside it
   if (r.name === 'builds') return `${r.holders.length + (r.outside || []).length}/${r.capacity ?? '?'}`;
   return `${r.holders.length}/${r.capacity ?? '?'}` + (r.outside && r.outside.length ? ` <span class="text-slate-500">+${r.outside.length} outside</span>` : '');
@@ -660,10 +660,26 @@ function resLine(r) {
 const unitOf = (r, n) => r.unit === 'cores' && n === 1 ? 'core' : r.unit;
 const fmtNum = (v) => v == null ? '?' : Number.isInteger(v) ? String(v) : v.toFixed(1);
 const pctOf = (w) => w && w.used != null ? `${Math.round(w.used)}%` : w && w.reset ? 'reset' : '–';
+// How long ago, in words (#188): "just now", "12 minutes ago", "3 hours ago", "4 days ago".
+function ago(s) {
+  if (s == null || isNaN(s)) return '';
+  const n = (v, u) => `${v} ${u}${v === 1 ? '' : 's'} ago`;
+  return s < 60 ? 'just now' : s < 3600 ? n(Math.floor(s / 60), 'minute') : s < 86400 ? n(Math.floor(s / 3600), 'hour') : n(Math.floor(s / 86400), 'day');
+}
+// Claude's use is of when a status line wrote it (#188): its age is said beside it, and past an hour (stale) the time
+// it is from too, the figure grey, never shown as now. The budget's figures are of now, and have none.
+const asOf = (x, t) => x && x.as_of ? (x.stale ? `as of ${at(x.as_of)}, ${ago(t - x.as_of)}` : `as of ${ago(t - x.as_of)}`) : '';
+function claudeLine(r, t) {
+  const line = ['five_hour', 'seven_day'].map((w) => `${w === 'five_hour' ? '5h' : '7d'} ${pctOf(r[w])}`).join(' · ');
+  const x = ['five_hour', 'seven_day'].map((w) => r[w]).find((v) => v && v.as_of);
+  if (!x) return line;
+  return x.stale ? `<span class="text-slate-500">${line} · ${esc(asOf(x, t))}</span>` : `${line} <span class="text-slate-500">· ${esc(asOf(x, t))}</span>`;
+}
+const STATUS_LINE = '"statusLine": {"type": "command", "command": "bosun statusline"}';
 function claudeTitle(r) {
   const src = r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it" : 'tokens against the budget of the settings';
   return ['five_hour', 'seven_day'].map((w) => { const x = r[w] || {};
-    return `${w === 'five_hour' ? '5 hours' : '7 days'}: ${pctOf(x)}${x.resets_at ? ', resets ' + at(x.resets_at) : ''}${x.as_of ? ' (as of ' + at(x.as_of) + ')' : ''}`; }).join('\n') + '\nFrom ' + src + '.';
+    return `${w === 'five_hour' ? '5 hours' : '7 days'}: ${pctOf(x)}${x.resets_at ? ', resets ' + at(x.resets_at) : ''}${x.as_of ? ' (' + asOf(x, now()) + ')' : ''}`; }).join('\n') + '\nFrom ' + src + '.';
 }
 // The resources of the left column: one line each, and for each queue a box per slot; a click opens the resource.
 // A resource over its threshold: a "!" in a yellow badge, red at or past 100 %, its tooltip what is over and by how
@@ -1501,6 +1517,15 @@ function useChart(r) {
   else { series = [{ values: pts.map((p) => (p.uses || {})[r.name] ?? null), colour: c, fill: true }]; ymax = 1; keys = [[c, 'jobs holding it (peak)']]; }
   return lineChart({ xs, h: 64, ymax, ref, series }) + legend(keys) + under;
 }
+// Claude's facts on its resource's pane: each window, grey with its time where it is stale (#188), and where it is from;
+// with the budget, the line to set to have the plan's own.
+function claudeFacts(r, t) {
+  const w = (k, l) => { const x = r[k] || {};
+    return [l, `${x.stale ? `<span class="text-slate-500">${pctOf(x)}</span>` : pctOf(x)}${x.resets_at ? ` <span class="text-slate-500">resets ${esc(at(x.resets_at))}</span>` : ''}${x.as_of ? ` <span class="text-slate-500">${esc(asOf(x, t))}</span>` : ''}`]; };
+  return [w('five_hour', '5 hours'), w('seven_day', '7 days'),
+    ['From', r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it (<code class=\"text-xs\">bosun statusline</code>)"
+      : `tokens against the budget of the settings (${r.budget_5h ? '5h ' + tok(r.budget_5h) : 'no 5h budget'}, ${r.budget_7d ? '7d ' + tok(r.budget_7d) : 'no 7d budget'}): no session has given the plan's usage yet. To have it, put <code class="text-xs">${esc(STATUS_LINE)}</code> in your Claude Code settings`]];
+}
 const holderRow = (h, extra) => h.queue === 'outside'
   ? `<tr data-key="${esc(h.key)}" title="${esc(outsideTitle(h))}" class="anim-in">${[kindTag('outside'), name(h), icons(h), extra ?? ''].map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`
   : tr(h.key, [kindTag(h.queue), name(h), icons(h), extra ?? '']);
@@ -1512,13 +1537,8 @@ function resourceBody(r) {
       ['Now', r.use != null ? (r.name === 'cores' ? `load ${r.use.toFixed(2)}, the 5-minute average`
         : `${fmtNum(r.use)} GiB used, ${fmtNum(r.available)} GiB available` + (r.swapin != null ? `; ${fmtNum(r.swapin)} pages swapped in a second` : '')) : '']];
   } else if (r.kind === 'claude') {
-    const w = (k, l) => { const x = r[k] || {};
-      return [l, `${pctOf(x)}${x.resets_at ? ` <span class="text-slate-500">resets ${esc(at(x.resets_at))}</span>` : ''}${x.as_of ? ` <span class="text-slate-500">as of ${esc(at(x.as_of))}</span>` : ''}`]; };
     const toks = (t) => Object.entries(t || {}).sort((a, b) => b[1] - a[1]).map(([m, n]) => `<span style="color:${modelColour(m)}">●</span> ${esc(m)} ${est(n)}`).join('<br>') || 'none';
-    facts = [w('five_hour', '5 hours'), w('seven_day', '7 days'),
-      ['From', r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it (<code class=\"text-xs\">bosun statusline</code>)"
-        : `tokens against the budget of the settings (${r.budget_5h ? '5h ' + tok(r.budget_5h) : 'no 5h budget'}, ${r.budget_7d ? '7d ' + tok(r.budget_7d) : 'no 7d budget'}): no session has given the plan's usage yet`],
-      ['Tokens, 5 hours', toks(r.tokens_5h)], ['Tokens, 7 days', toks(r.tokens_7d)]];
+    facts = [...claudeFacts(r, now()), ['Tokens, 5 hours', toks(r.tokens_5h)], ['Tokens, 7 days', toks(r.tokens_7d)]];
   } else if (r.kind === 'slots') {
     facts = [['Slots', `${r.capacity ?? '?'} <span class="text-slate-500">${r.by_hand ? 'set by hand' : 'what fits'}${r.fits != null && r.fits !== r.capacity ? `; ${r.fits} on the watcher's next pass` : ''}</span>`],
       ['A job needs', `${r.need.memory_gb} GiB, ${r.need.cores} core${r.need.cores === 1 ? '' : 's'}`]];

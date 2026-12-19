@@ -1180,11 +1180,14 @@ def resource_list(running, queued, sl, fit, conf, last, claude, now, recent=(), 
 
 def claude_use(conf, now):
     """Claude's usage: the plan's own per cent of each window where `bosun statusline` kept it, else the tokens of each
-    window against the budget of the settings. The tokens of each window by model are given either way."""
+    window against the budget of the settings. The tokens of each window by model are given either way. Where the plan's
+    was written over a day ago, what to set to have it again (#188); with none, the page says what to set beside the budget."""
     t5, t7 = TOKENS.window(now, 5 * 3600), TOKENS.window(now, 7 * 86400)
-    plan = res.limits(res.read_limits(LIMITS), now)
+    kept = res.read_limits(LIMITS)
+    plan = res.limits(kept, now)
     out = {'source': 'plan' if plan else 'budget', 'tokens_5h': t5, 'tokens_7d': t7,
-           'budget_5h': conf['claude_budget_5h'], 'budget_7d': conf['claude_budget_7d']}
+           'budget_5h': conf['claude_budget_5h'], 'budget_7d': conf['claude_budget_7d'],
+           'unwritten': res.unwritten(kept, now)}
     if plan:
         out['five_hour'] = plan.get('five_hour')
         out['seven_day'] = plan.get('seven_day')
@@ -1195,6 +1198,17 @@ def claude_use(conf, now):
 
 
 # ---- samples ----
+
+def claude_sample(r, now):
+    """Claude's figures of a sample, of the last state's resource. That state is built only while the page is open, so
+    a figure's age is judged here, against now: one read over an hour ago is of then, not of this sample (#188)."""
+    out = {}
+    for k, w in (('claude5', 'five_hour'), ('claude7', 'seven_day')):
+        x = r.get(w) or {}
+        if x.get('used') is not None and not (x.get('as_of') is not None and now - x['as_of'] > res.STALE_S):
+            out[k] = x['used']
+    return out
+
 
 class Samples:
     """The host's samples of the last 7 days, in memory, and kept in the database (#166). Where that cannot be opened, they
@@ -2978,9 +2992,7 @@ def sampler():
             st = HUB.state
             for r in (st or {}).get('resources', []):
                 if r['name'] == 'claude':
-                    more['claude5'] = (r.get('five_hour') or {}).get('used')
-                    more['claude7'] = (r.get('seven_day') or {}).get('used')
-                    more = {k: v for k, v in more.items() if v is not None}
+                    more.update(claude_sample(r, time.time()))
                 elif r['kind'] == 'use':
                     more.setdefault('uses', {})[r['name']] = len(r['holders'])
             SAMPLES.take(counts, more)

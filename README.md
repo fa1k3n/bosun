@@ -110,12 +110,17 @@ trust, on purpose: no environment of git can say it, and the person's checkout k
 Bosun's settings, kept in `~/.config/bosun/bosun.env` (`BOSUN_CONFIG`), a line
 `BOSUN_UNATTENDED_CHECKOUT=~/Documents/github/watchbill-unattended` (a leading `~/` is the home), which the command line,
 the queues' jobs and the watcher all read; the environment's, where it has one, comes first (set empty, it turns the
-setting off). Where it is set, Bosun runs a round of `wb` in that checkout as `wb start <role> <plan> --unattended`, after
+setting off). A queued round reads it in the environment of the command that queued it, as task-spooler runs a job in
+its client's: `BOSUN_UNATTENDED_CHECKOUT= bosun plan 712` queues a person's round though `bosun.env` has the setting,
+and the watcher, whose unit has none, takes `bosun.env`'s. Where it is set, Bosun runs a round of `wb` in that checkout as `wb start <role> <plan> --unattended`, after
 a `git fetch` there: the branches and `refs/watchbill/*` of origin, then of the person's checkout (`BOSUN_CHECKOUT`),
 so that a plan taken in there, or a base only a branch there holds (one never pushed), is there too. Each is fetched into
 a place of Bosun's own (`refs/bosun/origin/*`, `refs/bosun/checkout/*`), then made where the unattended checkout has it
 not, or moved on where it is behind; one that is ahead or elsewhere there is left as it is, and so is a branch checked
-out there. `wb` decides what may start unattended, and its stamp says `started: unattended`; Bosun only passes
+out there. The fetch takes these refspecs alone (`--refmap=`), so the checkout's own fetch line of `wb`'s
+(`+refs/watchbill/plans/*:refs/watchbill/plans/*`) moves no plan's ref back. One round fetches at a time in the
+checkout (a lock in its git folder, `flock` where there is one, else a folder made by `mkdir`): rounds that start
+together wait for each other's fetch, and do not fail on each other's locks of the same refs. `wb` decides what may start unattended, and its stamp says `started: unattended`; Bosun only passes
 `--unattended`.
 
 - `bosun plan` runs the planner so, on this machine, whose checkout it is: with a file of backends (#147), the round is

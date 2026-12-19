@@ -193,7 +193,8 @@
 # unattended: bosun plan's and bosun role's rounds run unattended there, #181; unset, a planner round is a person's, and
 # bosun role refuses). It is one of Bosun's settings: where the environment has none, it is read from
 # ~/.config/bosun/bosun.env (BOSUN_CONFIG), a line BOSUN_UNATTENDED_CHECKOUT=<folder>, which the command line, the
-# queues' jobs and the watcher all read, so a planner round the watcher queues again after a boot stays unattended.
+# queues' jobs and the watcher all read, so a planner round the watcher queues again after a boot stays unattended. A
+# queued job reads it in the environment of the command that queued it (task-spooler runs a job in its client's).
 set -u
 VERSION=dev  # install.sh writes the revision here
 ROOT=${BOSUN_ROOT:-/var/tmp/bosun}
@@ -1115,17 +1116,32 @@ ALONE='trap : INT QUIT TERM; : > "$0.err"; rm -f "$0.done"; exec 3>&2; { o=0; wh
 run_unattended() { # $1 the role, $2 the plan
   [ -n "$UCO" ] || { echo "bosun: BOSUN_UNATTENDED_CHECKOUT is not set; wb start was not run" >&2; exit 1; }
   cd "$UCO" 2>/dev/null || { echo "bosun: the checkout of unattended rounds $UCO is not there; wb start was not run" >&2; exit 1; }
-  take_refs origin origin || exit 1
-  [ "$(cd "$CHECKOUT" 2>/dev/null && pwd -P)" = "$(pwd -P)" ] || take_refs "$CHECKOUT" checkout || exit 1
+  # One round's fetch at a time in the checkout: two at once would each fail on the other's locks of the same refs.
+  lock_refs || exit 1
+  take_refs origin origin && { [ "$(cd "$CHECKOUT" 2>/dev/null && pwd -P)" = "$(pwd -P)" ] || take_refs "$CHECKOUT" checkout; }
+  t_=$?; unlock_refs
+  [ $t_ = 0 ] || exit 1
   exec wb start "$1" "$2" --unattended
 }
+# The lock of the fetch in the checkout here: flock on a file in its git folder where there is flock (util-linux), held
+# by fd 9 till unlock_refs; else a folder made by mkdir, which holds the pid of its holder, and is taken over where that
+# process is gone.
+lock_refs() { lk_=$(git rev-parse --git-common-dir)/bosun-fetch.lock || return 1
+  if command -v flock >/dev/null 2>&1; then exec 9>"$lk_" && flock 9; return; fi
+  until mkdir "$lk_.d" 2>/dev/null; do
+    h_=$(cat "$lk_.d/pid" 2>/dev/null)
+    if [ -n "$h_" ] && ! kill -0 "$h_" 2>/dev/null; then rm -rf "$lk_.d"; else sleep 1; fi
+  done
+  echo $$ > "$lk_.d/pid"; }
+unlock_refs() { if [ -d "$lk_.d" ]; then rm -rf "$lk_.d"; else exec 9>&-; fi; }
 # The branches and refs/watchbill/* of $1 (origin, or a folder) into the checkout here: fetched whole into a place of
 # Bosun's own, refs/bosun/$2/, then each made where it is not, or moved on where it is behind, never moved back, and never
 # one checked out in a worktree (its files would not follow). One that is ahead there, or elsewhere, stays as it is: what
-# to make of it is wb's.
+# to make of it is wb's. --refmap= keeps the fetch to these refspecs alone: a checkout of wb's has its own fetch line,
+# +refs/watchbill/plans/*:refs/watchbill/plans/*, which would move a plan's ref there back to origin's.
 take_refs() { # $1 where from, $2 its name in refs/bosun
   ns_=refs/bosun/$2
-  git fetch -q --no-tags --prune "$1" "+refs/heads/*:$ns_/heads/*" "+refs/watchbill/*:$ns_/watchbill/*" ||
+  git fetch -q --no-tags --prune --refmap= "$1" "+refs/heads/*:$ns_/heads/*" "+refs/watchbill/*:$ns_/watchbill/*" ||
     { echo "bosun: git fetch from $1 in $UCO failed; wb start was not run" >&2; return 1; }
   held_=$(git worktree list --porcelain | sed -n 's/^branch //p')
   git for-each-ref --format='%(objectname) %(refname)' "$ns_/" | while read -r o_ f_; do

@@ -652,7 +652,7 @@ const resOpen = (n) => `resource/${n}` === paneKey();
 // A resource's one line: what is held of it against its capacity.
 function resLine(r) {
   if (r.kind === 'host') return `${fmtNum(r.declared)}/${fmtNum(r.capacity)} ${r.unit}` + (r.use != null ? ` <span class="text-slate-500">· ${r.name === 'cores' ? 'load ' + r.use.toFixed(2) : fmtNum(r.use) + ' used'}</span>` : '');   // load: the 5-minute average
-  if (r.kind === 'claude') return ['five_hour', 'seven_day'].map((w) => `${w === 'five_hour' ? '5h' : '7d'} ${pctOf(r[w])}`).join(' · ');
+  if (r.kind === 'claude') return claudeLine(r, now());
   // a build outside the queue is in the count (#153); a session outside is said beside it
   if (r.name === 'builds') return `${r.holders.length + (r.outside || []).length}/${r.capacity ?? '?'}`;
   return `${r.holders.length}/${r.capacity ?? '?'}` + (r.outside && r.outside.length ? ` <span class="text-slate-500">+${r.outside.length} outside</span>` : '');
@@ -660,10 +660,26 @@ function resLine(r) {
 const unitOf = (r, n) => r.unit === 'cores' && n === 1 ? 'core' : r.unit;
 const fmtNum = (v) => v == null ? '?' : Number.isInteger(v) ? String(v) : v.toFixed(1);
 const pctOf = (w) => w && w.used != null ? `${Math.round(w.used)}%` : w && w.reset ? 'reset' : '–';
+// How long ago, in words (#188): "just now", "12 minutes ago", "3 hours ago", "4 days ago".
+function ago(s) {
+  if (s == null || isNaN(s)) return '';
+  const n = (v, u) => `${v} ${u}${v === 1 ? '' : 's'} ago`;
+  return s < 60 ? 'just now' : s < 3600 ? n(Math.floor(s / 60), 'minute') : s < 86400 ? n(Math.floor(s / 3600), 'hour') : n(Math.floor(s / 86400), 'day');
+}
+// Claude's use is of when a status line wrote it (#188): its age is said beside it, and past an hour (stale) the time
+// it is from too, the figure grey, never shown as now. The budget's figures are of now, and have none.
+const asOf = (x, t) => x && x.as_of ? (x.stale ? `as of ${at(x.as_of)}, ${ago(t - x.as_of)}` : `as of ${ago(t - x.as_of)}`) : '';
+function claudeLine(r, t) {
+  const line = ['five_hour', 'seven_day'].map((w) => `${w === 'five_hour' ? '5h' : '7d'} ${pctOf(r[w])}`).join(' · ');
+  const x = ['five_hour', 'seven_day'].map((w) => r[w]).find((v) => v && v.as_of);
+  if (!x) return line;
+  return x.stale ? `<span class="text-slate-500">${line} · ${esc(asOf(x, t))}</span>` : `${line} <span class="text-slate-500">· ${esc(asOf(x, t))}</span>`;
+}
+const STATUS_LINE = '"statusLine": {"type": "command", "command": "bosun statusline"}';
 function claudeTitle(r) {
   const src = r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it" : 'tokens against the budget of the settings';
   return ['five_hour', 'seven_day'].map((w) => { const x = r[w] || {};
-    return `${w === 'five_hour' ? '5 hours' : '7 days'}: ${pctOf(x)}${x.resets_at ? ', resets ' + at(x.resets_at) : ''}${x.as_of ? ' (as of ' + at(x.as_of) + ')' : ''}`; }).join('\n') + '\nFrom ' + src + '.';
+    return `${w === 'five_hour' ? '5 hours' : '7 days'}: ${pctOf(x)}${x.resets_at ? ', resets ' + at(x.resets_at) : ''}${x.as_of ? ' (' + asOf(x, now()) + ')' : ''}`; }).join('\n') + '\nFrom ' + src + '.';
 }
 // The resources of the left column: one line each, and for each queue a box per slot; a click opens the resource.
 // A resource over its threshold: a "!" in a yellow badge, red at or past 100 %, its tooltip what is over and by how
@@ -1501,6 +1517,15 @@ function useChart(r) {
   else { series = [{ values: pts.map((p) => (p.uses || {})[r.name] ?? null), colour: c, fill: true }]; ymax = 1; keys = [[c, 'jobs holding it (peak)']]; }
   return lineChart({ xs, h: 64, ymax, ref, series }) + legend(keys) + under;
 }
+// Claude's facts on its resource's pane: each window, grey with its time where it is stale (#188), and where it is from;
+// with the budget, the line to set to have the plan's own.
+function claudeFacts(r, t) {
+  const w = (k, l) => { const x = r[k] || {};
+    return [l, `${x.stale ? `<span class="text-slate-500">${pctOf(x)}</span>` : pctOf(x)}${x.resets_at ? ` <span class="text-slate-500">resets ${esc(at(x.resets_at))}</span>` : ''}${x.as_of ? ` <span class="text-slate-500">${esc(asOf(x, t))}</span>` : ''}`]; };
+  return [w('five_hour', '5 hours'), w('seven_day', '7 days'),
+    ['From', r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it (<code class=\"text-xs\">bosun statusline</code>)"
+      : `tokens against the budget of the settings (${r.budget_5h ? '5h ' + tok(r.budget_5h) : 'no 5h budget'}, ${r.budget_7d ? '7d ' + tok(r.budget_7d) : 'no 7d budget'}): no session has given the plan's usage yet. To have it, put <code class="text-xs">${esc(STATUS_LINE)}</code> in your Claude Code settings`]];
+}
 const holderRow = (h, extra) => h.queue === 'outside'
   ? `<tr data-key="${esc(h.key)}" title="${esc(outsideTitle(h))}" class="anim-in">${[kindTag('outside'), name(h), icons(h), extra ?? ''].map((c) => `<td class="${TD}">${c}</td>`).join('')}</tr>`
   : tr(h.key, [kindTag(h.queue), name(h), icons(h), extra ?? '']);
@@ -1512,13 +1537,8 @@ function resourceBody(r) {
       ['Now', r.use != null ? (r.name === 'cores' ? `load ${r.use.toFixed(2)}, the 5-minute average`
         : `${fmtNum(r.use)} GiB used, ${fmtNum(r.available)} GiB available` + (r.swapin != null ? `; ${fmtNum(r.swapin)} pages swapped in a second` : '')) : '']];
   } else if (r.kind === 'claude') {
-    const w = (k, l) => { const x = r[k] || {};
-      return [l, `${pctOf(x)}${x.resets_at ? ` <span class="text-slate-500">resets ${esc(at(x.resets_at))}</span>` : ''}${x.as_of ? ` <span class="text-slate-500">as of ${esc(at(x.as_of))}</span>` : ''}`]; };
     const toks = (t) => Object.entries(t || {}).sort((a, b) => b[1] - a[1]).map(([m, n]) => `<span style="color:${modelColour(m)}">●</span> ${esc(m)} ${est(n)}`).join('<br>') || 'none';
-    facts = [w('five_hour', '5 hours'), w('seven_day', '7 days'),
-      ['From', r.source === 'plan' ? "the plan's own usage, as Claude Code's status line gives it (<code class=\"text-xs\">bosun statusline</code>)"
-        : `tokens against the budget of the settings (${r.budget_5h ? '5h ' + tok(r.budget_5h) : 'no 5h budget'}, ${r.budget_7d ? '7d ' + tok(r.budget_7d) : 'no 7d budget'}): no session has given the plan's usage yet`],
-      ['Tokens, 5 hours', toks(r.tokens_5h)], ['Tokens, 7 days', toks(r.tokens_7d)]];
+    facts = [...claudeFacts(r, now()), ['Tokens, 5 hours', toks(r.tokens_5h)], ['Tokens, 7 days', toks(r.tokens_7d)]];
   } else if (r.kind === 'slots') {
     facts = [['Slots', `${r.capacity ?? '?'} <span class="text-slate-500">${r.by_hand ? 'set by hand' : 'what fits'}${r.fits != null && r.fits !== r.capacity ? `; ${r.fits} on the watcher's next pass` : ''}</span>`],
       ['A job needs', `${r.need.memory_gb} GiB, ${r.need.cores} core${r.need.cores === 1 ? '' : 's'}`]];
@@ -1579,7 +1599,7 @@ function renderResources() {
 // ---- the settings: shown to all; changed only with the token, asked once and kept in this browser ----
 const TOKEN_KEY = 'bosun-web.token';
 let settingsData = null, settingsNote = '';
-let settingsSection = 'general';   // the section of Settings shown: general, backends (#126), trackers (#132) or notifications (#158)
+let settingsSection = 'general';   // the section of Settings shown: general, backends (#126), models (#189), trackers (#132) or notifications (#158)
 const storedToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } };
 function forgetToken() {
   try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* nothing kept */ }
@@ -1651,29 +1671,48 @@ function tokenRow(ro) {
 // browser that opens it is given the token, as if it had been typed there. The code is in the link's fragment, which no
 // browser sends: so it is in no request's address, no proxy's log and no Referer; and it leaves the address at once. ----
 const pairNow = () => Date.now();
-// The code of a link's fragment: null where it is no pairing link, "" where the code is not whole.
+// The code of a link's fragment: null where it is no pairing link, "" where the code is not whole. A link of Settings →
+// Notifications (#189) has "&notifications" after its code.
 function pairCodeOf(hash) {
   if (!hash.startsWith('#pair=')) return null;
-  const code = hash.slice(6);
-  return /^[A-Za-z0-9_-]{16,128}$/.test(code) ? code : '';
+  const [code, to] = hash.slice(6).split(/&(.*)/s);
+  return /^[A-Za-z0-9_-]{16,128}$/.test(code) && (to === undefined || to === 'notifications') ? code : '';
+}
+// Where a pairing link leads, after the device is paired: "notifications" for the link of that section, else "".
+function pairForOf(hash) {
+  return pairCodeOf(hash) && /&notifications$/.test(hash) ? 'notifications' : '';
+}
+// What a device paired by the link of Settings → Notifications is told, and whether it is offered to turn them on: an
+// iPhone's Safari gives a page no push, only the app on the Home Screen does, so there the last tap is in the app.
+function pairedPush(h) {
+  const has = 'This browser has the token now. ';
+  if (h.phone && !h.standalone) return { push: false, text: has + 'On an iPhone or iPad, push comes only to the app on the Home Screen, which keeps its own storage, apart from Safari\'s. Under Settings → Notifications this page shows a pairing code for the app: copy it, choose Share, then Add to Home Screen, open Bosun from there, paste the code, and tap Turn on notifications (iOS 16.4 or later).' };
+  if (!h.secure) return { push: false, text: has + 'Notifications need the page over HTTPS: open it at its https address, and turn them on there.' };
+  if (!h.here) return { push: false, text: has + 'This browser, or its private window, gives a page no push notifications: open the page in a window that is not private, or in another browser.' };
+  return { push: true, text: has + 'Tap Turn on notifications, and allow them where the browser asks.' };
 }
 // Where the page was opened by a pairing link: the code leaves the address and the history before all else.
 function takePairing() {
   const code = pairCodeOf(location.hash);
   if (code === null) return false;
-  history.replaceState(null, '', location.pathname + location.search);
-  usePairing(code);
+  const to = pairForOf(location.hash);   // the section it leads to stays in the address, and is opened
+  history.replaceState(null, '', location.pathname + location.search + (to ? '#settings/' + to : ''));
+  usePairing(code, to);
   return true;
 }
-async function usePairing(code) {
+async function usePairing(code, to) {
   const gen = ++pairGen;
-  const say = (title, text) => { if (gen === pairGen) { pairing = { title, text }; renderPair(); } };
+  const say = (title, text, more = {}) => { if (gen === pairGen) { pairing = { title, text, ...more }; renderPair(); } };
   if (!code) { say('This device is not paired', 'The link is not whole. Make a new one on the device that has the token, and scan it again.'); return; }
   say('Pairing this device…', '');
   const x = await ask('POST', '/api/pair', '', { code });
   const token = x.ok && typeof x.a.token === 'string' ? x.a.token : '';
   if (token) keepToken(token);
-  if (token && storedToken() === token) {
+  if (token && storedToken() === token && to === 'notifications') {
+    const n = pairedPush(pushHere());
+    say('This device is paired', n.text, { push: n.push });
+    renderSettings();
+  } else if (token && storedToken() === token) {
     say('This device is paired', 'This browser has the token now, and is not asked for it again. An app on an iPhone\'s home screen keeps its own: pair it apart, or type the token there.');
     renderSettings();
     if (longKey && state) renderLongPane();
@@ -1701,20 +1740,25 @@ async function openPair() {
     : { title: 'Pair a device', text: `No code was made: ${x.error}.` };
   renderPair();
 }
+// A pairing link's QR code, the time it is good for, and the link as text.
+function pairQr(link, left) {
+  const m = qrMatrix(link), time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  return `${m ? `<div data-key="qr" class="mt-3 flex justify-center">${qrSvg(m)}</div>` : ''}
+      <p data-key="left" class="mt-2 text-center text-slate-400">Good for <span class="tabular-nums text-slate-200">${time}</span></p>
+      <p data-key="link" class="mt-3 text-[11px] text-slate-500">Or open this link there: <code class="select-all break-all text-slate-300">${esc(link)}</code></p>`;
+}
 function renderPair() {
   const p = pairing, dlg = $('pair-dialog');
   clearInterval(pairTimer);
   if (!p) return;
   const left = p.link ? Math.ceil((p.until - pairNow()) / 1000) : 0;
   if (p.link && left <= 0) { delete p.link; p.title = 'Pair a device'; p.text = 'The code is out of time.'; p.again = true; }
-  const buttons = `<div class="mt-3 flex justify-end gap-2">${p.again ? '<button type="button" data-pair class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Make a new one</button>' : ''}<button type="button" data-pair-close class="rounded px-3 py-1 text-slate-300 hover:bg-slate-800">Close</button></div>`;
+  const push = p.push ? '<button type="button" data-push-on data-pair-close class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600 phone:min-h-11">Turn on notifications</button>' : '';
+  const buttons = `<div class="mt-3 flex justify-end gap-2">${p.again ? '<button type="button" data-pair class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Make a new one</button>' : ''}${push}<button type="button" data-pair-close class="rounded px-3 py-1 text-slate-300 hover:bg-slate-800">Close</button></div>`;
   if (p.link) {
-    const m = qrMatrix(p.link), time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
     morph(dlg, `<h2 data-key="title" class="text-base font-semibold text-slate-100">Pair a device</h2>
       <p data-key="how" class="mt-2 text-slate-300">Scan this with the other device's camera, on the same network. It works once, and gives that browser the token: whoever opens it can do all that this page can.</p>
-      ${m ? `<div data-key="qr" class="mt-3 flex justify-center">${qrSvg(m)}</div>` : ''}
-      <p data-key="left" class="mt-2 text-center text-slate-400">Good for <span class="tabular-nums text-slate-200">${time}</span></p>
-      <p data-key="link" class="mt-3 text-[11px] text-slate-500">Or open this link there: <code class="select-all break-all text-slate-300">${esc(p.link)}</code></p>${buttons}`);
+      ${pairQr(p.link, left)}${buttons}`);
     pairTimer = setInterval(renderPair, 1000);
   } else {
     morph(dlg, `<h2 data-key="title" class="text-base font-semibold text-slate-100">${esc(p.title)}</h2><p data-key="text" class="mt-2 text-slate-300">${esc(p.text)}</p>${buttons}`);
@@ -1729,6 +1773,84 @@ function closePair() {
   dlg.innerHTML = '';
   if (dlg.open) dlg.close();
 }
+// Settings → Notifications (#189) shows a QR code of a pairing link that opens the page there, paired and offering to turn
+// the notifications on. It is made as the section is opened, with the token this browser keeps; not on a phone or a
+// tablet (an iPhone's, or any whose pointer is a finger alone), which is the device that scans it. One left out of time is
+// made again with a tap. On an iPhone push comes only to the app on the Home Screen, whose storage is apart from Safari's:
+// so Safari, paired, shows a one-use code to copy (made as the link's, good 5 minutes and once), and the app, with no
+// token, offers to paste it; then Turn on notifications is the last tap. The code is never in an address, and is sent only
+// in the body of POST /api/pair, as the link's is.
+let notifyPair = null, notifyTimer = 0, notifyGen = 0;   // the section's: {link, until}, {code, until}, {paste, error} or {text, again}
+async function loadNotifyPair() {
+  const gen = ++notifyGen, h = pushHere();
+  clearInterval(notifyTimer);
+  const say = (text, again = false) => { notifyPair = { text, again }; renderNotifyPair(); };
+  const iphone = h.phone && !h.standalone;   // Safari on an iPhone or iPad: a code for its app
+  if (!iphone && (h.phone || h.touch)) { notifyPair = h.standalone && !trusted() ? { paste: true } : null; renderNotifyPair(); return; }
+  if (iphone && !storedToken()) { notifyPair = null; renderNotifyPair(); return; }
+  if (!storedToken()) { say('The QR code is made with the token this browser keeps: give it under General, then open this section again.'); return; }
+  if (!iphone && !farHost(location.hostname)) { say(`This page is open at ${location.origin}, a forwarded port of this machine: another device cannot open that address. Open the page at the server's own address on the network for its QR code.`); return; }
+  say('Making a code…');
+  const x = await ask('POST', '/api/pair/new', storedToken());
+  if (gen !== notifyGen) return;
+  if (x.status === 401) forgetToken();
+  if (gen !== notifyGen) return;
+  if (!x.ok) { say(`No code was made: ${x.error}.`, true); return; }
+  const until = pairNow() + x.a.seconds * 1000;
+  notifyPair = iphone ? { code: x.a.code, until } : { link: `${location.origin}/#pair=${x.a.code}&notifications`, until };
+  renderNotifyPair();
+}
+function renderNotifyPair() {
+  const el = $('notify-pair'), p = notifyPair;
+  clearInterval(notifyTimer);
+  if (!el) { notifyPair = null; return; }   // the section was left: a new code when it is opened again
+  if (!p) { el.innerHTML = ''; return; }
+  const timed = p.link || p.code, left = timed ? Math.ceil((p.until - pairNow()) / 1000) : 0;
+  if (timed && left <= 0) { notifyPair = { text: 'The code is out of time.', again: true }; renderNotifyPair(); return; }
+  const time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  const again = p.again ? '<button type="button" data-notify-pair class="mt-3 rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800 phone:min-h-11">Make a new one</button>' : '';
+  const box = (title, body) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">${title}</h2>${body}</div>`;
+  if (p.paste) {
+    el.innerHTML = box('Pair this app', `<p class="mt-1 text-[11px] text-slate-500">This app on the Home Screen keeps its own storage, apart from Safari's. Copy the pairing code Safari shows under Settings → Notifications, and paste it here.</p>
+      <label class="mt-3 flex flex-wrap items-center gap-2"><span class="text-slate-300">Paste the pairing code</span><input id="pair-code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="the code from Safari" class="w-64 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none"></label>
+      <button type="button" data-pair-paste class="mt-3 rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600 phone:min-h-11">Pair this app</button>${p.error ? `<p class="mt-2 text-[11px] text-rose-300">${esc(p.error)}</p>` : ''}`);
+    return;
+  }
+  if (p.code) {
+    el.innerHTML = box('For the app on the Home Screen', `<p class="mt-1 text-[11px] text-slate-500">On an iPhone or iPad push comes only to the app on the Home Screen, which keeps its own storage. Copy this code, choose Share, then Add to Home Screen, open Bosun from there, paste the code in Settings → Notifications, and tap Turn on notifications. It works once.</p>
+      <div class="mt-3 flex flex-wrap items-center gap-3"><code class="select-all break-all rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100">${esc(p.code)}</code><button type="button" data-pair-copy class="rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800 phone:min-h-11">Copy</button></div>
+      <p class="mt-2 text-slate-400">Good for <span class="tabular-nums text-slate-200">${time}</span></p>`);
+  } else {
+    el.innerHTML = box('On a phone', `<p class="mt-1 text-[11px] text-slate-500">Scan this with the phone's camera, on the same network: it opens this page there, paired, with Turn on notifications. It works once, and gives that browser the token. On an iPhone push comes only to the app on the Home Screen: Safari, paired, shows a code to paste in the app, and the last tap is there.</p>`
+      + (p.link ? pairQr(p.link, left) : `<p class="mt-2 text-slate-300">${esc(p.text)}</p>${again}`));
+  }
+  if (timed) notifyTimer = setInterval(renderNotifyPair, 1000);
+}
+// The app on an iPhone's Home Screen pairs itself with the code Safari showed: the token, as a pairing link gives it.
+async function pastePair() {
+  const f = $('pair-code'), code = pairCodeOf('#pair=' + (f ? String(f.value || '').trim() : ''));
+  const again = (error) => { notifyPair = { paste: true, error }; renderNotifyPair(); };
+  if (!code) { again('The code is not whole: copy it again in Safari, under Settings → Notifications.'); return; }
+  const x = await ask('POST', '/api/pair', '', { code });
+  const token = x.ok && typeof x.a.token === 'string' ? x.a.token : '';
+  if (token) keepToken(token);
+  if (token && storedToken() === token) {
+    notifyPair = { text: 'This app is paired: tap Turn on notifications.' };
+    renderNotifyPair();
+    renderSettings();
+    return;
+  }
+  again(x.status === 410 ? 'The code is used, or out of time: make a new one in Safari, under Settings → Notifications.'
+    : token ? 'This app keeps nothing for this page.' : `It did not work: ${x.error || 'the server gave no token'}.`);
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-notify-pair]')) loadNotifyPair();
+  else if (e.target.closest('[data-pair-paste]')) pastePair();
+  else if (e.target.closest('[data-pair-copy]') && notifyPair && notifyPair.code && navigator.clipboard) {
+    const b = e.target.closest('[data-pair-copy]');
+    navigator.clipboard.writeText(notifyPair.code).then(() => { b.textContent = 'Copied'; }, () => { b.textContent = 'Select it and copy'; });
+  }
+});
 $('pair-dialog').addEventListener('close', () => { if (pairing) closePair(); });   // Escape too
 document.addEventListener('click', (e) => {
   if (e.target.closest('[data-pair-close]')) closePair();
@@ -1740,71 +1862,103 @@ async function loadSettings() {
   try { settingsData = await (await fetch('/api/settings')).json(); } catch (e) { settingsData = null; settingsNote = 'The settings could not be read.'; }
   renderSettings();
 }
+// General keeps what is of the whole Bosun (#189); each machine's slots, what it keeps back and its warnings are its
+// backend's, under Backends; Claude's budget and its warning are under Models.
 const SETTING_GROUPS = [
-  ['What a job needs', 'The memory and cores each kind of job declares. A build\'s memory is also its cap. A session\'s and a planner round\'s cores may be a fraction (0.5): they wait on the model, and their builds run in the builds queue.',
+  ['What a job needs', 'The memory and cores each kind of job declares, on whichever machine it runs. A build\'s memory is also its cap. A session\'s and a planner round\'s cores may be a fraction (0.25 a step): they wait on the model, and their builds run in the builds queue.',
     ['builds_memory_gb', 'builds_cores', 'sessions_memory_gb', 'sessions_cores', 'plans_memory_gb', 'plans_cores']],
-  ['Kept back', 'What the host keeps for itself.', ['reserve_memory_gb', 'reserve_cores']],
-  ['Slots', 'A count set by hand holds over what fits; empty, the slots are what fits.', ['builds_slots', 'sessions_slots', 'plans_slots']],
-  ['Claude\'s budget', 'Tokens a window, used only while no session has given the plan\'s own usage; empty, none.', ['claude_budget_5h', 'claude_budget_7d']],
   ['Long-running jobs', 'A person\'s jobs that run until stopped, outside the slots (bosun run --detach): how many may run at once, each person and in all (0: none), and the memory cap of each, with no swap.',
     ['long_per_person', 'long_total', 'long_memory_gb']],
-  ['Warnings', 'A resource over its threshold gets a yellow "!" (red past 100 %). A warning only shows; it starts and stops nothing.',
-    ['warn_load_pct', 'warn_available_pct', 'warn_swapin_per_s', 'warn_claude_pct', 'warn_wait_min']],
+  ['Warnings', 'A queue gets a yellow "!" when a job has waited longer than this for a slot. A warning only shows; it starts and stops nothing.',
+    ['warn_wait_min']],
+];
+const MODEL_GROUPS = [
+  ['Claude\'s budget', 'Tokens a window, used only while no session has given the plan\'s own usage (bosun statusline); off, none.', ['claude_budget_5h', 'claude_budget_7d']],
+  ['Warnings', 'Claude gets a yellow "!" over this share of the 5 hours or the 7 days, red at the limit. A warning only shows; it starts and stops nothing.', ['warn_claude_pct']],
 ];
 const WARN_LABEL = { warn_load_pct: 'the 5-minute load, % of the cores', warn_available_pct: 'memory available under, % (red under 5)',
   warn_swapin_per_s: 'pages swapped in a second, two samples running',
   warn_claude_pct: 'Claude, 5 hours or 7 days, %', warn_wait_min: 'a job waiting for a slot (minutes)',
   long_per_person: 'running at once, each person', long_total: 'running at once, in all', long_memory_gb: 'memory cap of each (GiB)' };
-// The cores of a session or a planner round may be a fraction (#150): typed as a decimal; every other setting is whole.
-function settingMode(k) {
-  return ['sessions_cores', 'plans_cores'].includes(k) ? 'decimal' : 'numeric';
-}
 const SETTING_LABEL = (k) => WARN_LABEL[k] || k.replace(/_gb$/, ' (GiB)').replace(/_5h$/, ', 5 hours').replace(/_7d$/, ', 7 days').replace(/_/g, ' ');
+// The sliders' ranges (#189), [least, top, step]: a top is widened to a value set over it. Memory and cores go up to the
+// host's (64 GiB and 16 cores where they are not known); a count of slots, as the backends' sliders.
+const RANGE = { warn_load_pct: [1, 200, 1], warn_available_pct: [1, 100, 1], warn_swapin_per_s: [0, 1000, 10], warn_claude_pct: [1, 100, 1], warn_wait_min: [1, 240, 1], long_per_person: [0, 8, 1], long_total: [0, 16, 1], claude_budget_5h: [1e6, 1e8, 1e6], claude_budget_7d: [1e7, 1e9, 1e7] };
+// The cores of a session or a planner round may be a fraction (#150): a quarter of a core a step, from a quarter; a
+// smaller one set in the file widens the bottom. Every other setting is whole.
+function settingRange(k, v, host) {
+  const h = host || {}, least = k.startsWith('reserve_') ? 0 : 1;
+  const r = RANGE[k] || (/_memory_gb$/.test(k) ? [least, Math.max(1, Math.floor(h.memory_gb || 64)), 1]
+    : ['sessions_cores', 'plans_cores'].includes(k) ? [0.25, Math.max(1, h.cores || 16), 0.25]
+    : /_cores$/.test(k) ? [least, Math.max(1, h.cores || 16), 1] : [0, 8, 1]);
+  return { min: v != null && v > 0 ? Math.min(r[0], v) : r[0], max: Math.max(r[1], v ?? r[0]), step: r[2] };
+}
+// A switch, as the Backends section's: attrs names what it changes.
+function switchHtml(attrs, on, ro, label) {
+  return `<label class="inline-flex cursor-pointer items-center gap-2"><input type="checkbox" ${attrs} ${on ? 'checked' : ''} ${ro ? 'disabled' : ''} class="peer sr-only"><span class="relative h-5 w-9 shrink-0 rounded-full bg-slate-700 transition-colors peer-checked:bg-sky-500 peer-disabled:opacity-60 after:absolute after:top-0.5 after:left-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4"></span>${label ? `<span class="text-[11px] text-slate-300">${label}</span>` : ''}</label>`;
+}
+// A setting of General or Models (#189): a slider with its count, as the Backends section's; Claude's budget, which may
+// be none, has a switch beside it.
+function settingField(k, ro) {
+  const d = settingsData, v = d.values[k], may = k.startsWith('claude_budget_'), on = v != null;
+  const r = settingRange(k, v, d.host), off = ro || (may && !on), shown = v ?? d.defaults[k] ?? r.min;
+  const count = may && !on ? 'none' : may ? tok(shown) : String(shown);
+  return `<div class="flex items-center justify-between gap-3 py-1.5 max-md:flex-col max-md:items-start max-md:gap-1"><span class="text-slate-400">${esc(SETTING_LABEL(k))}</span>
+    <span class="flex items-center gap-3">${may ? switchHtml(`data-setting-on="${k}" aria-label="A budget, ${esc(SETTING_LABEL(k))}"`, on, ro, '') : ''}<input type="range" min="${r.min}" max="${r.max}" step="${r.step}" value="${shown}" data-setting-num="${k}" aria-label="${esc(SETTING_LABEL(k))}" ${off ? 'disabled' : ''} class="w-48 accent-sky-500 max-md:w-40 ${off ? 'opacity-60' : ''}"><span data-setting-count class="w-12 text-right font-semibold tabular-nums text-slate-100">${esc(count)}</span></span></div>`;
+}
 function renderSettings() {
   if (view !== 'settings') return;
   // its sections in a list on the left, as the mock-up of the backends (#126); on a phone, a row over the section
   const item = (on) => `block rounded px-3 py-1.5 max-md:py-2 ${on ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'}`;
   const nav = `<nav aria-label="Sections of the settings" class="w-44 shrink-0 flex-wrap space-y-0.5 max-md:flex max-md:w-auto max-md:gap-1 max-md:space-y-0">
-    <a href="#settings" data-section="general" class="${item(settingsSection === 'general')}">General</a><a href="#settings/backends" data-section="backends" class="${item(settingsSection === 'backends')}">Backends</a><a href="#settings/trackers" data-section="trackers" class="${item(settingsSection === 'trackers')}">Trackers</a><a href="#settings/notifications" data-section="notifications" class="${item(settingsSection === 'notifications')}">Notifications</a></nav>`;
+    <a href="#settings" data-section="general" class="${item(settingsSection === 'general')}">General</a><a href="#settings/backends" data-section="backends" class="${item(settingsSection === 'backends')}">Backends</a><a href="#settings/models" data-section="models" class="${item(settingsSection === 'models')}">Models</a><a href="#settings/trackers" data-section="trackers" class="${item(settingsSection === 'trackers')}">Trackers</a><a href="#settings/notifications" data-section="notifications" class="${item(settingsSection === 'notifications')}">Notifications</a></nav>`;
   const page = (body) => { $('view-settings').innerHTML = `<div class="flex gap-6 max-md:flex-col max-md:gap-3">${nav}<div class="min-w-0 flex-1">${body}</div></div>`; };
   if (settingsSection === 'backends') { page('<div id="settings-backends"></div>'); renderBackends(); return; }
   if (settingsSection === 'trackers') { page('<div id="settings-trackers"></div>'); renderTrackers(); loadTrackers(); return; }
-  if (settingsSection === 'notifications') { page('<div id="settings-notifications"></div>'); renderPush(); loadPush(); return; }
-  const d = settingsData;
-  const notices = `<div class="mb-4 max-w-2xl">${noticeSettings(noticeKinds)}</div>` +
-    `<div class="mb-4 max-w-2xl rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">Version</div>
+  if (settingsSection === 'notifications') { page('<div class="mb-4 max-w-2xl">' + noticeSettings(noticeKinds) + '</div><div id="settings-notifications"></div><div id="notify-pair" class="mt-4 max-w-2xl"></div>'); renderPush(); loadPush(); if (notifyPair) renderNotifyPair(); else loadNotifyPair(); return; }
+  const models = settingsSection === 'models', d = settingsData;
+  const version = models ? '' : `<div class="max-w-2xl rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">Version</div>
     <div id="settings-about" class="mt-1 text-slate-400">${aboutHtml(state && state.about)}</div></div>`;
-  if (!d) { page(notices + `<p class="text-slate-500">${esc(settingsNote || 'Loading…')}</p>`); return; }
-  const ro = !d.writable, dis = ro ? 'disabled' : '';
-  const field = (k) => `<label class="flex items-center justify-between gap-3 py-1"><span class="text-slate-400">${esc(SETTING_LABEL(k))}</span>
-    <span class="flex items-center gap-2">${k.endsWith('_slots') ? `<span class="text-[11px] text-slate-500">fits ${d.fits[k.replace('_slots', '')]}</span>` : ''}
-    <input data-setting="${k}" value="${esc(d.values[k] ?? '')}" placeholder="${esc(d.defaults[k] ?? '')}" inputmode="${settingMode(k)}" ${dis}
-      class="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-right tabular-nums text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none disabled:opacity-60"></span></label>`;
-  page(notices + `<div class="max-w-2xl space-y-4">
-    <div class="flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Settings of the resources</h2>
+  if (!d) { page(`<p class="mb-4 text-slate-500">${esc(settingsNote || 'Loading…')}</p>` + version); return; }
+  const ro = !d.writable;
+  const group = ([title, note, keys]) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">${esc(title)}</div>
+      <div class="mb-1 text-[11px] text-slate-500">${esc(note)}</div>${keys.map((k) => settingField(k, ro)).join('')}</div>`;
+  page(`<div class="max-w-2xl space-y-4">
+    <div class="flex items-baseline justify-between"><h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">${models ? 'Models' : 'General'}</h2>
       <a href="#resources" data-view="resources" class="text-xs text-sky-400 hover:underline">Resources</a></div>
-    <p class="text-[11px] text-slate-500">In <code>${esc(d.path)}</code>. This host: ${fmtNum(d.host.memory_gb)} GiB, ${d.host.cores} cores. The watcher sets the slots with tsp -S on its next pass (every 2 minutes); a running job is never stopped.</p>
-    ${SETTING_GROUPS.map(([title, note, keys]) => `<div class="rounded-lg border border-slate-800 bg-slate-900 p-3"><div class="text-xs uppercase tracking-wider text-slate-500">${esc(title)}</div>
-      <div class="mb-1 text-[11px] text-slate-500">${esc(note)}</div>${keys.map(field).join('')}</div>`).join('')}
+    <p class="text-[11px] text-slate-500">In <code>${esc(d.path)}</code>. ${models ? 'Claude\'s usage is the plan\'s own where a session gives it through bosun statusline; else its tokens are counted against this budget.' : 'What is of the whole Bosun. Each machine\'s slots, what it keeps back and its warnings are its own, under <a href="#settings/backends" data-section="backends" class="text-sky-400 hover:underline">Backends</a>; Claude\'s budget is under Models.'} Each change is saved as it is made.</p>
+    ${(models ? MODEL_GROUPS : SETTING_GROUPS).map(group).join('')}
     ${tokenRow(ro)}
-    ${ro ? '' : '<button type="button" id="settings-save" class="rounded bg-sky-700 px-3 py-1 text-slate-100 hover:bg-sky-600">Save</button>'}
-    <p id="settings-note" class="text-[11px] text-slate-400">${esc(settingsNote)}</p></div>`);
+    <p id="settings-note" class="text-[11px] text-slate-400">${esc(settingsNote)}</p>${version}</div>`);
 }
-async function saveSettings() {
+// A change of a setting, saved as it is made, with the token, as the backends' are.
+async function saveSettings(body) {
   const t = $('token') ? $('token').value.trim() : storedToken();
   if (!t && !owner) { settingsNote = 'The token is needed to change the settings.'; renderSettings(); return; }
-  const body = {};
-  document.querySelectorAll('[data-setting]').forEach((e) => { body[e.dataset.setting] = e.value.trim(); });
   const r = await ask('POST', '/api/settings', t, body);
   if (r.ok) {
     keepToken(t);
-    settingsData = r.a; settingsNote = 'Saved. The watcher sets the slots on its next pass.';
+    settingsData = r.a; settingsNote = 'Saved.';
   } else {
     if (r.status === 401) forgetToken();
     settingsNote = 'Not saved: ' + r.error;
   }
   renderSettings();
 }
+document.addEventListener('input', (e) => {
+  const s = e.target.closest && e.target.closest('[data-setting-num]');
+  if (!s) return;
+  const c = s.parentElement.querySelector('[data-setting-count]');
+  if (c) c.textContent = s.dataset.settingNum.startsWith('claude_budget_') ? tok(+s.value) : s.value;
+});
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el.matches && el.matches('[data-setting-num]')) saveSettings({ [el.dataset.settingNum]: +el.value });
+  else if (el.matches && el.matches('[data-setting-on]')) {
+    const k = el.dataset.settingOn, s = document.querySelector(`[data-setting-num="${k}"]`);
+    saveSettings({ [k]: el.checked ? +(s ? s.value : settingRange(k, null).min) : '' });
+  }
+});
 
 // ---- the backends (#126): Settings → Backends, a card per backend and the chosen one's settings. Each change runs
 // `bosun backend …` on the server with the token (POST /api/backend/<act>), as the settings do; the page shows its result
@@ -1884,7 +2038,7 @@ function backendCard(b, chosen) {
   const tag = (t, cls) => `<span class="rounded-full border px-2 py-px text-[10px] ${cls}">${t}</span>`;
   return `<div role="button" tabindex="0" data-backend="${esc(b.name)}" data-key="backend-${esc(b.name)}" aria-pressed="${chosen}" class="cursor-pointer rounded-lg border bg-slate-900 p-3 ${chosen ? 'border-sky-400 ring-1 ring-sky-400' : 'border-slate-800 hover:border-slate-600'}${st.ghost ? ' opacity-50' : ''}">
     <div class="flex flex-wrap items-center justify-between gap-2"><span class="flex items-center gap-2"><span class="font-semibold text-slate-100">${esc(b.name)}</span>${b.local ? tag('Bosun runs here', 'border-sky-700 text-sky-300') : ''}${b.available === 'reachable' ? tag('when reachable', 'border-slate-700 text-slate-400') : ''}</span>
-      <span class="text-[11px]" style="color:${BACKEND_TONE[st.tone] || '#94a3b8'}">● ${esc(st.text)}</span></div>
+      <span class="text-[11px]" style="color:${BACKEND_TONE[st.tone] || '#94a3b8'}">● ${esc(st.text)}${badge(b.warning, true)}</span></div>
     <div class="mt-1 truncate font-mono text-[11px] text-slate-500">${esc(b.reached_by)}${wb.version ? ' · wb ' + esc(wb.version) : ''}</div>
     <div class="mt-2 flex gap-6 text-[11px] text-slate-400"><div>sessions <span class="font-semibold text-slate-100">${b.sessions.used}/${b.sessions.slots}</span>${boxes('sessions')}</div>
       <div>${b.builds.slots ? `builds <span class="font-semibold text-slate-100">${b.builds.used}/${b.builds.slots}</span> · ${b.build_memory_gb} GiB each${boxes('builds')}` : '<span>builds off</span>'}</div></div>
@@ -1897,7 +2051,15 @@ function backendSettings(b) {
   const row = (key, label, control) => `<div data-key="row-${key}" class="flex items-center gap-4 border-b border-slate-800 py-2.5 max-md:flex-col max-md:items-start max-md:gap-1.5"><span class="w-36 shrink-0 text-slate-400">${label}</span><div class="min-w-0 flex-1">${control}</div></div>`;
   const field = 'rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 placeholder:text-slate-600 focus:border-slate-500 focus:outline-none disabled:opacity-60';
   const toggle = (k, label) => { const on = b[k].slots > 0; return `<label data-key="runs-${k}-${on}-${g}" class="mr-5 inline-flex cursor-pointer items-center gap-2"><input type="checkbox" data-backend-runs="${k}" ${on ? 'checked' : ''} ${ro} class="peer sr-only"><span class="relative h-5 w-9 rounded-full bg-slate-700 transition-colors peer-checked:bg-sky-500 peer-disabled:opacity-60 after:absolute after:top-0.5 after:left-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4"></span><span class="text-slate-200">${label}</span></label>`; };
-  const slider = (k, more) => { const v = b[k].slots; return `<div data-key="slots-${k}-${v}-${g}" class="flex items-center gap-3"><input type="range" min="0" max="${Math.max(BACKEND_MAX, v)}" step="1" value="${v}" data-backend-slots="${k}" aria-label="${k === 'sessions' ? 'Session' : 'Build'} slots" ${ro} class="w-56 accent-sky-500 disabled:opacity-60 max-md:w-40"><span data-slots-count class="w-5 font-semibold tabular-nums text-slate-100">${v}</span><span class="text-[11px] text-slate-500">${more}</span></div>`; };
+  // this machine's slots may be what fits (#189): a switch beside the slider, which then shows the count that fits
+  const fits = (k) => b.local && (b.what_fits || []).includes(k);
+  const slider = (k, more) => { const v = (k === 'plans' ? b.plans : b[k]).slots, f = fits(k);
+    return `<div data-key="slots-${k}-${v}-${f}-${g}" class="flex flex-wrap items-center gap-3"><input type="range" min="0" max="${Math.max(BACKEND_MAX, v)}" step="1" value="${v}" data-backend-slots="${k}" aria-label="${{ sessions: 'Session', builds: 'Build', plans: 'Plan' }[k]} slots" ${f ? 'disabled' : ro} class="w-56 accent-sky-500 disabled:opacity-60 max-md:w-40"><span data-slots-count class="w-5 font-semibold tabular-nums text-slate-100">${v}</span>${b.local ? switchHtml(`data-backend-fit="${k}" aria-label="What fits, ${k}"`, f, !!ro, 'What fits') : ''}<span class="text-[11px] text-slate-500">${more}</span></div>`; };
+  // a number of its own (#189): what it keeps back, a warning's threshold
+  const host = b.local ? { memory_gb: ((state.resources || []).find((r) => r.name === 'memory') || {}).capacity, cores: state.cpus } : { memory_gb: null, cores: b.check && b.check.cores };
+  const own = { reserve_memory_gb: b.reserve.memory_gb, reserve_cores: b.reserve.cores, warn_load_pct: b.warn.load_pct, warn_available_pct: b.warn.available_pct, warn_swapin_per_s: b.warn.swapin_per_s };
+  const num = (k, label, unit) => { const v = own[k], r = settingRange(k, v, host);
+    return `<div data-key="num-${k}-${v}-${g}" class="flex flex-wrap items-center gap-3 py-0.5"><span class="w-44 shrink-0 text-[11px] text-slate-400">${label}</span><input type="range" min="${r.min}" max="${r.max}" step="${r.step}" value="${v}" data-backend-num="${k}" aria-label="${label}" ${ro} class="w-48 accent-sky-500 disabled:opacity-60 max-md:w-40"><span data-slots-count class="w-10 font-semibold tabular-nums text-slate-100">${v}</span><span class="text-[11px] text-slate-500">${unit}</span></div>`; };
   const ssh = !b.local || reachEdit[b.name];
   const radio = (v, label) => `<label class="mr-5 inline-flex cursor-pointer items-center gap-2"><input type="radio" name="available-${n}" value="${v}" data-backend-available ${b.available === v ? 'checked' : ''} ${ro} class="accent-sky-500"><span class="text-slate-200">${label}</span></label>`;
   const wb = wbLine(b);
@@ -1914,6 +2076,9 @@ function backendSettings(b) {
     ${row('runs', 'Runs', toggle('sessions', 'Sessions') + toggle('builds', 'Builds'))}
     ${row('sessions', 'Session slots', slider('sessions', `of up to ${Math.max(BACKEND_MAX, b.sessions.slots)}`))}
     ${row('builds', 'Build slots', slider('builds', `memory ${b.build_memory_gb} GiB each`))}
+    ${b.local && b.plans ? row('plans', 'Plan slots', slider('plans', 'the plans queue is this machine\'s') + '<p class="mt-1 text-[11px] text-slate-500">What fits: a slot more to each queue in turn while every slot\'s need fits in this machine less what it keeps back.</p>') : ''}
+    ${row('reserve', 'Kept back', num('reserve_memory_gb', 'memory', 'GiB') + num('reserve_cores', 'cores', 'cores') + `<p class="mt-1 text-[11px] text-slate-500">${b.local ? 'What this machine keeps for itself, taken from it before the slots are fitted.' : 'What it keeps for itself. Bosun fits the slots of this machine alone: over SSH they are set by hand.'}</p>`)}
+    ${row('warnings', 'Warnings', num('warn_load_pct', 'the 5-minute load', '% of the cores') + num('warn_available_pct', 'memory available under', '% (red under 5)') + num('warn_swapin_per_s', 'pages swapped in over', 'a second, two samples') + `<p class="mt-1 text-[11px] text-slate-500">${b.local ? 'A yellow "!" on the resources over its threshold; it only shows.' : 'Its load is read at each check, every 10 minutes, and warns on its card; its memory is not read over SSH yet.'}${b.warning ? ' ' + esc(b.warning.text) : ''}</p>`)}
     ${row('available', 'Available', `<div data-key="available-${b.available}-${g}">${radio('always', 'Always')}${radio('reachable', 'When reachable')}</div>
       <p class="mt-1 text-[11px] text-slate-500">When reachable: asleep or away, it is skipped with no error.</p>`)}
     ${row('has', 'Has', `<div class="flex flex-wrap items-center gap-1">${b.has.found.map((w) => wordChip(w)).join('')}${b.has.added.map((w) => wordChip(w, ro ? '' : ` <button type="button" data-backend-has-remove="${esc(w)}" aria-label="Remove ${esc(w)}" title="Remove ${esc(w)}" class="ml-0.5 text-slate-500 hover:text-rose-300">×</button>`)).join('')}${ro ? ''
@@ -2001,10 +2166,10 @@ document.addEventListener('keydown', (e) => {
   if (card) { e.preventDefault(); card.click(); }
 });
 document.addEventListener('input', (e) => {
-  const s = e.target.closest && e.target.closest('[data-backend-slots]');
+  const s = e.target.closest && e.target.closest('[data-backend-slots],[data-backend-num]');
   if (s) { const c = s.parentElement.querySelector('[data-slots-count]'); if (c) c.textContent = s.value; }
 });
-document.addEventListener('pointerdown', (e) => { if (e.target.closest && e.target.closest('[data-backend-slots]')) sliding = true; });
+document.addEventListener('pointerdown', (e) => { if (e.target.closest && e.target.closest('[data-backend-slots],[data-backend-num]')) sliding = true; });
 window.addEventListener('pointerup', () => { if (sliding) { sliding = false; renderBackends(); } });
 document.addEventListener('change', (e) => {
   const el = e.target;
@@ -2013,6 +2178,8 @@ document.addEventListener('change', (e) => {
   if (!b) return;
   if (el.matches('[data-backend-runs]')) setBackend(b, { [el.dataset.backendRuns]: el.checked ? 1 : 0 });
   else if (el.matches('[data-backend-slots]')) { sliding = false; setBackend(b, { [el.dataset.backendSlots]: +el.value }); }
+  else if (el.matches('[data-backend-fit]')) { const k = el.dataset.backendFit; setBackend(b, { [k]: el.checked ? '' : (k === 'plans' ? b.plans : b[k]).slots }); }
+  else if (el.matches('[data-backend-num]')) { sliding = false; setBackend(b, { [el.dataset.backendNum]: +el.value }); }
   else if (el.matches('[data-backend-available]')) setBackend(b, { available: el.value });
   else if (el.matches('[data-backend-reach]')) {
     if (el.value === 'local') { delete reachEdit[b.name]; setBackend(b, { host: 'local' }); }
@@ -2771,7 +2938,7 @@ function fromHash() {
   const parts = location.hash.replace(/^#/, '').split(';');
   const was = view, wasSection = settingsSection, [v0, sub] = parts[0].split('/');
   view = VIEWS.includes(v0) ? v0 : 'main';
-  settingsSection = view === 'settings' && ['backends', 'trackers', 'notifications'].includes(sub) ? sub : 'general';   // #settings/backends (#126), #settings/trackers (#132), #settings/notifications (#158)
+  settingsSection = view === 'settings' && ['backends', 'models', 'trackers', 'notifications'].includes(sub) ? sub : 'general';   // #settings/backends (#126), #settings/models (#189), #settings/trackers (#132), #settings/notifications (#158)
   const pane = parts.find((p) => /^(job|resource|kpi|long)\//.test(p)) || '';
   const m = pane.match(/^job\/((?:builds|sessions|plans|held)\/\d+|outside\/\d+@\d+)$/), r = pane.match(/^resource\/([a-z0-9_-]+)$/);
   detailKey = m ? m[1] : null;
@@ -2822,7 +2989,6 @@ document.addEventListener('click', (e) => {
   if (eb) { const k = eb.dataset.earlier; if (earlierOpen.has(k)) earlierOpen.delete(k); else earlierOpen.add(k); renderTables(); return; }
   const v = e.target.closest('[data-view]');
   if (v) { e.preventDefault(); setHash(v.dataset.view, paneKey()); return; }
-  if (e.target.closest('#settings-save')) { e.preventDefault(); saveSettings(); return; }
   if (e.target.closest('#token-forget')) { forgetToken(); return; }
   if (e.target.closest('a')) return;
   if (e.target.closest('[data-close]')) { closePane(); return; }
@@ -3170,7 +3336,8 @@ function pushHere() {
   const ua = navigator.userAgent || '';
   return { here: 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window, secure: !!window.isSecureContext,
     phone: /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1),   // an iPad says it is a Mac
-    standalone: window.matchMedia('(display-mode: standalone)').matches };
+    standalone: window.matchMedia('(display-mode: standalone)').matches,
+    touch: window.matchMedia('(pointer: coarse) and (hover: none)').matches };   // a phone or a tablet, Android's too
 }
 function pushView() {
   const h = pushHere(), p = pushState;

@@ -363,12 +363,13 @@ NODE = shutil.which('node')
 @unittest.skipUnless(NODE, 'node is not installed')
 class PageWords(unittest.TestCase):
     """The page says what the sessions outside hold, from the needs of the holders it is sent; a fraction of a core is
-    typed as a decimal."""
+    a quarter of a core a step on its slider."""
     @classmethod
     def setUpClass(cls):
-        from test_motion import function, read
+        from test_motion import const, function, read
         js = read('app.js')
-        cls.lib = '\n'.join(function(js, f) for f in ('outsideCores', 'outsideHolds', 'settingMode'))
+        cls.lib = '\n'.join([const(js, 'RANGE')] +
+                             [function(js, f) for f in ('outsideCores', 'outsideHolds', 'settingRange')])
 
     def run_js(self, expr):
         out = subprocess.run([NODE, '-e', self.lib + f'\nprocess.stdout.write(JSON.stringify({expr}));'],
@@ -389,9 +390,14 @@ class PageWords(unittest.TestCase):
         self.assertEqual(self.run_js(f'outsideHolds({rs})'), '2 sessions outside the queues hold 0 cores and 0.6 GiB')
         self.assertEqual(self.run_js(f'outsideCores({rs})'), 0)
 
-    def test_the_fractions_are_typed_as_decimals(self):
-        self.assertEqual(self.run_js('["sessions_cores", "plans_cores", "builds_cores", "sessions_slots"].map(settingMode)'),
-                         ['decimal', 'decimal', 'numeric', 'numeric'])
+    def test_the_fractions_are_a_quarter_of_a_core_a_step(self):
+        # the settings are sliders since #189: a session's and a planner round's cores go by quarters, from a quarter;
+        # a builds' stay whole; a smaller fraction set in the file widens the bottom
+        h = '{memory_gb: 32, cores: 8}'
+        self.assertEqual(self.run_js(f'[settingRange("sessions_cores", 0.5, {h}), settingRange("plans_cores", null, {h}),'
+                                     f' settingRange("builds_cores", 2, {h}), settingRange("sessions_cores", 0.1, {h})]'),
+                         [{'min': 0.25, 'max': 8, 'step': 0.25}, {'min': 0.25, 'max': 8, 'step': 0.25},
+                          {'min': 1, 'max': 8, 'step': 1}, {'min': 0.1, 'max': 8, 'step': 0.25}])
 
 
 @unittest.skipUnless(NODE, 'node is not installed')

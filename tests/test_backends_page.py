@@ -56,7 +56,10 @@ class State(unittest.TestCase):
             'checkouts': '/var/tmp', 'checkout': '/var/tmp/watchbill',
             'check': {'t': NOW - 60, 'reachable': True, 'wb': 'wb 0.14.0', 'matches': True, 'os': 'fedora 45',
                       'load': 0.2, 'cores': 4},
-            'state': 'online', 'jobs': [{'queue': 'sessions', 'id': 49, 'label': 'issue-11'}]})
+            'state': 'online', 'jobs': [{'queue': 'sessions', 'id': 49, 'label': 'issue-11'}],
+            # its own, set for it (#189): no plans (the queue is this machine's), what it keeps back, its warnings
+            'plans': None, 'what_fits': [], 'reserve': {'memory_gb': 4, 'cores': 1},
+            'warn': {'load_pct': 90, 'available_pct': 15, 'swapin_per_s': 100}, 'warning': None})
 
     def test_this_machine(self):
         nuc = self.by['nuc']
@@ -157,6 +160,17 @@ class Change(unittest.TestCase):
             self.assertEqual(self.post(f'/api/backend/{w}', {'name': 'laptop'}), (200, {'message': f'did {w} laptop'}))
         self.assertEqual(self.asked_(), ['backend add laptop me@laptop', 'backend set laptop sessions=2 has=quiet,gpu',
                                          'backend drain laptop', 'backend check laptop', 'backend remove laptop'])
+
+    def test_a_machines_own_and_what_fits_again(self):
+        # #189: its plans, what it keeps back and its warnings; an empty slot count is what fits again
+        self.token('sekret')
+        body = {'name': 'nuc', 'set': {'sessions': '', 'plans': 2, 'reserve_memory_gb': 8, 'reserve_cores': 0,
+                                       'warn_load_pct': 120, 'warn_available_pct': 10, 'warn_swapin_per_s': 50}}
+        self.assertEqual(self.post('/api/backend/set', body), (200, {'message': 'did set nuc'}))
+        self.assertEqual(self.asked_(), ['backend set nuc sessions= plans=2 reserve_memory_gb=8 reserve_cores=0 '
+                                         'warn_load_pct=120 warn_available_pct=10 warn_swapin_per_s=50'])
+        for bad in ({'host': ''}, {'warn_available_pct': 101}, {'reserve_cores': -1}):
+            self.assertEqual(self.post('/api/backend/set', {'name': 'nuc', 'set': bad})[0], 400, bad)
 
     def test_anything_else_is_refused(self):
         self.token('sekret')

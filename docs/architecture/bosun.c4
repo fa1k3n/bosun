@@ -106,10 +106,10 @@ model {
       }
 
       resources = component 'Resources' {
-        description 'What each kind of job needs, what fits the host, the pool of long-running jobs, the warnings, Claude usage from the status line, the settings of web.env'
+        description "What each kind of job needs, what fits the host (with this machine's own as its backend sets them, #189), the pool of long-running jobs, the warnings, Claude usage from the status line, the settings of web.env"
         metadata {
           paths ['web/resources.py']
-          words ['slots', 'room', 'get', 'check', 'statusline']
+          words ['slots', 'room', 'get', 'check', 'statusline', 'written', 'unwritten']
         }
       }
 
@@ -346,6 +346,7 @@ model {
   bosun.watcher -> bosun.server.question 'runs question.py line'
   bosun.watcher -> bosun.server.bootRules 'runs boot.py: after a boot, what was lost is queued again'
   bosun.watcher -> bosun.server.longRules 'runs longjobs.py boot: after a boot, the jobs marked --restart'
+  bosun.watcher -> bosun.server.resources "runs resources.py written and unwritten: no status line has written Claude's use for a day"
   bosun.server.notify -> bosun.server.webPush 'a push to each browser subscribed'
   bosun.server.webPush -> pushService 'one push for each row of Waits for you and each notice, with no word of it' {
     technology 'HTTPS POST, signed (VAPID, ES256)'

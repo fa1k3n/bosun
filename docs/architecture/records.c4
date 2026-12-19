@@ -122,13 +122,13 @@ model {
     resourcesFile = record 'The resources settings' {
       #changed
       technology '~/.config/bosun/resources, key=value'
-      description "What each kind of job needs, the host's reserve, slots set by hand, Claude's budget, the warnings' thresholds, the pool of long-running jobs (long_per_person, long_total, long_memory_gb)"
+      description "What is of the whole Bosun: what each kind of job needs, Claude's budget and warning, the warning of a job waiting for a slot, the pool of long-running jobs (long_per_person, long_total, long_memory_gb). The reserve, slots set by hand and the warnings of the load, memory and swap held here before #189 are this machine's where its backend sets none; bosun backend set clears them as it moves them"
     }
 
     backendsFile = record 'The backends file' {
       #changed
       technology '~/.config/bosun/backends, <name>.<key>=value'
-      description 'Each backend: host, slots of sessions and builds, a build cap, available, has, checkouts, drain; its order is the order jobs are offered'
+      description "Each backend: host, slots of sessions and builds (and this machine's of plans), a build cap, available, has, checkouts, drain, what it keeps back (memory, cores) and its warnings (load, memory available, swap-in, #189); its order is the order jobs are offered"
     }
 
     trackersFile = record 'The trackers file' {
@@ -248,7 +248,7 @@ model {
   bosun.server.trackerRules -> bosun.trackersFile 'changes (bosun tracker, the page)'
   bosun.server.acts -> bosun.trackersFile "writes a tracker's brief (the page)"
   bosun.command -> bosun.runRecords 'writes the grant and the exit once'
-  bosun.server.resources -> bosun.claudeLimits 'replaces (bosun statusline)'
+  bosun.server.resources -> bosun.claudeLimits 'replaces (bosun statusline); reads when it was written (#188)'
   bosun.server.store -> bosun.samplesFile 'reads in, once into each new database'
   bosun.server.store -> bosun.loadDb 'writes a batch every 30 seconds; thins hourly'
   bosun.server.acts -> bosun.resourcesFile 'changes (the Settings page)'

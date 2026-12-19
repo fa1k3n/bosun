@@ -213,7 +213,21 @@ missing: a build 6 GiB and 4 cores (`builds_memory_gb`, `builds_cores`), a sessi
 and 1 core (`sessions_…`, `plans_…`); the host keeps back 4 GiB and 1 core (`reserve_memory_gb`, `reserve_cores`). The
 cores of a session and of a planner round may be a fraction greater than 0 (`sessions_cores=0.5`, `plans_cores=0.25`):
 a Claude session waits on its model nearly all its time, and its builds run in the builds queue, with a need of their
-own (#150). Every other key is a whole number.
+own (#150). Every other key is a whole number. On the settings' page their sliders go by a quarter of a core, from a
+quarter; a smaller one set in the file widens the bottom.
+
+**Of the whole Bosun, or of one machine** (#189). What a job needs, the pool of long-running jobs, the warning of a job
+waiting for a slot and Claude's budget and warning are of the whole Bosun, and stay in this file. What a machine keeps
+back, its slots and its warnings for the load, the memory available and the swapping are its own: they are set on its
+backend (`<name>.reserve_memory_gb`, `.reserve_cores`, `.sessions`, `.builds`, `.plans`, `.warn_load_pct`,
+`.warn_available_pct`, `.warn_swapin_per_s` in `~/.config/bosun/backends`, see Backends). This machine's, where its
+backend has none, are the keys of this file that held them before (`reserve_…`, `<queue>_slots`, `warn_…`), so an
+install of before works as it did, with no migration; `bosun backend set` of one on this machine moves it to its backend,
+and clears that key here. With no backends file they stay here: `bosun backend set` of this machine's own writes them
+here and makes no backends file, which would turn on the placement by backends (a key of the backends alone, as `has`,
+still writes the file, as before). `POST /api/settings` of one of them is saved here where no backend in the file is this
+machine, and refused (400, naming its backend and `POST /api/backend/set`) where one is, as it would not hold.
+`web/resources.py` reads them so for all that fits the slots and warns.
 
 **The slots** are what fits: each queue has one, then a slot more is given to each queue in turn (builds, sessions,
 plans) while every slot's need still fits in the host less its reserve, in memory and in cores. A queue is never left
@@ -233,7 +247,16 @@ queues.
 such a command: it keeps only those fields, in `/var/tmp/bosun/claude-limits.json`, and prints them. A person puts it in
 their own Claude Code settings, `"statusLine": {"type": "command", "command": "bosun statusline"}`; Bosun writes no
 settings of Claude's. Until a session has, the dashboard counts the tokens of
-the last 5 hours and 7 days from the transcripts against a budget (`claude_budget_5h`, `claude_budget_7d`).
+the last 5 hours and 7 days from the transcripts against a budget (`claude_budget_5h`, `claude_budget_7d`), and says
+the line to set.
+
+The figure is of when a status line last wrote it, and only a session that shows a status line does (one run with
+`claude -p` shows none), so the dashboard says its age beside it, "as of 12 minutes ago" (#188). Past an hour it is
+grey, with the time it is from, "as of Sat 11:59, 4 days ago", never shown as now: its per cent does not warn, and the
+chart of Claude's use takes no sample of it. Where no status line has written it for a day, `bosun watch` says so once
+in its log, with the line to put in Claude Code's settings, and says it again only when that changes; with no file at
+all, the day counts from the pass that first found none (a file that holds no time and no window is as none). Once a
+kept figure is over a day old, Claude on the dashboard has a yellow "!" saying the same.
 
 **Warnings.** A resource over its threshold is marked on the dashboard with a "!" in a yellow badge, red at or past
 100 % (the load at or over the cores, memory under 5 % available, Claude's limit reached), with a tooltip saying what is
@@ -242,7 +265,8 @@ of them (`warn_load_pct`); memory when available (`MemAvailable`) is under 15 % 
 when pages are swapped back in faster than 100 a second over each of the last two samples, so that one spike does not
 warn (`warn_swapin_per_s`, from `pswpin` of `/proc/vmstat`). The amount of swap in use does not warn: on zram it holds
 idle pages, harmless where they sit. `warn_memory_pct` and `warn_swap_gb`, of before, are ignored where a file still has
-them; Claude when the 5-hour window or the week is over 80 % (`warn_claude_pct`); a queue when a job has waited
+them; Claude when the 5-hour window or the week is over 80 % (`warn_claude_pct`), or when no status line has
+written its use for a day (#188); a queue when a job has waited
 longer than 30 minutes for a slot, from when it was queued (`warn_wait_min`). A warning only shows: it starts and stops nothing.
 
 **Sessions outside the queues** (#66). A `wb start <role> <plan>` or a `claude` run by hand, or an Ollama runner, holds
@@ -358,6 +382,9 @@ laptop.available=reachable always: it should answer; reachable: asleep or away, 
 laptop.has=gpu-free        the owner's words, beside what its check finds
 laptop.checkouts=/var/tmp  its checkout of the repository is <checkouts>/watchbill
 laptop.drain=1             what runs there finishes; nothing new is sent
+nuc.plans=1                this machine's planner rounds' slots: the plans queue is its (#189)
+nuc.reserve_memory_gb=4    what it keeps back, memory and cores (reserve_cores)
+nuc.warn_load_pct=90       its warnings: the load (% of its cores), warn_available_pct, warn_swapin_per_s
 ```
 
 With no file there is one backend: this machine, named by its short host name, available always, its slots those of
@@ -448,7 +475,10 @@ bosun backend                          one a line: name, reached by, state, sess
 bosun backend add <name> <user@host>   appended with sessions 1, builds 0, available reachable, checkouts /var/tmp,
                                        then checked; refused where the name is there (exit 1). The first write of the
                                        file puts this machine first, so it keeps its work
-bosun backend set <name> key=value…    sessions, builds, build_memory_gb, available, has, checkouts, host, drain; an
+bosun backend set <name> key=value…    sessions, builds, plans (this machine's), build_memory_gb, available, has,
+                                       checkouts, host, drain, reserve_memory_gb, reserve_cores, warn_load_pct,
+                                       warn_available_pct, warn_swapin_per_s; an empty value of a slot count, what it
+                                       keeps back or a warning unsets it (this machine's slots: what fits again); an
                                        unknown key, value or backend is refused (exit 2)
 bosun backend drain <name>             drain=1; bosun backend set <name> drain=0 undoes it
 bosun backend check <name>             check it now and say what holds; exit 1 where it is not online
@@ -466,12 +496,17 @@ bosun backend remove <name>            refused while a job runs there (exit 1)
 - `check`: its latest check, `{t, reachable, wb, matches, os, load, cores}`, or null before the first
 - `state`: `online`, `asleep`, `drained`, `wb differs` or `unchecked`
 - `jobs`: the running sessions and builds placed there, each `{queue, id, label}`
+- its own (#189): `plans`, `{slots, used}` of the plans queue on this machine's (null on another); `what_fits`, which of
+  this machine's `sessions`, `builds` and `plans` are what fits rather than set by hand (none on another); `reserve`,
+  `{memory_gb, cores}`; `warn`, `{load_pct, available_pct, swapin_per_s}`; `warning`, its load at its latest check over
+  its `load_pct` (`{level, text}`, as a resource's), or null
 
 and each row of `running` has `backend`, the name of the backend it runs on (a planner round, the one it was placed on,
 #147; one from before, this machine's). A round placed on a backend is in its `jobs`, with `queue` `plans`, and counts in
 its `sessions` used.
 `POST /api/backend/<add|set|drain|check|remove>`, with the token as Stop has it, runs `bosun backend` with a JSON body:
-`{"name": …}`, with `"host": "user@host"` for add and `"set": {key: value, …}` for set. Anything else is refused.
+`{"name": …}`, with `"host": "user@host"` for add and `"set": {key: value, …}` for set (an empty value unsets one of
+its slots, what it keeps back or a warning). Anything else is refused.
 
 ## Trackers
 
@@ -1081,6 +1116,19 @@ on by itself, and each gets every one:
 4. Settings → Notifications, the button **Turn on notifications**, and allow them where the browser asks. The token is
    asked for once, and not at all of an owner logged in through Cloudflare Access. Where a browser cannot, its private window for one, the section says why.
 
+**A phone by a QR code** (#189). In a browser that keeps the token, not on a phone or a tablet (an iPhone's or iPad's, or
+any whose pointer is a finger alone, Android's too), Settings → Notifications shows a QR
+code of a pairing link (as Pair a device, #168: good for 5 minutes and once, a new one a tap away when it is out of
+time; its limits are those of Pair a device above). The phone's camera opens the page at the same address, with
+`&notifications` after the code: the page takes the code out of the address, keeps the token, opens Settings →
+Notifications and says that the device is paired, with the button **Turn on notifications**, the last tap. Open the page
+on the desk at its HTTPS address first, so that the link is one. On an iPhone or iPad Safari gives a page no push, and
+the app on the Home Screen keeps its own storage, apart from Safari's. So Safari, paired, shows under Settings →
+Notifications a pairing code for the app, made as the link's (good for 5 minutes and once, a new one a tap away), with
+Copy. Then Share, Add to Home Screen, open Bosun from there: its Settings → Notifications, with no token, asks to
+**Paste the pairing code**, which gives the app the token (`POST /api/pair`, the code in its body alone, never in an
+address); and the last tap is **Turn on notifications**.
+
 **Turn off** there ends it for that browser alone; the watcher's next push to it is answered as gone, and the server
 forgets it. Clearing the site's data, or removing the app from the home screen, does the same.
 
@@ -1191,20 +1239,28 @@ readable there.
 what waits for it, its warning, and its use over time (1 hour, 24 hours, 7 days): for the cores the load, its 5-minute
 average as the kernel gives it with the 1-minute as a thin line, against the cores; for memory, used and available
 against the total, and under it the pages swapped in a second against the warning's threshold (a sample of before the
-rate was kept has none: the line starts at the second sample that has it). **The settings** (`#settings`) show the needs, the reserve, the slot counts (with what fits), Claude's budget
-and the thresholds of the warnings. A session's median is its label's, as the ETA's; a
+rate was kept has none: the line starts at the second sample that has it). **The settings** (`#settings`) are in
+sections by what they are about (#189), each field a slider with its count or a switch, as Backends draws them, and
+each change saved as it is made, with the token: **General** keeps what is of the whole Bosun, what each kind of job
+needs, the pool of long-running jobs, the warning of a job waiting for a slot, and the version; **Models**
+(`#settings/models`) Claude's budget for 5 hours and 7 days (a switch: off, no budget) and the warning of Claude's use;
+each machine's slots, what it keeps back and its warnings are on its backend's card, under Backends. A session's median is its label's, as the ETA's; a
 build's is that of the builds of its kind that ended well (its label's last part, numbers as `#`); a planner round's,
 that of the rounds that ended. A box with no median does not fill.
 
-**Backends** (#126). The settings have a list of sections on the left: General (all of the above), Backends
-(`#settings/backends`) and Trackers (`#settings/trackers`, see Trackers above); on a phone the list is a row above, and Backends puts its cards over the settings. Backends has
+**Backends** (#126). The settings have a list of sections on the left: General, Backends
+(`#settings/backends`), Models, Trackers (`#settings/trackers`, see Trackers above) and Notifications; on a phone the list is a row above, and Backends puts its cards over the settings. Backends has
 a card for each backend, in the file's order: its name, "Bosun runs here" on this machine's, "when reachable" where it
 is available only then, how it is reached and its `wb`, its state with a dot (online with its load over its cores;
 asleep with the time of its check, the card ghosted; drained; wb differs; unchecked), its sessions and builds in use
 over their slots as small boxes (builds "off" where it runs none, with a build's memory where it runs them), and what it
 has. A click on a card chooses it, outlined, and its settings show beside the cards: its name (a backend is not
 renamed), reached by (this machine, or SSH to `user@host`), runs (a toggle for sessions and one for builds: off is 0
-slots), its session slots and build slots as sliders with the count, available (always, or when reachable), has (what
+slots), its session slots and build slots as sliders with the count (on this machine's, its plan slots too, and beside
+each a switch **What fits**: on, the slider shows the count that fits and is not set; off, the count is set by hand),
+**Kept back** (its memory and cores, as sliders), **Warnings** (the 5-minute load as a share of its cores, the memory
+available, the pages swapped in a second, as sliders; over SSH only its load is read, at each check, and it warns on its
+card with the "!" of a resource), available (always, or when reachable), has (what
 its check found, and the owner's words, with + add and a × on each), its checkouts' folder, and its `wb` against the pin.
 Check now, Drain (Undrain where it is drained) and Remove (asked first; refused by `bosun` while a job runs there, and the
 refusal is shown) are under them; "+ Add a backend" asks a name and `user@host`. Each change runs `bosun backend` on the

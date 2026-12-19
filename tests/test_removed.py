@@ -33,6 +33,16 @@ STILL_QUEUED = f'{T} issue-13: taken out of the queue (s51): example/repo#13 is 
 STARTED_AFTER = ('2026-12-09T09:50:00+00:00 issue-600: taken out of the queue (s95): example/repo#600 is closed\n'
                  '2026-12-09T09:50:01+00:00 issue-600: started as s95; said [started] on #600\n'
                  '2026-12-09T10:20:00+00:00 issue-600: finished; closed its window\n')
+# task-spooler numbers jobs from 0 again after a boot: an older session of another label started as s95, and a later
+# one, after the boot, was taken out of the queue as s95 (#91 second review, f4)
+REUSED = ('2026-12-01T09:00:00+00:00 issue-500: started as s95; said [started] on #500\n'
+          '2026-12-01T10:00:00+00:00 issue-500: finished; closed its window\n'
+          '2026-12-02T08:00:00+00:00 host: booted; up since 2026-12-02T07:59:00+00:00\n'
+          '2026-12-09T09:50:00+00:00 issue-600: taken out of the queue (s95): example/repo#600 is closed\n')
+# the same label and id start again, but only after a boot: the removal stands
+STARTED_AFTER_BOOT = ('2026-12-09T09:50:00+00:00 issue-600: taken out of the queue (s95): example/repo#600 is closed\n'
+                      '2026-12-10T08:00:00+00:00 host: booted; up since 2026-12-10T07:59:00+00:00\n'
+                      '2026-12-10T09:00:00+00:00 issue-600: started as s95; said [started] on #600\n')
 REASONS = {83: 'removed: fa1k3n-bot is no longer assigned to example/repo#539',
            84: 'removed: example/repo#540 is closed',
            85: 'removed: stopped by the owner, from the page at 10.0.0.5',
@@ -153,6 +163,29 @@ class Page(unittest.TestCase):
         self.assertEqual(server.removed_only([], log), [])
         self.assertEqual((started['state'], started['outcome']), ('finished', None))
         self.assertIsNone(unfinished)   # the log says it started: it was not taken out
+
+    def test_a_start_of_another_label_with_the_same_id_before_a_boot_hides_no_removal(self):
+        log = eta.parse_log(REUSED)
+        self.assertEqual([(x['label'], x['id'], x['why'])
+                          for x in server.removed_only([], log)],
+                         [('issue-600', 95, 'removed: example/repo#600 is closed')])
+        back = on_samples()
+        try:
+            with mock.patch.object(server.LOG, 'get', lambda: log), mock.patch('time.time', return_value=NOW):
+                server._info_cache.clear()
+                rows = [r for r in server.collect()['history'] if (r['queue'], r['id']) == ('sessions', 95)]
+        finally:
+            back()
+        self.assertIn(('issue-600', 'removed', 'removed: example/repo#600 is closed'),
+                      [(r['label'], r.get('state'), r['outcome']) for r in rows])
+
+    def test_a_start_of_the_same_label_and_id_after_a_boot_hides_no_removal(self):
+        self.assertEqual([(x['label'], x['id']) for x in server.removed_only([], eta.parse_log(STARTED_AFTER_BOOT))],
+                         [('issue-600', 95)])
+
+    def test_a_start_of_another_label_after_the_removal_hides_no_removal(self):
+        log = eta.parse_log(STARTED_AFTER.replace('issue-600: started', 'issue-601: started'))
+        self.assertEqual([(x['label'], x['id']) for x in server.removed_only([], log)], [('issue-600', 95)])
 
     def test_a_removed_session_never_waits_for_you(self):
         self.assertIsNone(self.rows[('sessions', 83)].get('waits'))

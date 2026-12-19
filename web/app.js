@@ -1522,11 +1522,7 @@ function resourceBody(r) {
   } else if (r.kind === 'slots') {
     facts = [['Slots', `${r.capacity ?? '?'} <span class="text-slate-500">${r.by_hand ? 'set by hand' : 'what fits'}${r.fits != null && r.fits !== r.capacity ? `; ${r.fits} on the watcher's next pass` : ''}</span>`],
       ['A job needs', `${r.need.memory_gb} GiB, ${r.need.cores} core${r.need.cores === 1 ? '' : 's'}`]];
-    const outs = (r.outside || []).length;
-    if (outs && r.name === 'builds') facts.push(['Outside the queue', `${outs} heavy build${outs === 1 ? '' : 's'} run${outs === 1 ? 's' : ''} on the host that the builds queue did not start; each takes a slot, and a build of the queue waits for room beside ${outs === 1 ? 'it' : 'them'}.`]);
-    // the cores the sessions outside use are taken from the host before the builds' and plans' slots are fitted too
-    if (r.name !== 'sessions' && outsideCores(state.resources || [])) facts.push(['Sessions outside', `${esc(outsideHolds(state.resources || []))}, taken from the host before the slots are fitted: they may leave this queue fewer slots (bosun says which).`]);
-    else if (outs) facts.push(['Outside the queue', `${r.outside.length} session${r.outside.length === 1 ? '' : 's'} run on the host that no queue started; each is shown in a slot, and holds what it uses, its memory and, but a suspended one, the cores it uses now, taken from the host before the slots are fitted: ${esc(outsideHolds(state.resources || []))}. ${r.room != null ? `Room beside them: ${r.room} slot${r.room === 1 ? '' : 's'}.` : ''}`]);
+    facts.push(...slotsOutsideFacts(r, state.resources || []));
   } else facts = [['Capacity', '1 job at a time']];
   if (r.warning) facts.unshift(['Warning', `${badge(r.warning)} <span class="whitespace-pre-line ${r.warning.level === 'over' ? 'text-red-300' : 'text-yellow-200'}">${esc(r.warning.text)}</span>`]);
   const needCol = (h) => (h.need != null ? `<span class="whitespace-nowrap tabular-nums text-slate-400">${h.need} ${unitOf(r, h.need)}</span>` : '') +
@@ -1536,6 +1532,17 @@ function resourceBody(r) {
     (r.outside && r.outside.length ? h3(`Outside the queue (${r.outside.length})`) + table(['Kind', 'Activity', 'Needs', ''], r.outside.map((h) => holderRow(h, needCol(h))), '') : '') +
     h3(`Waiting (${r.waiters.length})`) + table(['Kind', 'Activity', 'Needs', ''], r.waiters.map((h) => holderRow(h, needCol(h))), 'Nothing waits for it.') +
     `<div class="mb-1.5 mt-5 flex items-center justify-between"><span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Use over time</span><span class="flex gap-1">${rangeButtons()}</span></div>` + useChart(r);
+}
+// A slots box's facts of what runs outside its queue: a heavy build outside is the builds box's; the sessions outside, their
+// count and the room beside them, the sessions box's; and the builds and plans boxes say what the sessions outside hold
+// when they use a counted core, as it is taken from the host before their slots are fitted too.
+function slotsOutsideFacts(r, rs) {
+  const facts = [], outs = (r.outside || []).length;
+  if (outs && r.name === 'builds') facts.push(['Outside the queue', `${outs} heavy build${outs === 1 ? '' : 's'} run${outs === 1 ? 's' : ''} on the host that the builds queue did not start; each takes a slot, and a build of the queue waits for room beside ${outs === 1 ? 'it' : 'them'}.`]);
+  if (outs && r.name === 'sessions') facts.push(['Outside the queue', `${outs} session${outs === 1 ? '' : 's'} run on the host that no queue started; each is shown in a slot, and holds what it uses, its memory and, but a suspended one, the cores it uses now, taken from the host before the slots are fitted: ${esc(outsideHolds(rs))}. ${r.room != null ? `Room beside them: ${r.room} slot${r.room === 1 ? '' : 's'}.` : ''}`]);
+  // the cores the sessions outside use are taken from the host before the builds' and plans' slots are fitted too
+  else if (r.name !== 'sessions' && outsideCores(rs)) facts.push(['Sessions outside', `${esc(outsideHolds(rs))}, taken from the host before the slots are fitted: they may leave this queue fewer slots (bosun says which).`]);
+  return facts;
 }
 // The cores the sessions outside hold as the fit counts them: each one's whole cores, half up, added.
 function outsideCores(rs) {
